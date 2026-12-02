@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workspace mods",
+    "description": "Replaces the sidebar workspace browser: recency ordering, name filter, folded-group status, draft and abnormal-end marks. Adds workgroups (bind a set of aliased directories to a session for alias→path hints, writable roots, and `@` completion), plus cross-workspace session recall and session creation tools."
+  }
+}

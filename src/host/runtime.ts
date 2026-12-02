@@ -1,0 +1,423 @@
+/**
+ * 多根工作区配置的 Host 运行时：把配置解析成「本会话该用哪份」、把配置里的目录
+ * 注册成会话级可写根，并在配置变化或工作目录变化后刷新两者。
+ *
+ * **目录集合对称**：绑定时只要求工作组目录集合包含会话所属工作区（`profiles.ts`
+ * 的 `profileContainsDirectory`），所以会话的工作区可以是主目录，也可以是任意附加
+ * 目录。可写根因此登记「除会话当前工作目录之外的每一条目录」，不再只登记 extras
+ * ——否则命中的是附加目录时，主目录既不是工作目录、也没登记，`workspace-write`
+ * 会拒绝写它。提示文本同理，按实际工作目录渲染（见 `prompt.ts`）。
+ *
+ * 可写根走 `sandboxPolicy.registerWritableRoot(session, dir)`：它按会话登记、
+ * 运行时有效（会话恢复/分叉后必须重登记），所以刷新入口统一在本模块，注册
+ * 结果按会话缓存，配置没变、工作目录没变时不重复登记、也不撤销后重登记。
+ *
+ * 会话归属只走显式绑定，写在三处：从工作组新建会话、面板的「用于此会话」、分叉继承
+ * （客户端包 `sessions.fork`）。从工作组新建会话时，客户端在会话成为主视图**之前**就
+ * 补上绑定（`beforeOpen`）——会话创建走的 `sessions.create` 会复用已有的空白会话，这条
+ * 路径不产生 `agent/created`，因此绑定不能依赖创建事件。
+ * @module host/runtime
+ */
+import type { Context } from '@deepseek-ai/cordis'
+import {
+  bindSession, insideDirectory, normalizeProfileInput, newProfileId, profileContainsDirectory,
+  profileDirectories, removeProfile, resolveProfile, upsertProfile, type WorkspaceProfile,
+  type WorkspaceProfileState,
+} from './profiles.ts'
+import { renderProfileContext } from './prompt.ts'
+import type { NoteFn, ProfileStore } from './state-store.ts'
+
+/** 会话的最小面：id 与 recorded cwd。 */
+export interface SessionLike {
+  readonly id?: unknown
+  readonly header?: { readonly cwd?: unknown } | null
+}
+
+/** Agent 的最小面。 */
+export interface AgentLike {
+  readonly session?: SessionLike | null
+}
+
+/** 一次会话级可写根登记；配置、工作目录与目录集合都一样就不重登记。 */
+interface SessionRegistration {
+  readonly profileId: string
+  readonly cwd: string | undefined
+  readonly dirs: readonly string[]
+  readonly dispose: () => void
+}
+
+/** 保存结果：冲突时带出会被解绑的会话（客户端据此二次确认）。 */
+export type SaveResult =
+  | { ok: true; state: WorkspaceProfileState }
+  | { ok: false; error: string; conflicts?: readonly string[] }
+
+/** 保存选填项：`acknowledgeUnbind` 表示用户已确认「保存并解除这些会话的绑定」。 */
+export interface SaveOptions {
+  readonly acknowledgeUnbind?: boolean
+}
+
+/** 一份工作组在对外服务面上的只读视图。 */
+export interface WorkspaceGroupView {
+  /** 配置 id（与会话绑定表里的值一致）。 */
+  readonly profileId: string
+  /** 展示名。 */
+  readonly name: string
+  /** 主目录（从工作组新建会话的落地目录）。 */
+  readonly root: string
+  /** 全部目录，主目录在前，顺序即编辑器里的顺序。 */
+  readonly dirs: readonly string[]
+}
+
+/**
+ * 对外只读服务面（`ctx.provide('workspaceGroups', …)`）。
+ *
+ * 消费方是「按会话目录集合工作」的插件（例如把工作组其余目录并进自己的
+ * command/skill 收集面）：它们拿不到本插件的持久化结构，也不该复制绑定解析
+ * 规则（`resolveProfile` + `bindingHolds`）。所以这里只交**解析结果**与
+ * **变更通知**，不暴露存取，也不承诺跨插件的同步写入。
+ */
+export interface WorkspaceGroupsApi {
+  /** 该会话绑定的工作组；未绑定或绑定已失效时返回 undefined。 */
+  directoriesFor(sessionId: string): WorkspaceGroupView | undefined
+  /** 保存/删除配置、绑定/解绑后通知；返回取消订阅函数。 */
+  onChange(listener: () => void): () => void
+}
+
+/** 配置运行时的公开面（路由与装配共用）。 */
+export interface ProfileRuntime {
+  /** 当前状态快照（只读语义，写入必须走下面几个方法）。 */
+  state(): WorkspaceProfileState
+  /** 解析该会话绑定的配置（绑定与工作区不一致时视为未归属）；没有绑定就没有。 */
+  resolveFor(session: SessionLike): WorkspaceProfile | undefined
+  /** 该会话当前工作目录（`workingDirectory` 投影优先、退回会话头）；判定不到时为 undefined。 */
+  workdirOf(session: SessionLike): string | undefined
+  /** 该会话的运行时上下文文本（与可写根同一口径）。 */
+  contextFor(session: SessionLike): string
+  /**
+   * 该会话的 `@` 补全范围：实际工作目录（宿主自己的补全根）与目录集合里其余目录。
+   *
+   * 与提示、可写根同一口径：落在工作目录里的目录不返回（宿主那份索引本来就覆盖它），
+   * 未归属工作组时 `roots` 为空——补全范围只由显式绑定决定。
+   */
+  completionRoots(session: SessionLike): { readonly cwd?: string; readonly roots: readonly string[] }
+  /** 刷新一个会话的可写根（幂等）。 */
+  refresh(session: SessionLike): void
+  /** 新会话：刷新可写根（绑定已由面板/客户端写入）。 */
+  attach(agent: AgentLike): void
+  /** 会话销毁：撤销本插件登记的根。 */
+  release(agent: AgentLike): void
+  /**
+   * 保存一份配置（upsert）。
+   * @param input - 面板/路由收到的配置对象。
+   * @param options - `acknowledgeUnbind` 为 true 时，会把不再包含其工作区的绑定一并解除。
+   */
+  save(input: unknown, options?: SaveOptions): SaveResult
+  /** 删除一份配置并清掉指向它的绑定。 */
+  remove(id: string): { ok: true; state: WorkspaceProfileState } | { ok: false; error: string }
+  /** 写入/解除会话绑定（显式选择）；已归属的会话必须先解除再更换。 */
+  bind(sessionId: string, profileId: string | null): { ok: true; state: WorkspaceProfileState } | { ok: false; error: string }
+  /** 存活会话当前的解析结果（配置面板据此显示「此会话正在用哪份」）。 */
+  resolvedSessions(): Array<{ sessionId: string; profileId?: string; name?: string }>
+  /** 对外只读服务面（会话目录集合 + 变更通知）。 */
+  groups(): WorkspaceGroupsApi
+}
+
+/**
+ * 创建配置运行时。
+ * @param ctx - Host 插件上下文（调用 `sandboxPolicy`、`agents`、`workspaceRegistry`）。
+ * @param store - 状态存取器。
+ * @param note - 诊断记录。
+ * @returns 运行时。
+ */
+export function createProfileRuntime(ctx: Context, store: ProfileStore, note: NoteFn): ProfileRuntime {
+  const registrations = new WeakMap<object, SessionRegistration>()
+  const workingDirectory = (): { get(session: unknown): string } | undefined => {
+    try {
+      return ctx.get('workingDirectory') as { get(session: unknown): string } | undefined
+    } catch (error) {
+      note('workingDirectory', error)
+      return undefined
+    }
+  }
+
+  const sessionIdOf = (session: SessionLike): string | undefined =>
+    typeof session.id === 'string' ? session.id : undefined
+
+  /** 会话当前目录：优先 workingDirectory 投影（用户 cd 过就以它为准），退回会话头。 */
+  const cwdOf = (session: SessionLike): string | undefined => {
+    const projected = workingDirectory()?.get(session)
+    if (typeof projected === 'string' && projected !== '') return projected
+    const recorded = session.header?.cwd
+    return typeof recorded === 'string' && recorded !== '' ? recorded : undefined
+  }
+
+  /**
+   * 会话所属工作区的目录（稳定锚，不随用户 cd 变化）。
+   *
+   * 宿主的 Workspace 成员资格本身就是「header cwd 与工作区路径相等」校验过的，所以
+   * 这里只按成员关系查路径；注册表缺失/会话已不在任何工作区时返回 undefined，调用方
+   * 必须把 undefined 当「无法判定」，而不是「判定失败」。
+   */
+  const workspacePathOf = (sessionId: string): string | undefined => {
+    try {
+      const registry = ctx.get('workspaceRegistry') as
+        { list?: () => Array<{ path?: unknown; sessionIds?: unknown }> } | undefined
+      for (const entry of registry?.list?.() ?? []) {
+        const ids = entry.sessionIds
+        if (!Array.isArray(ids) || !ids.includes(sessionId)) continue
+        if (typeof entry.path === 'string' && entry.path !== '') return entry.path
+      }
+    } catch (error) {
+      note('workspaceRegistry', error)
+    }
+    return undefined
+  }
+
+  /**
+   * 绑定是否仍然成立：能解析到会话工作区时要求目录集合包含它；解析不到（会话已不在
+   * 任何工作区、注册表缺失）时信任既有绑定，避免删工作区的瞬间把绑定全判失效。
+   */
+  const bindingHolds = (profile: WorkspaceProfile, sessionId: string): boolean => {
+    const workspace = workspacePathOf(sessionId)
+    return workspace === undefined || profileContainsDirectory(profile, workspace)
+  }
+
+  /**
+   * 既有绑定是否仍然有效：配置还在，且目录集合仍包含会话工作区。
+   * 失效绑定（工作区换到了别的组、组被改到不再包含它）不挡改绑——运行时本来就把
+   * 它当未归属处理，客户端也显示「未归属」，否则会卡在「界面说没归属、Host 说已归属」。
+   */
+  const bindingIsLive = (profileId: string, sessionId: string): boolean => {
+    const profile = store.state.profiles.find(candidate => candidate.id === profileId)
+    return profile !== undefined && bindingHolds(profile, sessionId)
+  }
+
+  const resolveFor = (session: SessionLike): WorkspaceProfile | undefined => {
+    const profile = resolveProfile(store.state, sessionIdOf(session))
+    if (profile === undefined) return undefined
+    const sessionId = sessionIdOf(session)
+    if (sessionId === undefined) return profile
+    return bindingHolds(profile, sessionId) ? profile : undefined
+  }
+
+  /** 撤销一次登记；单个 disposer 失败不阻断其它。 */
+  const disposeRegistration = (registration: SessionRegistration): void => {
+    try {
+      registration.dispose()
+    } catch (error) {
+      note('writable root dispose', error)
+    }
+  }
+
+  /**
+   * 登记一组目录：跳过与工作目录重叠的项与重复项，单项失败只记诊断。
+   * 重叠项不必登记（workspace-write 的边界就是会话工作目录）。
+   */
+  const registerRoots = (session: SessionLike, cwd: string | undefined, dirs: readonly string[]): (() => void) => {
+    const disposers: Array<() => void> = []
+    const seen = new Set<string>()
+    for (const dir of dirs) {
+      const key = process.platform === 'win32' ? dir.toLowerCase() : dir
+      if (seen.has(key)) continue
+      seen.add(key)
+      if (cwd !== undefined && insideDirectory(dir, cwd)) continue
+      try {
+        disposers.push(ctx.sandboxPolicy.registerWritableRoot(session as never, dir))
+      } catch (error) {
+        note(`writable root ${dir}`, error)
+      }
+    }
+    return () => {
+      for (const dispose of disposers) {
+        try {
+          dispose()
+        } catch (error) {
+          note('writable root dispose', error)
+        }
+      }
+    }
+  }
+
+  const refresh = (session: SessionLike): void => {
+    const cwd = cwdOf(session)
+    const profile = resolveFor(session)
+    const profileId = profile?.id ?? ''
+    const dirs = profile === undefined ? [] : profileDirectories(profile)
+    const current = registrations.get(session)
+    if (current !== undefined && current.profileId === profileId && current.cwd === cwd && sameDirs(current.dirs, dirs)) return
+    if (current !== undefined) {
+      disposeRegistration(current)
+      registrations.delete(session)
+    }
+    if (dirs.length === 0) return
+    registrations.set(session, { profileId, cwd, dirs, dispose: registerRoots(session, cwd, dirs) })
+  }
+
+  const refreshAll = (): void => {
+    for (const candidate of liveAgents()) {
+      const session = (candidate as AgentLike | undefined)?.session
+      if (session !== undefined && session !== null) refresh(session)
+    }
+  }
+
+  /** 宿主 Agent 注册表的存活 agent；服务缺失时返回空表（配置面仍可用）。 */
+  const liveAgents = (): unknown[] => {
+    try {
+      const registry = ctx.get('agents') as { list?: () => unknown[] } | undefined
+      return registry?.list?.() ?? []
+    } catch (error) {
+      note('agents', error)
+      return []
+    }
+  }
+
+  /**
+   * 新会话进来时只刷新可写根：归属由显式绑定决定，创建事件本身不写绑定。
+   * （会话创建走 `sessions.create`，复用一个已有的空白会话时不会有创建事件。）
+   */
+  const attach = (agent: AgentLike): void => {
+    const session = agent.session
+    if (session === undefined || session === null) return
+    refresh(session)
+  }
+
+  const release = (agent: AgentLike): void => {
+    const session = agent.session
+    if (session === undefined || session === null) return
+    const registration = registrations.get(session)
+    if (registration === undefined) return
+    disposeRegistration(registration)
+    registrations.delete(session)
+  }
+
+  /**
+   * 变更订阅者。`commit` 是唯一写入口（保存/删除/绑定），通知挂在那里，
+   * 消费方据此重算自己的目录集合；单个订阅者失败不阻断其它订阅者。
+   */
+  const groupListeners = new Set<() => void>()
+
+  const notifyGroupsChanged = (): void => {
+    for (const listener of [...groupListeners]) {
+      try {
+        listener()
+      } catch (error) {
+        note('workspaceGroups listener', error)
+      }
+    }
+  }
+
+  const viewOf = (profile: WorkspaceProfile): WorkspaceGroupView => ({
+    profileId: profile.id,
+    name: profile.name,
+    root: profile.root,
+    dirs: profileDirectories(profile),
+  })
+
+  const groups: WorkspaceGroupsApi = {
+    directoriesFor(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return undefined
+      // 复用运行时自己的解析（含「工作区已不在该组」的失效判定），不另抄一份规则。
+      const profile = resolveFor({ id: sessionId })
+      return profile === undefined ? undefined : viewOf(profile)
+    },
+    onChange(listener) {
+      groupListeners.add(listener)
+      return () => { groupListeners.delete(listener) }
+    },
+  }
+
+  const commit = (next: WorkspaceProfileState): { ok: true; state: WorkspaceProfileState } => {
+    store.state = next
+    store.persistNow()
+    refreshAll()
+    notifyGroupsChanged()
+    return { ok: true, state: next }
+  }
+
+  return {
+    state: () => store.state,
+    resolveFor,
+    workdirOf: cwdOf,
+    contextFor(session) {
+      const profile = resolveFor(session)
+      return profile === undefined ? '' : renderProfileContext(profile, cwdOf(session))
+    },
+    completionRoots(session) {
+      const cwd = cwdOf(session)
+      const profile = resolveFor(session)
+      const roots = profile === undefined
+        ? []
+        : profileDirectories(profile).filter(dir => cwd === undefined || !insideDirectory(dir, cwd))
+      return cwd === undefined ? { roots } : { cwd, roots }
+    },
+    refresh,
+    attach,
+    release,
+    groups: () => groups,
+    save(input, options = {}) {
+      // 编辑已有配置时保留其 id；新配置生成 id。
+      const raw = typeof input === 'object' && input !== null ? input as Record<string, unknown> : {}
+      const id = typeof raw['id'] === 'string' && raw['id'].trim() !== '' ? raw['id'] : newProfileId()
+      const result = normalizeProfileInput({ ...raw, id })
+      if (!result.ok) return { ok: false, error: result.error }
+      const profile = result.profile
+      // 改目录可能让已绑定的会话不再属于这份配置：先列出会被解绑的会话，让客户端二次确认。
+      const conflicts = Object.entries(store.state.sessions)
+        .filter(([, profileId]) => profileId === profile.id)
+        .map(([sessionId]) => sessionId)
+        .filter(sessionId => !bindingHolds(profile, sessionId))
+      if (conflicts.length > 0 && options.acknowledgeUnbind !== true) {
+        return { ok: false, error: `保存会解除 ${conflicts.length} 个会话的绑定`, conflicts }
+      }
+      let next = upsertProfile(store.state, profile)
+      if (conflicts.length > 0) {
+        const drop = new Set(conflicts)
+        next = {
+          ...next,
+          sessions: Object.fromEntries(Object.entries(next.sessions).filter(([sessionId]) => !drop.has(sessionId))),
+        }
+      }
+      return commit(next)
+    },
+    remove(id) {
+      if (!store.state.profiles.some(profile => profile.id === id)) return { ok: false, error: '配置不存在' }
+      return commit(removeProfile(store.state, id))
+    },
+    bind(sessionId, profileId) {
+      if (sessionId.trim() === '') return { ok: false, error: '会话 id 不能为空' }
+      if (profileId === null) return commit(bindSession(store.state, sessionId, null))
+      const profile = store.state.profiles.find(candidate => candidate.id === profileId)
+      if (profile === undefined) return { ok: false, error: '配置不存在' }
+      const existing = store.state.sessions[sessionId]
+      if (existing !== undefined && existing !== profileId && bindingIsLive(existing, sessionId)) {
+        return { ok: false, error: '会话已归属工作组：先解除绑定，再选择新的工作组' }
+      }
+      const workspace = workspacePathOf(sessionId)
+      if (workspace !== undefined && !profileContainsDirectory(profile, workspace)) {
+        return { ok: false, error: `该会话的工作区（${workspace}）不在这份工作组的目录里` }
+      }
+      return commit(bindSession(store.state, sessionId, profileId))
+    },
+    resolvedSessions() {
+      const rows: Array<{ sessionId: string; profileId?: string; name?: string }> = []
+      for (const candidate of liveAgents()) {
+        const session = (candidate as AgentLike | undefined)?.session
+        if (session === undefined || session === null) continue
+        const sessionId = sessionIdOf(session)
+        if (sessionId === undefined) continue
+        const profile = resolveFor(session)
+        rows.push(profile === undefined ? { sessionId } : { sessionId, profileId: profile.id, name: profile.name })
+      }
+      return rows
+    },
+  }
+}
+
+/** 目录列表是否逐项相等（顺序也算，提示顺序即注册顺序）。 */
+function sameDirs(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false
+  }
+  return true
+}

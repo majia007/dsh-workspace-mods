@@ -1,0 +1,323 @@
+/* 多根工作区配置对话框。
+   局部类名一律带 `profiles` 前缀：类名映射是 `dsws-[local]`，`root`/`list`/`empty`/
+   `rowActions` 这类裸名会与 fork 里同名的宿主类坍缩成同一个全局选择器，而本文件在
+   `CSS_SHEET_ORDER` 里排在最后、会反过来覆盖侧栏布局（曾经把浏览区的 gap 与 min-width
+   改成对话框的）。颜色只取宿主 token，字号走四档变量。 */
+.profilesRoot {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+
+/* 宿主 Modal 的卡片固定 `min(380px, 100%)`（ui-primitives 的 .dialog），配置表格
+   放不下。双类名提高特异性，不依赖插件样式表与宿主样式表的注入先后。 */
+.profilesModal.profilesModal {
+  width: min(720px, calc(100vw - 48px));
+}
+
+.profilesHint {
+  margin: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+}
+
+/* 顶部说明按句分段：段间距比卡片段间距小，读起来是一块文字而不是两节。
+   句内不手写换行——JSX 的换行会被折成一个空格，插进中文句子中间。 */
+.profilesHintGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.profilesSessionLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+}
+
+.profilesSessionLabel {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsws-fs-12, 12px);
+}
+
+.profilesSessionValue {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsws-fs-13, 13px);
+}
+
+/* 归属状态：与会话标题同一行，长工作组名截断而不是把「解除绑定」挤出卡片。 */
+.profilesSessionState {
+  flex: 0 1 auto;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsws-fs-12, 12px);
+}
+
+.profilesError {
+  padding: 8px 10px;
+  border-radius: var(--dsw-radius-md);
+  color: var(--dsw-alias-state-error-primary);
+  border: 0.5px solid var(--dsw-alias-state-error-primary);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+}
+
+.profilesList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+
+.profilesEmpty {
+  padding: 16px 4px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsws-fs-13, 13px);
+}
+
+.profilesRow {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+}
+
+.profilesRowMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.profilesTitleLine {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.profilesName {
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsws-fs-13, 13px);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profilesBadge,
+.profilesBadgeSession {
+  flex: none;
+  padding: 0 6px;
+  border-radius: var(--dsw-radius-xs);
+  corner-shape: round;
+  font-size: var(--dsws-fs-11, 11px);
+  line-height: 16px;
+}
+
+.profilesBadge {
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.profilesBadgeSession {
+  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+}
+
+.profilesPathLine,
+.profilesExtrasLine {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--dsws-fs-12, 12px);
+}
+
+.profilesPathLine {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.profilesExtrasLine {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.profilesRowActions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px;
+  max-width: 260px;
+}
+
+.profilesDanger {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.profilesListFooter,
+.profilesFormFooter {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.profilesForm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 52vh;
+  overflow-y: auto;
+}
+
+.profilesField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.profilesLabel {
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsws-fs-12, 12px);
+}
+
+.profilesInput {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-1, transparent);
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+  outline: none;
+}
+
+.profilesInput:focus {
+  border-color: var(--dsw-alias-state-business-primary);
+  box-shadow: 0 0 0 var(--dsw-focus-ring-width) color-mix(in srgb, var(--dsw-alias-state-business-primary) 30%, transparent);
+}
+
+/* 目录下拉沿用输入框皮肤（两个类一起用）。`min-width: 0` 让 flex 行里的长路径不撑破
+   行宽——select 的固有最小宽度由最长 option 决定，不压就会顶出去。原生箭头在右侧，
+   补右内边距让选中的路径不贴箭头。 */
+.profilesSelect {
+  min-width: 0;
+  padding-right: 24px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+/* 选项列表由系统绘制，不写底色时深色主题会拿到浅色系统列表。 */
+.profilesSelect > option {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-3);
+}
+
+/* 目录行里的下拉占掉别名与右侧动作用剩的宽度。 */
+.profilesDirPath {
+  flex: 1 1 0;
+  width: auto;
+}
+
+/* 目录来源为空时的提示：别让「一个都选不到」看起来像下拉坏了。 */
+.profilesNotice {
+  padding: 8px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+}
+
+/* 保存冲突的二次确认：列出会被解绑的会话，确认后才真正落盘（解除绑定不可撤销，
+   所以不在 Host 返回冲突时自动继续）。 */
+.profilesConfirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 0.5px solid var(--dsw-alias-state-warn-primary);
+  border-radius: var(--dsw-radius-md);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, transparent);
+}
+
+.profilesConfirmList {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.profilesConfirmActions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+/* 目录列表：主目录与附加目录是同一种行，主目录只是被标记的那一个。 */
+.profilesDirs {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+}
+
+.profilesDirsHead {
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsws-fs-12, 12px);
+}
+
+.profilesDirRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.profilesDirAlias {
+  flex: none;
+  width: 132px;
+}
+
+/* 「主目录」标记与「设为主目录」按钮共用同一格，切换时行宽不跳；宽度够放五个汉字，
+   否则按钮文字会折成两行（曾被 76px 一格折成「设为主目/录」）。 */
+.profilesDirMain {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  width: 104px;
+  white-space: nowrap;
+}
+
+.profilesMainBadge {
+  padding: 0 6px;
+  border-radius: var(--dsw-radius-xs);
+  corner-shape: round;
+  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+  font-size: var(--dsws-fs-11, 11px);
+  line-height: 16px;
+}

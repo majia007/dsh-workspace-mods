@@ -1,0 +1,107 @@
+/* 「快速归档」弹窗的正文。
+   容器、标题、关闭钮、说明段与 footer 都由宿主 `Modal` 负责（几何见根
+   `_docs/dsh-web-ui.md` 2.7），这里只排正文：**不再套带左右内边距的卡片**——`Modal`
+   的 body 已经给了 24px，里面再加 10px 就是 34px，和宿主弹窗的缩进对不上。
+   局部类名一律带 `archive` 前缀：类名映射是 `dsws-[local]`，裸名会与 fork 里的宿主类
+   坍缩成同一个全局选择器。颜色只取宿主 token，字号取 13/12 两档。 */
+
+/* 宿主 Modal 的卡片固定 `min(380px, 100%)`（ui-primitives 的 .dialog），这个弹窗要放
+   阈值输入、快捷档位与候选清单。加宽抄宿主 `RiskConfirmation` 的做法：className 传
+   双类名提高特异性 + max-height 夹住视口，滚动交给 content 列。 */
+.archiveModal.archiveModal {
+  width: min(440px, 100%);
+  max-height: 100%;
+  overflow: hidden;
+}
+
+/* 内容列（Modal 的 contentClassName）：说明段与正文共用这一列，滚动只发生在这里；
+   卡片自身的 max-height 夹住视口，正文再高也不会顶到 footer。 */
+.archiveModalContent.archiveModalContent {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.archiveBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+
+/* 字段行：标签在上、控件在下，间距取宿主 settings-form 的 6px。 */
+.archiveField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.archiveLabel {
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsws-fs-13, 13px);
+  font-weight: 500;
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
+}
+
+/* 输入框、单位与快捷档位同一行；窄卡片下允许折行，输入框不被压扁。 */
+.archiveDaysRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 宿主 Input 的类名落在包裹层上：只定宽度，高度/边框/底色沿用宿主原子。 */
+.archiveDaysInput {
+  flex: none;
+  width: 88px;
+}
+
+.archiveUnit {
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
+}
+
+.archivePresets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* 校验与失败提示：12/18，错误色（与宿主重命名对话框的 .renameError 同值）。 */
+.archiveInvalid,
+.archiveError {
+  margin: 0;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+}
+
+.archiveCount {
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
+}
+
+/* 候选清单：13/20、左缩进 18px、最多 132px 内滚——与宿主「停止并归档」确认框的
+   工作清单（ui-workspace 的 .archiveActivity）同款，长标题换行不截断。 */
+.archiveList {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 132px;
+  overflow-y: auto;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
+}
+
+.archiveList li {
+  overflow-wrap: anywhere;
+}
+
+.archiveMore {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+}

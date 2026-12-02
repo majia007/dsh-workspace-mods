@@ -1,0 +1,281 @@
+/**
+ * Workspace sidebar plugin, Host half.
+ *
+ * Four jobs:
+ *
+ * 1. The recency projection: the newest committed-event time per Session, which
+ *    the Client cannot derive. The Host's own list `updatedAt` is the latest
+ *    user prompt (the turn start), so a Session working through a long turn
+ *    looks stale. The value rides the existing list summary blocks and the live
+ *    control stream, so the sidebar reads it from the list snapshot it already
+ *    holds.
+ * 2. Multi-root workspaces: a profile (self-chosen name, a primary directory,
+ *    and extra directories by alias) resolves per Session, becomes a runtime
+ *    context entry mapping alias to absolute path, and registers each extra
+ *    directory as a Session-scoped writable root so `read`/`write`/`edit` can
+ *    cross directories under `workspace-write`.
+ * 3. `@` completion across those roots: the Host's file-reference service only
+ *    indexes one Session cwd, so the remaining directories are folded into its
+ *    `list` result through a wrapper owned by `host/reference-completion.ts`.
+ * 4. Session tools: read-only `session_recall` (any Session, live or finished,
+ *    any workspace) and `session_create` (a new conversation in a registered
+ *    workspace or an existing workgroup).
+ *
+ * The profile store, prompt text, writable-root runtime and HTTP routes live in
+ * `host/`; this module only wires them onto the plugin fiber.
+ */
+import type { Context } from '@deepseek-ai/cordis'
+import { activityProjectionDefinition } from './host/activity.ts'
+import {
+  createInstructionSupplement,
+  filePathOf,
+  isFileTouchTool,
+  readHostInstructionBudget,
+  type InstructionAgentLike,
+} from './host/instructions.ts'
+import { PROFILE_CONTEXT_NAME, PROFILE_CONTEXT_ORDER } from './host/prompt.ts'
+import { profileDirectories } from './host/profiles.ts'
+import {
+  createReferenceCompletion,
+  type ReferenceCompletion,
+  type ReferenceSessionLike,
+} from './host/reference-completion.ts'
+import { createRoutes, PROFILE_ROUTE } from './host/routes.ts'
+import { createProfileRuntime, type AgentLike, type SessionLike } from './host/runtime.ts'
+import { createRecallTool } from './host/recall/tools.ts'
+import { createSessionCreateTool } from './host/session-create.ts'
+import { createProfileStore } from './host/state-store.ts'
+
+/** Services `apply` wires; the optional ones (webServer, agents, workingDirectory, connection) use `ctx.get`. */
+export const inject = ['sessionProjections', 'systemPrompt', 'sandboxPolicy']
+
+/**
+ * Register the Host half.
+ * @param ctx - host plugin context carrying the projection registry, the prompt
+ *   assembler and the sandbox policy.
+ */
+export function apply(ctx: Context): void {
+  // Registration is awaitable and may fail after the synchronous call; report
+  // instead of leaving a floating rejection. A failure only costs the sidebar
+  // its finer timestamps — rows then fall back to the Host `updatedAt`.
+  void Promise.resolve(ctx.sessionProjections.register(activityProjectionDefinition))
+    .catch((error: unknown) => {
+      console.warn('workspace-sidebar: activity projection registration failed:', error)
+    })
+
+  /** Diagnostics: console only; a broken config file must never take the sidebar down. */
+  const note = (source: string, error: unknown): void => {
+    console.warn(`[workspace-sidebar] ${source}:`, error)
+  }
+
+  const store = createProfileStore(note)
+  store.load()
+  const runtime = createProfileRuntime(ctx, store, note)
+
+  // 副目录的工作区指令：宿主的项目指令链以会话工作目录为界，工作组里与工作目录无包含
+  // 关系的目录不在界内，由这里在首次触碰时补充（规则与预算口径见 host/instructions.ts）。
+  const instructions = createInstructionSupplement({
+    directoriesFor: session => {
+      const profile = runtime.resolveFor(session)
+      return profile === undefined ? [] : profileDirectories(profile)
+    },
+    cwdOf: session => runtime.workdirOf(session),
+    note,
+    budget: () => readHostInstructionBudget(ctx),
+  })
+
+  // 对外只读服务：会话绑定的工作组目录集合 + 变更通知。消费方（把组目录并进
+  // command/skill 收集面的插件）按需 `ctx.inject` 等它出现；服务缺失时各自退化为
+  // 只扫会话工作目录。只交解析结果，不暴露存取——绑定规则仍只有本插件一份。
+  ctx.provide('workspaceGroups', runtime.groups())
+
+  // 会话工具：跨会话召回（只读）与跨工作区/工作组创建。`tools` 是基础组合的必需
+  // 服务，但精简组合与单测假 ctx 可能没有；缺失时跳过注册，其余功能照常。
+  const tools = ctx.get('tools') as { register?: (definition: unknown) => () => void } | undefined
+  if (typeof tools?.register === 'function') {
+    const host = { get: (name: string) => ctx.get(name) }
+    const disposers = [
+      tools.register(createRecallTool(host)),
+      tools.register(createSessionCreateTool({
+        ...host,
+        workgroups: {
+          state: () => runtime.state(),
+          bind: (sessionId, profileId) => runtime.bind(sessionId, profileId),
+        },
+      })),
+    ]
+    ctx.effect(() => () => {
+      for (const dispose of disposers) {
+        try {
+          dispose()
+        } catch (error) {
+          note('session tools 卸载', error)
+        }
+      }
+    }, 'workspace-mods: session tools')
+  } else {
+    note('tools', new Error('服务缺失，session_recall / session_create 不注册'))
+  }
+
+  // `@` 补全：宿主的 fileReferences 只索引会话工作目录，组里其余目录由本插件并入它的
+  // list 结果。服务由 `file-reference-local` 提供（精简组合里可能没有），等它出现再装；
+  // 未归属工作组的会话直接走宿主原逻辑。
+  let completion: ReferenceCompletion | undefined
+  ctx.inject(['fileReferences'], (sctx: Context) => {
+    try {
+      const service = sctx.get('fileReferences')
+      if (service === undefined) {
+        note('fileReferences', new Error('服务为空'))
+        return
+      }
+      completion = createReferenceCompletion({
+        scopeFor: session => runtime.completionRoots(session as SessionLike),
+        note,
+      })
+      sctx.effect(() => completion?.install(service), 'workspace-sidebar: @ 补全')
+    } catch (error) {
+      note('fileReferences', error)
+    }
+  })
+
+  // 工具结果与会话结束只标记索引陈旧：旧值继续应答、重建放后台（宿主同一取舍）。
+  ctx.on('session/event', (...args: never[]) => {
+    try {
+      const event = args[1] as { type?: unknown } | undefined
+      if (event?.type !== 'tool/result') return
+      completion?.invalidate(args[0] as ReferenceSessionLike | undefined)
+    } catch (error) {
+      note('session/event', error)
+    }
+  })
+
+  // Runtime context, not a system section: it materializes as a durable
+  // user-role snapshot, so editing a profile never invalidates the cached
+  // system prompt. `working-directory:current` is order 100 and the sandbox
+  // policy 110; this sits between them.
+  ctx.systemPrompt.context({
+    name: PROFILE_CONTEXT_NAME,
+    order: PROFILE_CONTEXT_ORDER,
+    interpolate: false,
+    text: (context: { agent?: unknown }) => {
+      const session = (context.agent as AgentLike | undefined)?.session
+      if (session === undefined || session === null) return ''
+      return runtime.contextFor(session as SessionLike)
+    },
+  })
+
+  // A created or resumed Session refreshes its writable roots here; the binding is
+  // never derived from the directory (the client writes it explicitly). A resume
+  // passes through too, which is why registration is not cached across it.
+  ctx.on('agent/created', (...args: never[]) => {
+    const payload = args[0] as { agent?: AgentLike } | undefined
+    if (payload?.agent === undefined) return
+    try {
+      runtime.attach(payload.agent)
+    } catch (error) {
+      note('agent/created', error)
+    }
+    // 恢复的会话可能带着很久以前结算的索引（Host 进程内缓存）：先标陈旧，下一次查询
+    // 旧值先答、后台重建。
+    completion?.invalidate(payload.agent.session as ReferenceSessionLike | null | undefined)
+  })
+  ctx.on('agent/disposed', (...args: never[]) => {
+    const payload = args[0] as { agent?: AgentLike } | undefined
+    if (payload?.agent === undefined) return
+    runtime.release(payload.agent)
+    completion?.invalidate(payload.agent.session as ReferenceSessionLike | null | undefined)
+  })
+
+  // A `working_directory` change moves the workspace-write boundary; refresh
+  // before assembly so this request's sandbox-policy text and writable roots
+  // reflect the new directory. Prepend + global is the only way to intercept a
+  // scope-filtered assemble: a listener only receives the scopes it overlaps.
+  ctx.on('system-prompt/assemble', (_assembly: unknown, context: { agent?: AgentLike | null }, next: () => unknown) => {
+    const session = context?.agent?.session
+    if (session !== undefined && session !== null) {
+      try {
+        runtime.refresh(session as SessionLike)
+      } catch (error) {
+        note('system-prompt/assemble', error)
+      }
+    }
+    return next()
+  }, { prepend: true, global: true })
+
+  // webServer attaches late; wait for it through inject rather than reading it
+  // at apply time. Without it the config panel is unavailable, but the prompt
+  // context and the writable roots keep working from the state file.
+  ctx.inject(['webServer'], (sctx: Context) => {
+    try {
+      const web = sctx.get('webServer') as { register?: (route: { kind: string; path: string; handler: unknown }) => unknown } | undefined
+      if (web?.register === undefined) {
+        note('webServer', new Error('webServer 没有 register'))
+        return
+      }
+      const routes = createRoutes(ctx, runtime, note)
+      const dispose = web.register({ kind: 'exact', path: PROFILE_ROUTE, handler: routes.handleProfiles })
+      sctx.effect(() => () => {
+        try {
+          ;(dispose as () => void)()
+        } catch (error) {
+          note('route dispose', error)
+        }
+      }, 'workspace-sidebar: profile routes')
+    } catch (error) {
+      note('webServer', error)
+    }
+  })
+
+  // 触碰只记账，真正的发现与注入在 pre-step：那时的批次才是本请求的内容，而且
+  // 一次步骤内的多个触碰会合并成一条消息（与宿主 agent-instructions 同一时机）。
+  ctx.on('tools/result', (...args: never[]) => {
+    try {
+      const exec = args[0] as {
+        name?: unknown
+        arguments?: unknown
+        agent?: InstructionAgentLike
+        signal?: AbortSignal
+      } | undefined
+      const result = args[1] as { isError?: unknown } | undefined
+      if (exec === undefined || exec.agent === undefined) return
+      if (result?.isError === true || exec.signal?.aborted === true) return
+      if (!isFileTouchTool(exec.name)) return
+      const path = filePathOf(exec)
+      if (path === undefined) return
+      instructions.touch(exec.agent, path)
+    } catch (error) {
+      note('tools/result 指令补充', error)
+    }
+  })
+
+  ctx.on('agent/pre-step', async (
+    payload: {
+      agent?: InstructionAgentLike
+      messages: readonly unknown[]
+      step: number
+      signal: AbortSignal
+    },
+    next: () => Promise<{ kind: 'reject' } | { kind: 'enter'; messages: readonly unknown[]; startsRequestSeries?: true }>,
+  ) => {
+    const decision = await next()
+    if (payload.agent === undefined) return decision
+    let composed
+    try {
+      composed = await instructions.compose(payload.agent, payload.signal)
+    } catch (error) {
+      note('agent/pre-step 指令补充', error)
+      return decision
+    }
+    if (composed === undefined) return decision
+    // reject 与 no-step turn 不消费待处理项：与宿主一样，留到真正进入步骤时再结算。
+    if (decision.kind === 'reject') return decision
+    if (payload.step === 1 && decision.messages.length === 0) return decision
+    composed.commit()
+    if (composed.message === undefined) return decision
+    const lastClaimed = decision.messages.findLastIndex(message => payload.messages.includes(message))
+    const messages = decision.messages.toSpliced(lastClaimed + 1, 0, composed.message as never)
+    return { ...decision, messages }
+  })
+
+  ctx.effect(() => () => store.flush(), 'workspace-sidebar: profile store flush')
+}

@@ -1,0 +1,39 @@
+/* hero 行的只读工作组标记：几何对齐宿主「工作区 / 模式」chip（28 高、8px 内边距、
+   radius-sm、13/20），只是不可点。底色用宿主通用的交互填充、不描边，读起来是
+   「归属信息」而不是另一个可点的选择器。 */
+.heroChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: min(100%, 240px);
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, CanvasText 6%, transparent));
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* 排在宿主「工作区」chip 的左侧：行级位置按 hero 行 order 契约的负区（−10）写，双类名
+   压过 owner 的默认区规则（同特异性时胜负取决于样式注入顺序，不可依赖）。owner 不在
+   （没有摊平）时这行只在 .heroOptions 盒内生效，不改变它相对工作区 chip 的位置。 */
+.heroChip.heroChip {
+  order: -10;
+}
+
+.heroChipIcon {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.heroChipLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

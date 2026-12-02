@@ -1,0 +1,237 @@
+// Host 装配的最小面：apply 不抛、装了 `@` 补全的包装（服务缺失时也不抛）、
+// 配置里已绑定的会话拿得到组目录候选、会话创建与工具结果只标记索引陈旧、卸载时还原宿主方法。
+// 假 ctx 只证明「在期望时机取了期望服务」；宿主里 cordis 的真实注入时序以真机为准。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { apply } from '../src/index.ts'
+import { assertHostOutputSchema } from './host-schema.mjs'
+
+/** 假 ctx：effect 立即执行并记下 disposer，inject 同步回调（等价于服务已就绪）。 */
+function makeContext(service, overrides = {}) {
+  const effects = []
+  const events = new Map()
+  const provided = new Map()
+  const ctx = {
+    effects,
+    events,
+    provided,
+    service,
+    sessionProjections: { register: async () => ({ dispose: async () => {} }) },
+    systemPrompt: { context: () => () => {} },
+    sandboxPolicy: { registerWritableRoot: () => () => {} },
+    provide(name, value) {
+      provided.set(name, value)
+    },
+    effect(execute) {
+      effects.push(execute())
+      return () => {}
+    },
+    on(name, listener) {
+      events.set(name, listener)
+      return () => events.delete(name)
+    },
+    get(name) {
+      if (name in overrides) return overrides[name]
+      if (name === 'fileReferences') return service
+      if (name === 'webServer') return { register: () => () => {} }
+      return undefined
+    },
+    inject(_names, callback) {
+      callback(this)
+    },
+  }
+  return ctx
+}
+
+/** 临时 DSH_HOME + 一份已绑定工作组（主目录 app，附加目录 api）。 */
+async function makeHome() {
+  const home = await mkdtemp(join(tmpdir(), 'dshws-home-'))
+  const app = join(home, 'app')
+  const api = join(home, 'api')
+  await mkdir(join(api, 'src'), { recursive: true })
+  await mkdir(app, { recursive: true })
+  await writeFile(join(api, 'src', 'useAuth.ts'), 'auth')
+  await writeFile(join(home, 'workspace-sidebar.json'), JSON.stringify({
+    version: 2,
+    profiles: [{ id: 'p1', name: '一号', root: app, rootAlias: 'app', extras: [{ alias: 'api', path: api }] }],
+    sessions: { s1: 'p1' },
+  }))
+  return { home, app, api }
+}
+
+test('apply 包装 fileReferences.list：已绑定的会话拿得到组目录候选，卸载后还原', async () => {
+  const { home, app, api } = await makeHome()
+  const previous = process.env['DSH_HOME']
+  process.env['DSH_HOME'] = home
+  const original = async () => [{ path: 'src/main.ts', kind: 'file' }]
+  const service = { list: original }
+  const ctx = makeContext(service)
+  try {
+    apply(ctx)
+    assert.notEqual(service.list, original, '宿主方法应被包装')
+    assert.ok(ctx.events.has('session/event'), '应监听工具结果以标记索引陈旧')
+    assert.ok(ctx.events.has('agent/created'), '应在会话创建/恢复时标记索引陈旧')
+
+    const rows = await service.list({ session: { id: 's1', header: { cwd: app } } }, 'useauth', new AbortController().signal)
+    assert.deepEqual(rows, [
+      { path: 'src/main.ts', kind: 'file' },
+      { path: join(api, 'src', 'useAuth.ts').replaceAll('\\', '/'), kind: 'file' },
+    ])
+
+    // 未绑定的会话不掺组目录
+    const unbound = await service.list({ session: { id: 's2', header: { cwd: app } } }, '', new AbortController().signal)
+    assert.deepEqual(unbound, [{ path: 'src/main.ts', kind: 'file' }])
+
+    // 索引没有 TTL：陈旧只靠事件里的会话对象解析出补全范围来标记（与查询时是同一个 session）。
+    const bound = { session: { id: 's1', header: { cwd: app } } }
+    const extrasOf = async (fragment) => {
+      const rows = await service.list(bound, fragment, new AbortController().signal)
+      return rows.filter(row => row.path !== 'src/main.ts')
+    }
+    const settleTo = async (fragment, expected) => {
+      let rows = []
+      for (let attempt = 0; attempt < 100 && rows.length === 0; attempt += 1) {
+        rows = await extrasOf(fragment)
+        if (rows.length === 0) await new Promise(resolve => setTimeout(resolve, 5))
+      }
+      assert.deepEqual(rows, expected)
+    }
+
+    await writeFile(join(api, 'src', 'useTheme.ts'), 'theme')
+    assert.deepEqual(await extrasOf('usetheme'), [], '没有标记就沿用旧索引')
+    ctx.events.get('agent/created')({ agent: { session: bound.session } })
+    await settleTo('usetheme', [{ path: join(api, 'src', 'useTheme.ts').replaceAll('\\', '/'), kind: 'file' }])
+
+    await writeFile(join(api, 'src', 'useStore.ts'), 'store')
+    assert.deepEqual(await extrasOf('usestore'), [], '没有标记就沿用旧索引')
+    ctx.events.get('session/event')(bound.session, { type: 'tool/result' })
+    await settleTo('usestore', [{ path: join(api, 'src', 'useStore.ts').replaceAll('\\', '/'), kind: 'file' }])
+
+    // 对外服务：绑定给出目录集合（主目录在前），未绑定为 undefined
+    const groups = ctx.provided.get('workspaceGroups')
+    assert.equal(typeof groups?.directoriesFor, 'function')
+    assert.deepEqual(groups.directoriesFor('s1')?.dirs, [app, api])
+    assert.equal(groups.directoriesFor('s2'), undefined)
+  } finally {
+    for (const dispose of ctx.effects) {
+      try {
+        if (typeof dispose === 'function') dispose()
+      } catch (_error) { /* 卸载期的失败不影响断言 */ }
+    }
+    assert.equal(service.list, original, '卸载后应写回宿主原方法')
+    if (previous === undefined) delete process.env['DSH_HOME']
+    else process.env['DSH_HOME'] = previous
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('apply 接线：触碰副根文件后，pre-step 把补充指令折进本步批次（reject 不消费）', async () => {
+  const { home, app, api } = await makeHome()
+  const previous = process.env['DSH_HOME']
+  process.env['DSH_HOME'] = home
+  const ctx = makeContext(undefined)
+  await writeFile(join(api, 'AGENTS.md'), '副仓库规则')
+  try {
+    apply(ctx)
+    const touch = ctx.events.get('tools/result')
+    const preStep = ctx.events.get('agent/pre-step')
+    assert.equal(typeof touch, 'function', '应监听工具结果记录触碰')
+    assert.equal(typeof preStep, 'function', '应在 pre-step 结算')
+
+    const session = { id: 's1', header: { cwd: app } }
+    const agent = { session }
+    touch(
+      { name: 'read', arguments: { file_path: join(api, 'src', 'useAuth.ts') }, agent },
+      { isError: false },
+    )
+
+    const claimed = { role: 'user', content: [] }
+    const reject = async () => ({ kind: 'reject' })
+    const rejected = await preStep(
+      { agent, messages: [claimed], step: 2, signal: new AbortController().signal },
+      reject,
+    )
+    assert.equal(rejected.kind, 'reject', 'reject 不插消息、也不消费待处理项')
+
+    const enter = async () => ({ kind: 'enter', messages: [claimed] })
+    const entered = await preStep(
+      { agent, messages: [claimed], step: 2, signal: new AbortController().signal },
+      enter,
+    )
+    assert.equal(entered.messages.length, 2)
+    assert.equal(entered.messages[0], claimed, '补充消息紧跟已领取的批次之后')
+    const text = entered.messages[1].content[0].text
+    assert.match(text, /Additional instructions from: /)
+    assert.match(text, /副仓库规则/)
+    assert.match(text, new RegExp(join(api, 'AGENTS.md').replaceAll('\\', '\\\\')))
+
+    // 结算之后没有新触碰：不再插入。
+    const again = await preStep(
+      { agent, messages: [claimed], step: 3, signal: new AbortController().signal },
+      enter,
+    )
+    assert.equal(again.messages.length, 1)
+  } finally {
+    for (const dispose of ctx.effects) {
+      try {
+        if (typeof dispose === 'function') dispose()
+      } catch (_error) { /* 卸载期的失败不影响断言 */ }
+    }
+    if (previous === undefined) delete process.env['DSH_HOME']
+    else process.env['DSH_HOME'] = previous
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('没有 fileReferences 服务时 apply 不抛（精简组合）', async () => {
+  const { home } = await makeHome()
+  const previous = process.env['DSH_HOME']
+  process.env['DSH_HOME'] = home
+  const ctx = makeContext(undefined)
+  const warnings = []
+  const warn = console.warn
+  console.warn = (...args) => warnings.push(args)
+  try {
+    assert.doesNotThrow(() => apply(ctx))
+    assert.equal(ctx.events.has('session/event'), true)
+    // 精简组合里 @ 补全不可用，但工作组服务仍然要交出去（消费方各自可选）。
+    assert.equal(typeof ctx.provided.get('workspaceGroups')?.directoriesFor, 'function')
+  } finally {
+    console.warn = warn
+    if (previous === undefined) delete process.env['DSH_HOME']
+    else process.env['DSH_HOME'] = previous
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('注册 session_recall 与 session_create，卸载时一并注销', async () => {
+  const { home } = await makeHome()
+  const previous = process.env['DSH_HOME']
+  process.env['DSH_HOME'] = home
+  const registered = new Map()
+  const tools = {
+    register(definition) {
+      assertHostOutputSchema(definition.output?.schema, definition.name ?? 'tool')
+      registered.set(definition.name, definition)
+      return () => registered.delete(definition.name)
+    },
+  }
+  const ctx = makeContext(undefined, { tools })
+  try {
+    apply(ctx)
+    assert.deepEqual([...registered.keys()].sort(), ['session_create', 'session_recall'])
+    for (const dispose of ctx.effects) {
+      try {
+        if (typeof dispose === 'function') dispose()
+      } catch (_error) { /* 卸载期的失败不影响断言 */ }
+    }
+    assert.equal(registered.size, 0, '卸载后两个工具都应注销')
+  } finally {
+    if (previous === undefined) delete process.env['DSH_HOME']
+    else process.env['DSH_HOME'] = previous
+    await rm(home, { recursive: true, force: true })
+  }
+})

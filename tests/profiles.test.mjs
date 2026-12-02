@@ -1,0 +1,179 @@
+// 多根工作区配置的纯逻辑：路径包含与同目录判定、会话解析（只认显式绑定）、输入校验、
+// 状态归一化（含 v1 迁移）与增删改。直读 src（Node 类型擦除），不依赖构建产物。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  bindSession, defaultProfileState, insideDirectory, normalizeProfileInput, normalizeProfileState,
+  profileContainsDirectory, profileDirectories, removeProfile, resolveProfile, upsertProfile,
+} from '../src/host/profiles.ts'
+
+const WIN = 'win32'
+
+function profile(over = {}) {
+  return { id: 'p1', name: '一号', root: 'D:\\work\\alpha', rootAlias: 'alpha', extras: [], ...over }
+}
+
+function state(over = {}) {
+  return { version: 2, profiles: [], sessions: {}, ...over }
+}
+
+test('路径包含：同路径、子目录、前缀陷阱与大小写', () => {
+  assert.equal(insideDirectory('D:\\work\\alpha', 'D:\\work\\alpha', WIN), true)
+  assert.equal(insideDirectory('D:\\work\\alpha\\src', 'D:\\work\\alpha', WIN), true)
+  assert.equal(insideDirectory('D:\\work\\alpha\\src', 'D:\\work\\alpha\\', WIN), true)
+  // 前缀相同但不是层级关系
+  assert.equal(insideDirectory('D:\\work\\alphabet', 'D:\\work\\alpha', WIN), false)
+  // Windows 大小写不敏感
+  assert.equal(insideDirectory('d:\\WORK\\ALPHA\\src', 'D:\\work\\alpha', WIN), true)
+  // 越过盘符
+  assert.equal(insideDirectory('E:\\work\\alpha', 'D:\\work\\alpha', WIN), false)
+})
+
+test('目录集合：主目录在前，包含判定按目录相等而不是包含于其下', () => {
+  const own = profile({ extras: [{ alias: 'ide', path: 'D:\\ide\\harness' }] })
+  assert.deepEqual(profileDirectories(own), ['D:\\work\\alpha', 'D:\\ide\\harness'])
+  // 主目录、附加目录都算包含；子目录不算——它是独立的工作区
+  assert.equal(profileContainsDirectory(own, 'D:\\work\\alpha', WIN), true)
+  assert.equal(profileContainsDirectory(own, 'D:\\ide\\harness', WIN), true)
+  assert.equal(profileContainsDirectory(own, 'D:\\ide\\harness\\packages', WIN), false)
+  // Windows 大小写不敏感
+  assert.equal(profileContainsDirectory(own, 'd:\\WORK\\alpha', WIN), true)
+})
+
+test('解析：只认显式绑定，目录相同不会自动归属', () => {
+  const current = state({ profiles: [profile()], sessions: { s1: 'p1' } })
+  assert.equal(resolveProfile(current, 's1')?.id, 'p1')
+  // 同一主目录下没有绑定的会话不注入任何东西——两个工作组共用主目录时目录匹配只能挑一个
+  assert.equal(resolveProfile(current, 's2'), undefined)
+  assert.equal(resolveProfile(current, undefined), undefined)
+})
+
+test('解析：绑定指向已删除的配置时视为未绑定', () => {
+  const current = state({ profiles: [profile()], sessions: { s1: 'gone' } })
+  assert.equal(resolveProfile(current, 's1'), undefined)
+})
+
+test('校验：拒绝相对主目录、坏别名、重复别名与重复目录', () => {
+  const relative = normalizeProfileInput({ name: 'x', root: 'relative\\dir', extras: [] }, WIN)
+  assert.equal(relative.ok, false)
+  assert.match(relative.error, /绝对路径/)
+
+  const nativeDrive = normalizeProfileInput({ name: 'x', root: 'D:work', extras: [] }, WIN)
+  assert.equal(nativeDrive.ok, false)
+
+  const emptyAlias = normalizeProfileInput({ name: 'x', root: 'D:\\a', extras: [{ alias: ' ', path: 'D:\\b' }] }, WIN)
+  assert.equal(emptyAlias.ok, false)
+
+  const slashAlias = normalizeProfileInput({ name: 'x', root: 'D:\\a', extras: [{ alias: 'a/b', path: 'D:\\b' }] }, WIN)
+  assert.equal(slashAlias.ok, false)
+
+  const duplicateAlias = normalizeProfileInput({
+    name: 'x', root: 'D:\\a', rootAlias: 'main', extras: [{ alias: 'a', path: 'D:\\b' }, { alias: 'a', path: 'D:\\c' }],
+  }, WIN)
+  assert.equal(duplicateAlias.ok, false)
+  assert.match(duplicateAlias.error, /别名重复/)
+
+  // 主目录别名与附加目录撞名同样不行：别名是模型认目录的唯一标识
+  const rootClash = normalizeProfileInput({
+    name: 'x', root: 'D:\\a', rootAlias: 'a', extras: [{ alias: 'a', path: 'D:\\b' }],
+  }, WIN)
+  assert.equal(rootClash.ok, false)
+  assert.match(rootClash.error, /别名重复/)
+
+  const duplicatePath = normalizeProfileInput({
+    name: 'x', root: 'D:\\a', rootAlias: 'main', extras: [{ alias: 'b', path: 'D:\\a\\' }],
+  }, WIN)
+  assert.equal(duplicatePath.ok, false)
+  assert.match(duplicatePath.error, /目录重复/)
+})
+
+test('校验：名称与路径去空白，缺少 id 时生成，缺少主目录别名时按尾段补', () => {
+  const result = normalizeProfileInput({
+    name: '  插件开发  ', root: '  D:\\work\\alpha  ', rootAlias: '  alpha  ',
+    extras: [{ alias: '  harness ', path: '  D:\\ide\\ds  ' }],
+  }, WIN)
+  assert.equal(result.ok, true)
+  assert.equal(result.profile.name, '插件开发')
+  assert.equal(result.profile.root, 'D:\\work\\alpha')
+  assert.equal(result.profile.rootAlias, 'alpha')
+  assert.equal(result.profile.extras[0].alias, 'harness')
+  assert.equal(result.profile.extras[0].path, 'D:\\ide\\ds')
+  assert.match(result.profile.id, /^ws_/)
+
+  const derived = normalizeProfileInput({ name: 'x', root: 'D:\\work\\alpha', extras: [] }, WIN)
+  assert.equal(derived.ok, true)
+  assert.equal(derived.profile.rootAlias, 'alpha')
+
+  const rootDrive = normalizeProfileInput({ name: 'x', root: 'D:\\', extras: [] }, WIN)
+  assert.equal(rootDrive.ok, true)
+  assert.equal(rootDrive.profile.rootAlias, 'D-')
+})
+
+test('归一化：丢弃坏配置、去重 id、剪掉悬空绑定', () => {
+  const raw = {
+    version: 99,
+    profiles: [
+      profile({ id: 'a' }),
+      profile({ id: 'a', name: '重复 id' }),
+      profile({ id: 'b', root: 'D:\\work\\alpha\\' }),
+      { id: 'bad', name: '', root: 'D:\\x' },
+      { id: 'bad2', name: 'y', root: 'relative' },
+    ],
+    sessions: { s1: 'a', s2: 'b', s3: 'ghost' },
+  }
+  const normalized = normalizeProfileState(raw, WIN)
+  assert.deepEqual(normalized.profiles.map(item => item.id), ['a', 'b'])
+  assert.deepEqual(normalized.sessions, { s1: 'a', s2: 'b' })
+  assert.equal(normalized.version, 2)
+})
+
+test('归一化：v1 文件读得懂，补出主目录别名并让出冲突的名字', () => {
+  const raw = {
+    version: 1,
+    profiles: [{
+      id: 'a', name: '一号', root: 'D:\\work\\alpha', default: true,
+      extras: [{ alias: 'alpha', path: 'D:\\ide\\ds' }],
+    }],
+    sessions: { s1: 'a' },
+    lastProfileId: 'a',
+  }
+  const normalized = normalizeProfileState(raw, WIN)
+  assert.equal(normalized.profiles.length, 1)
+  const [migrated] = normalized.profiles
+  assert.equal(migrated.rootAlias, 'alpha-2')
+  assert.equal(migrated.extras[0].alias, 'alpha')
+  assert.equal('default' in migrated, false)
+  assert.deepEqual(normalized.sessions, { s1: 'a' })
+})
+
+test('写入：新配置追加到末尾，编辑保持原位', () => {
+  const base = state({ profiles: [profile({ id: 'a' }), profile({ id: 'b' })] })
+  const added = upsertProfile(base, profile({ id: 'c', name: 'C' }))
+  assert.deepEqual(added.profiles.map(item => item.id), ['a', 'b', 'c'])
+
+  const edited = upsertProfile(added, profile({ id: 'b', name: 'B2', extras: [] }))
+  assert.deepEqual(edited.profiles.map(item => item.id), ['a', 'b', 'c'])
+  assert.equal(edited.profiles[1].name, 'B2')
+})
+
+test('删除：清掉指向它的会话绑定', () => {
+  const base = state({
+    profiles: [profile({ id: 'a' }), profile({ id: 'b' })],
+    sessions: { s1: 'a', s2: 'b' },
+  })
+  const next = removeProfile(base, 'a')
+  assert.deepEqual(next.profiles.map(item => item.id), ['b'])
+  assert.deepEqual(next.sessions, { s2: 'b' })
+})
+
+test('绑定：写入有效配置，解除或指向未知配置时清除', () => {
+  const base = state({ profiles: [profile({ id: 'a' })] })
+  const bound = bindSession(base, 's1', 'a')
+  assert.deepEqual(bound.sessions, { s1: 'a' })
+  assert.deepEqual(bindSession(bound, 's1', null).sessions, {})
+  assert.deepEqual(bindSession(bound, 's1', 'ghost').sessions, {})
+})
+
+test('空状态是有效的 v2 状态', () => {
+  assert.deepEqual(defaultProfileState(), { version: 2, profiles: [], sessions: {} })
+})

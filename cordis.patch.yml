@@ -1,0 +1,12 @@
+# This bundle shadows the shipped workspace browser's render slot (the shipped
+# `ui-workspace` package stays enabled because its client bundle is a hard
+# dependency of the rest of the shipped UI) and owns the Host half: the
+# `workspaceSidebarActivity` Session projection, workgroup context / writable
+# roots / `@` completion, and the `session_recall` + `session_create` tools.
+#
+# Disabling `ui-workspace` breaks every plugin that lists it in
+# `dsh.client.inject` (conversation, sidebar, settings, and third-party
+# plugins alike).
+- insert:
+    - id: workspace-mods
+      name: ./lib/index.js
