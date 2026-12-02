@@ -262,13 +262,13 @@ export async function executeSessionCreate(
 }
 
 const SESSION_CREATE_DESCRIPTION = [
-  'Create a new independent conversation (Session) in a registered workspace or an existing workgroup, optionally delivering a first prompt.',
-  'Exactly one target is required: workgroup (a workgroup name) or workspace (the absolute directory of a registered Workspace).',
-  'The new session does not inherit this session\'s sandbox or parent lineage; it runs in the target workspace. Cross-workspace creation is allowed.',
-  'Without a prompt the new Session stays blank, and the sidebar hides blank Sessions until they are opened; pass prompt when the user asks you to hand work off.',
-  'A prompt is delivered as a normal user message on the user\'s behalf, so only send what the user asked you to forward.',
-  'Subagent callers are refused: delegate with the subagent or workflow tools instead.',
-].join(' ')
+  '在已注册的工作区或现有工作组中创建一个新的独立对话，可选择附带首条提示词。',
+  '目标必须且只能给一个：workgroup（工作组名称）或 workspace（已注册工作区的绝对路径）。',
+  '新会话不继承本会话的沙箱与父子关系；允许跨工作区创建。',
+  '不传 prompt 时留下空白会话，空白会话在侧栏打开前不显示；仅当用户要求交接工作时才传 prompt。',
+  'prompt 以普通用户消息的形式代用户发出，因此只转发用户让你发送的内容。',
+  '拒绝子代理调用：改用 subagent 或 workflow 工具。',
+].join('')
 
 /**
  * 构造 session_create 工具定义。
