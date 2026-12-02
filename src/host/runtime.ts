@@ -25,6 +25,7 @@ import {
   type WorkspaceProfileState,
 } from './profiles.ts'
 import { renderProfileContext } from './prompt.ts'
+import { normalizeDisplay } from '../display.ts'
 import type { NoteFn, ProfileStore } from './state-store.ts'
 
 /** 会话的最小面：id 与 recorded cwd。 */
@@ -116,6 +117,8 @@ export interface ProfileRuntime {
   remove(id: string): { ok: true; state: WorkspaceProfileState } | { ok: false; error: string }
   /** 写入/解除会话绑定（显式选择）；已归属的会话必须先解除再更换。 */
   bind(sessionId: string, profileId: string | null): { ok: true; state: WorkspaceProfileState } | { ok: false; error: string }
+  /** 保存侧栏显示配置（条数与自动折叠小时）；Host 只做区间归一化，不信任客户端值。 */
+  saveDisplay(input: unknown): { ok: true; state: WorkspaceProfileState }
   /** 存活会话当前的解析结果（配置面板据此显示「此会话正在用哪份」）。 */
   resolvedSessions(): Array<{ sessionId: string; profileId?: string; name?: string }>
   /** 对外只读服务面（会话目录集合 + 变更通知）。 */
@@ -382,6 +385,9 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
     remove(id) {
       if (!store.state.profiles.some(profile => profile.id === id)) return { ok: false, error: '配置不存在' }
       return commit(removeProfile(store.state, id))
+    },
+    saveDisplay(input) {
+      return commit({ ...store.state, display: normalizeDisplay(input) })
     },
     bind(sessionId, profileId) {
       if (sessionId.trim() === '') return { ok: false, error: '会话 id 不能为空' }

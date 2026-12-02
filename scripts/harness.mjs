@@ -16,7 +16,7 @@ const jsxRuntime = require('react/jsx-runtime')
 
 let captured = null
 globalThis.window = { __ModuleLoader__: { load(def) { captured = def } } }
-// document 桩:捕获七个 module.css 注入器(tokens + 六张有类名的表)的样式写入。
+// document 桩:捕获八个 module.css 注入器(tokens + 七张有类名的表)的样式写入。
 const appended = []
 globalThis.document = {
   querySelector: () => null,
@@ -59,10 +59,10 @@ const face = captured.factory((name) => {
   throw new Error(`模块表没有 ${name}`)
 })
 
-assert.equal(appended.length, 7, '七个样式表(tokens + Picker + Rows + Browser + Archive + HeroChip + ProfilesDialog)各注入一次')
+assert.equal(appended.length, 8, '八个样式表(tokens + Picker + Rows + Browser + Archive + HeroChip + ProfilesDialog + ConfigSection)各注入一次')
 // 注入顺序是视觉契约(同名冲突类的胜者由后者决定,见 build/preset.mjs 的 CSS_SHEET_ORDER):
 // tokens(共享字号变量块)必须最先注入;其余保持迁移前聚合表的 Picker → Rows → Browser 序,
-// 归档弹窗随后,工作组 hero chip 在配置对话框之前,配置对话框最后注入。
+// 归档弹窗随后,工作组 hero chip 在配置对话框之前,配置类样式表(ProfilesDialog、ConfigSection)最后注入。
 assert.ok(appended[0].startsWith('body{'), '第一张是 tokens.module.css(共享字号变量块)')
 assert.ok(appended[1].includes('.dsws-modalAction'), '第二张是 WorkspacePicker.module.css')
 assert.ok(appended[2].includes('.dsws-sessionRow'), '第三张是 Rows.module.css')
@@ -70,6 +70,7 @@ assert.ok(appended[3].includes('.dsws-headerMenu'), '第四张是 WorkspaceBrows
 assert.ok(appended[4].includes('.dsws-archiveDaysRow'), '第五张是 archive/ArchiveDialog.module.css')
 assert.ok(appended[5].includes('.dsws-heroChip'), '第六张是 profiles/HeroWorkgroupChip.module.css')
 assert.ok(appended[6].includes('.dsws-profilesDirAlias'), '第七张是 profiles/ProfilesDialog.module.css')
+assert.ok(appended[7].includes('.dsws-configSection'), '第八张是 config/ConfigSection.module.css')
 
 assert.deepEqual(face.inject, ['slots', 'uiWorkspace', 'locale', 'contextMenus'])
 assert.equal(typeof face.apply, 'function')
@@ -78,6 +79,7 @@ assert.equal(typeof face.apply, 'function')
 // 分叉继承的服务等待、菜单贡献注册。slots.entries 返回空 → 换组件路径直接跳过,不触真
 // 组件;这里只证明装配链不抛。
 const injectedSlots = []
+const slotRegistrations = []
 const injectedServices = []
 // 分叉继承的接线面:apply 时服务已在 → 会往 sessions.fork 装一层包装。
 const originalFork = async (request) => `child-of-${request.sessionId}`
@@ -100,7 +102,10 @@ const ctx = {
   slots: {
     entries: () => [],
     subscribe: () => () => {},
-    register: () => () => {},
+    register: (options, component) => {
+      slotRegistrations.push({ options, component })
+      return () => {}
+    },
     inject: (key, callback) => {
       injectedSlots.push(key)
       callback()
@@ -109,7 +114,16 @@ const ctx = {
   },
 }
 face.apply(ctx)
-assert.deepEqual(injectedSlots, ['sidebar.workspaces.session.menu.item', 'contextMenu.icon', 'conversation.hero.options'], '会话行菜单入口、菜单图标与 hero 工作组 chip 必须挂到宿主槽位')
+assert.deepEqual(injectedSlots, [
+  'sidebar.workspaces.session.menu.item',
+  'plugins.bundle.config',
+  'contextMenu.icon',
+  'conversation.hero.options',
+], '会话行菜单入口、组合包详情页配置、菜单图标与 hero 工作组 chip 必须挂到宿主槽位')
+const configRegistration = slotRegistrations.find(item => item.options?.name === 'plugins.bundle.config' && item.options?.key !== undefined)
+assert.ok(configRegistration, '详情页配置分区必须按包名注册')
+assert.equal(configRegistration.options.key, '@jia-tools/dsh-workspace-mods', '详情页配置的 key 是包名，不是行 id')
+assert.equal(typeof configRegistration.component, 'function', '详情页配置分区必须有组件')
 assert.deepEqual(injectedServices, ['sessions', 'uiWorkspace,workspaces'], '分叉继承与新会话继承等服务出现后再装(服务缺失时静默跳过)')
 assert.deepEqual(menuContributions.map(item => [item.id, item.target, item.order]), [
   ['workspace-sidebar:archive-workspace', 'workspace', 200],

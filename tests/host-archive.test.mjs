@@ -99,6 +99,29 @@ test("路由 action 'archive' 拒绝空清单", async () => {
   assert.equal(JSON.parse(empty.out.body).ok, false)
 })
 
+test("路由 action 'display' 交给运行时并回最新快照", async () => {
+  let received
+  const runtime = {
+    state: () => ({
+      version: 2,
+      profiles: [],
+      sessions: {},
+      display: { visibleLimit: 7, collapseHours: 12 },
+    }),
+    resolvedSessions: () => [],
+    saveDisplay: (input) => {
+      received = input
+      return { ok: true }
+    },
+  }
+  const response = fakeResponse()
+  await createRoutes(ctxWith(new Registry([])), runtime, note)
+    .handleProfiles(post({ action: 'display', visibleLimit: 3, collapseHours: 0 }), response)
+  assert.equal(response.out.status, 200)
+  assert.deepEqual(received, { action: 'display', visibleLimit: 3, collapseHours: 0 })
+  assert.deepEqual(JSON.parse(response.out.body).display, { visibleLimit: 7, collapseHours: 12 })
+})
+
 test("路由 action 'archive' 不设条数上限：超 200 条也逐个执行", async () => {
   const ids = Array.from({ length: 201 }, (_, index) => `s${index}`)
   const registry = new Registry(ids)

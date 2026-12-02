@@ -125,6 +125,8 @@ test('归一化：丢弃坏配置、去重 id、剪掉悬空绑定', () => {
   assert.deepEqual(normalized.profiles.map(item => item.id), ['a', 'b'])
   assert.deepEqual(normalized.sessions, { s1: 'a', s2: 'b' })
   assert.equal(normalized.version, 2)
+  // 旧文件没有 display：读入时补默认值，不把坏字段带进运行时。
+  assert.deepEqual(normalized.display, { visibleLimit: 5, collapseHours: 0 })
 })
 
 test('归一化：v1 文件读得懂，补出主目录别名并让出冲突的名字', () => {
@@ -144,6 +146,24 @@ test('归一化：v1 文件读得懂，补出主目录别名并让出冲突的�
   assert.equal(migrated.extras[0].alias, 'alpha')
   assert.equal('default' in migrated, false)
   assert.deepEqual(normalized.sessions, { s1: 'a' })
+})
+
+test('归一化：显示配置坏值被夹紧，合法值原样保留', () => {
+  const normalized = normalizeProfileState({
+    version: 2,
+    profiles: [],
+    sessions: {},
+    display: { visibleLimit: 0, collapseHours: 999999 },
+  }, WIN)
+  assert.deepEqual(normalized.display, { visibleLimit: 1, collapseHours: 24 * 365 })
+
+  const kept = normalizeProfileState({
+    version: 2,
+    profiles: [],
+    sessions: {},
+    display: { visibleLimit: 8, collapseHours: 36 },
+  }, WIN)
+  assert.deepEqual(kept.display, { visibleLimit: 8, collapseHours: 36 })
 })
 
 test('写入：新配置追加到末尾，编辑保持原位', () => {
@@ -174,6 +194,11 @@ test('绑定：写入有效配置，解除或指向未知配置时清除', () =>
   assert.deepEqual(bindSession(bound, 's1', 'ghost').sessions, {})
 })
 
-test('空状态是有效的 v2 状态', () => {
-  assert.deepEqual(defaultProfileState(), { version: 2, profiles: [], sessions: {} })
+test('空状态是有效的 v2 状态，并带默认显示配置', () => {
+  assert.deepEqual(defaultProfileState(), {
+    version: 2,
+    profiles: [],
+    sessions: {},
+    display: { visibleLimit: 5, collapseHours: 0 },
+  })
 })

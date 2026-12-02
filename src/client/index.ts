@@ -102,12 +102,19 @@
  *    every Workspace member, workgroup binding and ungrouped Session, judged by
  *    the same row timestamp as the per-row entry (no batch cap: the route
  *    executes every submitted id; membership is not row-visibility filtered).
+ * 15. Each group's base row count and an optional age cutoff are configurable on
+ *    the bundle detail page (`plugins.bundle.config`, keyed by package name):
+ *    Sessions older than the configured hours (by the row timestamp) and rows
+ *    beyond the count fold into the same "show remaining N" row. Expanding a
+ *    group restores them; rows with live work, an owed answer, a draft, the
+ *    current/revealed Session, or an unread ending are never hidden by the age
+ *    cutoff. Defaults keep upstream behaviour (5 rows, no age cutoff).
  *
  * Safety net: the swapped component renders inside an error boundary whose
  * fallback is the original upstream component, so a crash in the fork shows the
  * shipped browser instead of an empty section.
  */
-// 共享字号变量块(生成文件,勿手改):四张样式表的 --dsws-fs-* 由它提供(注入序见 preset 的 CSS_SHEET_ORDER)。
+// 共享字号变量块(生成文件,勿手改):各样式表的 --dsws-fs-* 由它提供(注入序见 preset 的 CSS_SHEET_ORDER)。
 import './tokens.module.css'
 import type { Context } from '@deepseek-ai/cordis'
 import type { StoredEntry } from '@deepseek-ai/dsh-client-ui-slots'
@@ -116,6 +123,7 @@ import { Component, createElement, type FC } from 'react'
 import { WorkspaceBrowser } from './rows/WorkspaceBrowser.tsx'
 import { SessionMenuEntry } from './profiles/SessionMenuEntry.tsx'
 import { HeroWorkgroupChip } from './profiles/HeroWorkgroupChip.tsx'
+import { ConfigSection } from './config/ConfigSection.tsx'
 import { openArchive } from './archive/ui.ts'
 import { claimProfileSession, releaseProfileSession } from './profiles/claims.ts'
 import { createForkInheritance, installForkInheritance } from './profiles/fork-inherit.ts'
@@ -129,6 +137,8 @@ import type { OpenWorkspace } from './contract/slots.ts'
 const SLOT = 'sidebar.workspaces'
 /** This plugin's own copy (the filter controls, the draft mark), kept apart from the upstream namespace. */
 const FILTER_NS = 'workspace-sidebar'
+/** 组合包详情页配置的 key：宿主按账本里的包名决定画不画这个分区。 */
+const PACKAGE_NAME = '@jia-tools/dsh-workspace-mods'
 /** 本插件在宿主菜单里的图标键：宿主的 `contextMenu.icon` 是按 key 找的具名槽。 */
 const ARCHIVE_ICON_KEY = 'workspace-sidebar:archive'
 /** 工作组「编辑」菜单项的图标键。 */
@@ -350,6 +360,12 @@ export function apply(ctx: Context): void {
   ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register(
     { name: 'sidebar.workspaces.session.menu.item', id: 'workspace-sidebar:multi-root', order: 400 },
     SessionMenuEntry as never,
+  ))
+  // 组合包详情页的「侧栏显示」分区。key 是包名本身，不是行 id：宿主按账本里的
+  // 包名决定详情页画不画这一块；表单自己读写插件配置（见 config/ConfigSection）。
+  ctx.slots.inject('plugins.bundle.config' as never, () => ctx.slots.register(
+    { name: 'plugins.bundle.config', key: PACKAGE_NAME } as never,
+    ConfigSection as never,
   ))
   ctx.effect(() => persistSidebarWidth(ctx), 'workspace-sidebar: sidebar width')
   // 菜单图标：宿主的 contextMenu 覆盖层按 action 的 icon.key 找具名槽（找不到只是没图标），

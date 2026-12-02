@@ -57,6 +57,7 @@ import { collectDraftSessionIds, DRAFT_POLL_MS, sameIdSet } from '../drafts.ts'
 import type { SeenAbortsRecord } from '../aborts.ts'
 import { ackAbort, ackAborts, readSeenAborts, writeSeenAborts } from '../aborts.ts'
 import css from './WorkspaceBrowser.module.css'
+import { DEFAULT_DISPLAY, visibleSessionRows, type DisplayConfig } from '../../display.ts'
 
 /**
  * Column slide length (--ds-transition-duration-slow): rail-search focus waits it out —
@@ -67,8 +68,6 @@ const EXPAND_SLIDE_MS = 300
 const SEARCH_DEBOUNCE_MS = 250
 /** `session.search` wire bound, measured in JavaScript UTF-16 code units. */
 const SEARCH_QUERY_MAX_CODE_UNITS = 500
-/** Non-blank Session rows visible per Workspace while no Session raises its watermark. */
-const SESSION_WATERMARK_BASE = 5
 /** Highest watermark that attention-bearing Sessions raise automatically; Show more and search reveals may exceed it. */
 const SESSION_WATERMARK_AUTO_MAX = 50
 /** 配置快照到达前的空工作组表；稳定引用，避免渲染期新建数组把 memo 全部打穿。 */
@@ -109,20 +108,6 @@ function CollapseAllIcon({ size = 16 }: { size?: number | undefined }) {
       <path d="m15 19 3-3 3 3" />
     </svg>
   )
-}
-
-/** Show the blank row plus the first `watermark` non-blank rows, in list order. */
-function watermarkRows(sessions: readonly SessionNode[], watermark: number): {
-  rows: readonly SessionNode[]
-  hiddenCount: number
-} {
-  let count = 0
-  const rows = sessions.filter((session) => {
-    if (session.blank) return true
-    count += 1
-    return count <= watermark
-  })
-  return { rows, hiddenCount: sessions.length - rows.length }
 }
 
 /**
@@ -238,10 +223,11 @@ function requiredWatermark(
 function raiseWatermarks(
   marks: Readonly<Record<string, number>>,
   required: ReadonlyMap<string, number>,
+  base: number,
 ): Readonly<Record<string, number>> {
   let raised = marks
   for (const [key, watermark] of required) {
-    if (watermark > (raised[key] ?? SESSION_WATERMARK_BASE)) raised = { ...raised, [key]: watermark }
+    if (watermark > (raised[key] ?? base)) raised = { ...raised, [key]: watermark }
   }
   return raised
 }
@@ -584,6 +570,8 @@ type SessionTreeProps = Pick<
   tFilter: NonNullable<WorkspaceBrowserProps['tFilter']>
   /** 工作组行（含各自的绑定成员），顺序即工作组之间的先后。 */
   profiles: readonly ProfileGroupInput[]
+  /** 侧栏显示配置：默认条数与自动折叠小时（来自配置快照）。 */
+  display: DisplayConfig
   /** 「最近更新」下工作组与工作区合排后的组键顺序；缺省时工作组全在工作区之前。 */
   groupOrder?: readonly string[] | undefined
   /** 在工作组的主目录里新建会话。 */
@@ -616,7 +604,7 @@ function SessionTree({
   insertWorkspaceBefore,
   nestWorkspaces, groupExpansion, setGroupExpanded,
   setSessionOrder, home, t, tFilter, profiles, groupOrder, onCreateInProfile,
-  revealSessionId, onSessionRevealed, shortcuts,
+  revealSessionId, onSessionRevealed, shortcuts, display,
 }: SessionTreeProps) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const draftIds = useDraftSessionIds(list)
@@ -684,7 +672,7 @@ function SessionTree({
       }
     }
   }, [groupExpansion, parents, revealGroup, setGroupExpanded])
-  const baselines = new Map(groups.map(group => [group.key, Math.max(SESSION_WATERMARK_BASE, requiredWatermark(
+  const baselines = new Map(groups.map(group => [group.key, Math.max(display.visibleLimit, requiredWatermark(
     group.sessions,
     current,
     group.key === revealGroup ? revealSessionId : undefined,
@@ -699,9 +687,9 @@ function SessionTree({
   }
   // A group hidden by a folded ancestor keeps its own expansion and rows but must not raise its watermark.
   const requiredWatermarks = new Map([...baselines].filter(([key]) => !underFoldedAncestor(key)))
-  const sessionWatermarks = raiseWatermarks(storedWatermarks, requiredWatermarks)
+  const sessionWatermarks = raiseWatermarks(storedWatermarks, requiredWatermarks, display.visibleLimit)
   // Raising during render keeps the watermark monotonic without committing a lower frame first.
-  if (sessionWatermarks !== storedWatermarks) setStoredWatermarks(marks => raiseWatermarks(marks, requiredWatermarks))
+  if (sessionWatermarks !== storedWatermarks) setStoredWatermarks(marks => raiseWatermarks(marks, requiredWatermarks, display.visibleLimit))
   const dropWatermarks = (drop: (key: string) => boolean): void => {
     if (!Object.keys(storedWatermarks).some(drop)) return
     setStoredWatermarks(marks => Object.fromEntries(Object.entries(marks).filter(([key]) => !drop(key))))
@@ -719,6 +707,11 @@ function SessionTree({
     if (watermarkResetRequest === 0) return
     dropWatermarks(() => true)
   }, [watermarkResetRequest])
+  // 配置改了默认条数或折叠阈值时，已展开的水位属于旧规则：回到新的基线，避免
+  // 「配置改成 3 条、界面还停在旧配置展开后的 10 条」。
+  useEffect(() => {
+    dropWatermarks(() => true)
+  }, [display.visibleLimit, display.collapseHours])
   const now = Date.now()
   const commitSessionDrag = (activeDrag: DragState, over: NonNullable<DragState['over']>): void => {
     if (sessionDropCommitted.current) return
@@ -732,7 +725,14 @@ function SessionTree({
       : (workspaces.find(workspace => workspace.workspaceId === activeDrag.accountKey)?.sessionIds
         ?? profiles.find(profile => profileGroupKey(profile.id) === activeDrag.accountKey)?.sessionIds)
     if (accountSessionIds === undefined) return
-    const renderedSessions = watermarkRows(group.sessions, sessionWatermarks[group.key] ?? SESSION_WATERMARK_BASE).rows
+    const watermark = sessionWatermarks[group.key] ?? display.visibleLimit
+    const baseline = baselines.get(group.key) ?? display.visibleLimit
+    const renderedSessions = visibleSessionRows(group.sessions, watermark, display, {
+      current,
+      revealSessionId: group.key === revealGroup ? revealSessionId : undefined,
+      draftIds,
+      now,
+    }, watermark > baseline).rows
     const nextOrder = sessionDragOrder(accountSessionIds, renderedSessions, activeDrag, over)
     if (nextOrder !== undefined) setSessionOrder(activeDrag.accountKey, nextOrder)
   }
@@ -788,9 +788,17 @@ function SessionTree({
       : profiles.find(candidate => candidate.id === group.profileId)
     const children = childrenByParent.get(group.key) ?? []
     const compatibleDrag = workspaceDrag !== null && parents.get(workspaceDrag.workspaceId) === parents.get(group.key)
-    const watermark = sessionWatermarks[group.key] ?? SESSION_WATERMARK_BASE
-    const collapsed = watermarkRows(group.sessions, baselines.get(group.key) ?? SESSION_WATERMARK_BASE)
-    const visible = watermarkRows(group.sessions, watermark)
+    const watermark = sessionWatermarks[group.key] ?? display.visibleLimit
+    const baseline = baselines.get(group.key) ?? display.visibleLimit
+    const expanded = watermark > baseline
+    const rowsContext = {
+      current,
+      revealSessionId: group.key === revealGroup ? revealSessionId : undefined,
+      draftIds,
+      now,
+    }
+    const collapsed = visibleSessionRows(group.sessions, baseline, display, rowsContext, false)
+    const visible = visibleSessionRows(group.sessions, watermark, display, rowsContext, expanded)
     const sessionsExpanded = visible.hiddenCount === 0
     rowKeys.push(`workspace:${group.key}`)
     const childRows = group.expanded ? children.map(child => renderGroup(child, depth + 1)) : []
@@ -962,7 +970,7 @@ function SessionTree({
               }
               setStoredWatermarks(marks => ({
                 ...marks,
-                [group.key]: visible.hiddenCount <= SESSION_WATERMARK_BASE ? Infinity : watermark + SESSION_WATERMARK_BASE,
+                [group.key]: visible.hiddenCount <= display.visibleLimit ? Infinity : watermark + display.visibleLimit,
               }))
               setWatermarkMotionKey(key => key + 1)
             }}
@@ -1293,6 +1301,7 @@ export function WorkspaceBrowser({
   const profilesUi = useProfilesUi()
   const profileSnapshot = profilesUi.snapshot
   const profileViews = profileSnapshot?.profiles ?? EMPTY_PROFILES
+  const display = profileSnapshot?.display ?? DEFAULT_DISPLAY
   const workspaceKey = storedWorkspaces.map(workspace => workspace.workspaceId).join('|')
   const sessionCount = list.ids.length
   useEffect(() => { ensureProfilesLoaded(true) }, [workspaceKey, sessionCount])
@@ -2247,6 +2256,7 @@ export function WorkspaceBrowser({
                 useContextMenuTarget={useContextMenuTarget}
                 workspaces={visibleWorkspaces}
                 profiles={visibleProfiles}
+                display={display}
                 groupOrder={unifiedGroupOrder}
                 ungroupedSessionIds={visibleUngroupedSessionIds}
                 emptyNotice={emptyNotice}

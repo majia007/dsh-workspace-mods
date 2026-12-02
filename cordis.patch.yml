@@ -9,4 +9,4 @@
 # plugins alike).
 - insert:
     - id: workspace-mods
-      name: ./lib/index.js
+      name: '@jia-tools/dsh-workspace-mods'

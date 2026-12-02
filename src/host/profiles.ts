@@ -15,6 +15,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { posix, win32 } from 'node:path'
+import { DEFAULT_DISPLAY, normalizeDisplay, type DisplayConfig } from '../display.ts'
 
 /** 一个目录：模型看到的别名、真实绝对路径，以及它是不是主目录。 */
 export interface WorkspaceExtra {
@@ -43,11 +44,13 @@ export interface WorkspaceProfileState {
   readonly version: 2
   readonly profiles: readonly WorkspaceProfile[]
   readonly sessions: Readonly<Record<string, string>>
+  /** 侧栏显示配置（默认条数 / 自动折叠小时）；与工作组同一份文件、同一份快照。 */
+  readonly display: DisplayConfig
 }
 
 /** 空状态。 */
 export function defaultProfileState(): WorkspaceProfileState {
-  return { version: 2, profiles: [], sessions: {} }
+  return { version: 2, profiles: [], sessions: {}, display: DEFAULT_DISPLAY }
 }
 
 /** 生成一份新配置的 id。 */
@@ -223,7 +226,7 @@ export function normalizeProfileState(raw: unknown, platform: NodeJS.Platform = 
     if (typeof profileId !== 'string' || !ids.has(profileId)) continue
     sessions[sessionId] = profileId
   }
-  return { version: 2, profiles, sessions }
+  return { version: 2, profiles, sessions, display: normalizeDisplay(record['display']) }
 }
 
 /** 把一份配置写回状态：同 id 覆盖并保持原位，新配置追加到末尾。 */
@@ -239,7 +242,7 @@ export function removeProfile(state: WorkspaceProfileState, id: string): Workspa
   const sessions = Object.fromEntries(
     Object.entries(state.sessions).filter(([, profileId]) => profileId !== id),
   )
-  return { version: 2, profiles: state.profiles.filter(profile => profile.id !== id), sessions }
+  return { ...state, profiles: state.profiles.filter(profile => profile.id !== id), sessions }
 }
 
 /** 写入/清除一份会话绑定（清除或指向未知配置时直接删掉那条记录）。 */

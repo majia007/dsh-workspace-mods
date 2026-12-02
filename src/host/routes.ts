@@ -10,6 +10,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { archiveSessions } from './archive.ts'
 import { fenceRequest } from './connection-fence.ts'
+import { DEFAULT_DISPLAY } from '../display.ts'
 import type { ProfileRuntime } from './runtime.ts'
 import type { NoteFn } from './state-store.ts'
 
@@ -75,6 +76,7 @@ function snapshot(runtime: ProfileRuntime): Record<string, unknown> {
     ok: true,
     profiles: state.profiles,
     sessions: state.sessions,
+    display: state.display ?? DEFAULT_DISPLAY,
     resolved: runtime.resolvedSessions(),
   }
 }
@@ -161,6 +163,12 @@ export function createRoutes(ctx: Context, runtime: ProfileRuntime, note: NoteFn
             sendJson(response, 400, { ok: false, error: result.error })
             return
           }
+          break
+        }
+        case 'display': {
+          // 自动折叠/默认条数是显示规则，不改变绑定与可写根；归一化后写入同一份快照，
+          // 客户端用响应里的 display 立即重算（见 WorkspaceBrowser 的 display 水位）。
+          runtime.saveDisplay(payload)
           break
         }
         case 'archive': {

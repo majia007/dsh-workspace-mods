@@ -7,6 +7,8 @@
  * @module client/profiles/api
  */
 
+import { normalizeDisplay, type DisplayConfig } from '../../display.ts'
+
 /** 一个附加目录（与 Host 侧同形）。 */
 export interface WorkspaceExtraView {
   readonly alias: string
@@ -37,6 +39,8 @@ export interface ProfilesSnapshot {
   /** 会话 id → 配置 id：侧栏靠它把会话放进对应的工作组行。 */
   readonly sessions: Readonly<Record<string, string>>
   readonly resolved: readonly ResolvedSessionView[]
+  /** 侧栏显示配置（默认条数 / 自动折叠小时）。 */
+  readonly display: DisplayConfig
 }
 
 /** 唯一路由；与 Host `host/routes.ts` 的 `PROFILE_ROUTE` 同步。 */
@@ -91,6 +95,7 @@ async function readSnapshot(response: Response): Promise<ProfilesSnapshot> {
     profiles: snapshot.profiles,
     sessions: snapshot.sessions ?? {},
     resolved: snapshot.resolved ?? [],
+    display: normalizeDisplay(snapshot.display),
   }
 }
 

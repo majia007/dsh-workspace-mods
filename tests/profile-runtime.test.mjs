@@ -7,6 +7,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createProfileRuntime } from '../src/host/runtime.ts'
+import { DISPLAY_HOURS_MAX } from '../src/display.ts'
 
 function makeStore(state) {
   return {
@@ -399,6 +400,18 @@ test('删除配置时清掉指向它的绑定', () => {
   assert.equal(removed.ok, true)
   assert.deepEqual(store.state.sessions, {})
   assert.deepEqual(ctx.calls.map(call => call.kind), ['register', 'dispose'])
+})
+
+test('saveDisplay 归一化条数与小时，并保留工作组与绑定', () => {
+  const ctx = makeCtx()
+  const store = makeStore({ version: 2, profiles: [profile()], sessions: { s1: 'p1' } })
+  const runtime = createProfileRuntime(ctx, store, () => {})
+
+  const result = runtime.saveDisplay({ visibleLimit: 0, collapseHours: 999999 })
+  assert.equal(result.ok, true)
+  assert.deepEqual(store.state.display, { visibleLimit: 1, collapseHours: DISPLAY_HOURS_MAX })
+  assert.deepEqual(store.state.sessions, { s1: 'p1' })
+  assert.equal(store.state.profiles.length, 1)
 })
 
 test('存活会话的解析结果只列绑定的那一份', () => {

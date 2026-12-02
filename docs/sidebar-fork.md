@@ -2,9 +2,9 @@
 
 范围：`src/client/index.ts`、`src/client/{rows,tree,stores,drafts,aborts,contract,vendor}/`、`src/client/WorkspacePicker.tsx`、`src/client/WorkspacePicker.module.css`、`src/client/path-suffix.ts`、`src/activity.ts`、`src/host/activity.ts`、`upstream.json`、`scripts/upstream-check.mjs`、`tests/{group-status,session-recency,drafts,aborts}.test.mjs`。全局约定、构建、样式与模块表见 `../AGENTS.md`；工作组见 `workgroups.md`。
 
-把宿主 `sidebar.workspaces` 槽的注册项**就地替换**成上游 `ui-workspace` 浏览区的 fork，并补十四处行为改动。`rows/` 五文件必须与上游保持 1:1 结构（方便 diff 与跟进），不按域重拆、不重命名；任何新增行为改动要同步下面的清单。
+把宿主 `sidebar.workspaces` 槽的注册项**就地替换**成上游 `ui-workspace` 浏览区的 fork，并补十五处行为改动。`rows/` 五文件必须与上游保持 1:1 结构（方便 diff 与跟进），不按域重拆、不重命名；任何新增行为改动要同步下面的清单。
 
-## 行为相对上游的十四处改动
+## 行为相对上游的十五处改动
 
 （`src/client/index.ts` 头注释列明，同源清单）
 
@@ -22,6 +22,7 @@
 12. 空白会话若已有钉住的标题（插件在空白会话里钉的名字，如「运行 /xxx」），占位行直接显示该标题，不再等第一个 turn 才露出名字；`blank` 位本身仍只由 `turn/start` 清除，这一条只改显示。
 13. 工作组行有了与工作区行同款的「...」菜单（宿主 `contextMenu.button` 触发器 + 共享覆盖层，自注册目标族 `workgroup`）：「编辑工作组…」把原来的行内铅笔按钮收进菜单，另加「快速归档…」；工作区行菜单里也多一条同款「快速归档…」（宿主 `workspace` 目标族 `order: 200`，夹在重命名与删除之间）。归档判定在客户端（行时间同一口径）、执行在 Host，机制见 `quick-archive.md`。
 14. 标题栏把「添加工作区」「配置工作组」与整栏「快速归档…」收进一个「管理项目」菜单（齿轮图标，动作簇最右；图标栏里也只有这一枚）：菜单三行依次是添加工作区（有目录选择流程时才出现，行尾带快捷键）、配置工作组、分隔线后的快速归档…。快速归档的范围是整个侧栏——所有工作区、工作组绑定与未分组成员（判定口径与行菜单一致，不设条数上限），机制见 `quick-archive.md`。
+15. 每组默认画出的会话条数与「自动折叠早于 N 小时」改为可在组合包详情页配置（`plugins.bundle.config`，key 是包名）：超出条数、或行时间早于阈值且没有注意力标记的行，都收进同一个「展开其余 N 个会话」；点开后按同一条水位放出，不是归档。默认 5 条、不按时间折叠，与上游一致；运行中/等用户/有草稿/当前/被要求露出/异常中止/未读完成的行不受时间阈值影响。机制、数据与真机核对见 `display-config.md`。
 
 ## 换组件机制
 
@@ -117,12 +118,12 @@
 
 `src/client/` 是 `@deepseek-ai/dsh-client-ui-workspace` 在 0.2.2-rc.1 时期 master 段的 fork，`contract/slots.ts` 与 `vendor/*` 是同期副本。上游不是某个 tag 而是 master 上的一段，所以基线提交与日期、已复核到哪、文件映射、fork 独有文件与已记录缺口全部落在仓库根的 `upstream.json`——换机器或过几周再查，都从同一份清单继续，不靠记忆。
 
-- **为什么用清单而不是直接 `diff -r`**：fork 有十四处有意行为改动、六个 fork 独有路径（含 `src/client/profiles/` 与 `src/client/contract/workspace.ts`）与裁剪过的 vendor 副本，裸 diff 每条都是噪音。清单固定「fork 文件 ↔ 上游路径」与「哪些是 fork 独有」，检查只报**上游自基线改过**的文件。
+- **为什么用清单而不是直接 `diff -r`**：fork 有十五处有意行为改动、六个 fork 独有路径（含 `src/client/profiles/` 与 `src/client/contract/workspace.ts`）与裁剪过的 vendor 副本，裸 diff 每条都是噪音。清单固定「fork 文件 ↔ 上游路径」与「哪些是 fork 独有」，检查只报**上游自基线改过**的文件。
 - **命令**：`pnpm upstream:check`（= `node scripts/upstream-check.mjs`）。`--drift` 连纯本地差异一起列；`--json` 机读；`--fail-on-drift` 有未复核提交时退出 1（可挂定时任务/CI）；`--update` 复核完成后把 `reviewedThrough` 推进到 checkout HEAD。
 - **复核流程**：`pnpm upstream:check` 看新提交 → `git -C <checkout> show <sha> -- <watch 路径>` 读逐条 diff → 决定「补 / 不补 / 观察」写进 `upstream.json` 的 `backlog`（`decision`: `adopted` / `rejected` / `observe`，`note` 写取舍与依赖）→ 跑 `--update`。
 - **checkout 解析**：`--checkout` > `DSH_SRC` > 清单的 `defaultCheckout`，与 `build/preset.mjs` 的基线校验同一约定；基线提交不在 checkout 里时脚本直接报错并提示 `git fetch --tags` 或改 `baselineCommit`。
 - **backlog 是唯一缺口清单**：Host 阅读状态、模糊搜索、picker Factory、session-status 拆分都在 `upstream.json` 里；不要在文档或会话里另抄一份，避免两边漂移。
-- **升级 DSH 后**：确认 checkout 已更新再跑检查；「文件落后表」里上游有改动、`fork↔HEAD` 同时变大的文件就是要人工合并的文件。合并时保持 `src/client/rows/` 与上游 1:1 结构，fork 行为改动仍只允许那十四处。
+- **升级 DSH 后**：确认 checkout 已更新再跑检查；「文件落后表」里上游有改动、`fork↔HEAD` 同时变大的文件就是要人工合并的文件。合并时保持 `src/client/rows/` 与上游 1:1 结构，fork 行为改动仍只允许那十五处。
 - **不持有未接线的实现副本**：菜单、会话操作对话框、toast、快捷键命令都在宿主 `ui-workspace` 里运行，本 fork 只留 `contract/` 的类型面（`contract/workspace.ts` 是上游 `navigation.ts`/`shortcuts.ts` 的裁剪版；本地实现副本已删）。要自己接其中一块时，从 checkout 重新 vendor **当时**的版本（`git -C <checkout> show <sha>:packages/client/ui-workspace/src/client/session-actions/context-menus.tsx` 等），不要恢复历史副本——旧副本既落后于上游、又会被 grep 当成活代码；这些上游文件不参与对账，但它们的变动仍会出现在 `upstream:check` 的未复核提交列表里。界面文案同理：本 fork 的字典是 `src/client/index.ts` 里的 `FILTER_NS`（只做 zh/en，其余语言回退 en），上游 `workspace` namespace 的多语言字典不再持有。
 
 ## 组件锚点
@@ -158,7 +159,7 @@
 
 ## 改动流程
 
-1. 读本文件与本模块组件锚点；行为改动先确认是否属于那十四处（不属于就要同步 `src/client/index.ts` 头注释与本文清单）。
+1. 读本文件与本模块组件锚点；行为改动先确认是否属于那十五处（不属于就要同步 `src/client/index.ts` 头注释与本文清单）。
 2. 按 `../AGENTS.md`「构建与验证」跑 typecheck → build → test → harness；测试与 harness 读 `lib/`，不 build 测的是旧产物。
 3. 真机按本文件「真机核对」的锚点验行为；Host 侧改动先按 `../AGENTS.md`「装载、安装与热重载」用 `set_plugin` 关→开。
 4. 上游有更新时按「上游同步」复核，决策写 `upstream.json` 的 `backlog`，不另抄缺口清单。
@@ -174,7 +175,7 @@
 - 待答 chip（已实测）：会话在等用户（待审批/计划待审/待回答）时，行尾时间位换成警告色胶囊（`.dsws-pendingChip`），文案取宿主 compact 三词，左侧 6px 圆点做 `.dsws-workspace-pending-pulse` 脉动（1.4s）；草稿标签与时间让位。核对：`[data-row-key^="session:"]` 行尾的 `[class*="pendingChip"]` 与 `[class*="pendingPulse"]`，文案与待答类型对应，无待答时回到时间/草稿。
 - 后台任务标记（已实测）：会话跑前台 `pwsh` 时，该调用的 job 登记事件进投影，会话行的 `.dsws-visuallyHidden` 里出现「进行中」+「1 个后台任务运行中」，首格仍是转圈；回合结束后后台任务仍在跑时，首格切成 `.dsws-backgroundGlyphWrap`（方框终端图标 + `.dsws-workspace-background-pulse` 呼吸动画，1.5s），命令结束后标签与图标消失。判据与子代理后台图标共用 `sessionStatuses` 的 `background: !node.running`。核对：读 `[data-row-key^="session:"]` 的读屏标签与 `[class*="backgroundGlyphWrap"]`。
 - 标题栏（布局已实测；「管理项目」菜单待真机核对）：宽态非 flat 时 `.dsws-headerActions` 三个按钮（折叠全部 / 视图选项 / 管理项目），`gap` 为 0、按钮中心距 28、`clientWidth === scrollWidth === 84`；「管理项目」按钮 `aria-label="管理项目"`，菜单三行见 `quick-archive.md`「真机核对」；不在搜索态时 DOM 里没有 `.dsws-searchSlot`；「折叠全部」按钮的 `aria-label` 取自 FILTER_NS 的 `header.collapseAll`，点后会话行全收、`dsh.workspace.view.v5` 的 `groupExpansion` 全为 false。
-- 折叠全部 + 会话水位（已实测）：先点某组的「展开其余 N 个会话」把水位抬高，再点「折叠全部」，重新展开该组应回到 5 条 + 同一个「展开其余 N 个会话」（抬高的水位随折叠一起丢，与点行折叠一致）；折叠前把列表滚到中段再点，`[data-sidebar-list-area]` 的 `scrollTop` 应回到 0。
+- 折叠全部 + 会话水位（已实测）：先点某组的「展开其余 N 个会话」把水位抬高，再点「折叠全部」，重新展开该组应回到默认条数（默认 5）+ 同一个「展开其余 N 个会话」（抬高的水位随折叠一起丢，与点行折叠一致）；折叠前把列表滚到中段再点，`[data-sidebar-list-area]` 的 `scrollTop` 应回到 0。
 - `session.search`（已实测，直接调 `requestSearch` 座位）：请求后焦点落到 `.dsws-filterInput`，`.dsws-searchSlot` 不出现、动作簇不收起；若当时全文本搜索开着，先收起搜索并清空查询（列表回到工作区树），再聚焦筛选框——请求只驱动聚焦，不打开全文本搜索。
 - 图标栏搜索（已实测）：收起侧栏后点 rail 的放大镜，侧栏展开、搜索框挂载并接住焦点（这条入口走组件本地状态，不经过 `session.search`）。
 - 侧栏宽度（已实测）：拖宽后折叠→展开回到记住的宽度，`dsh-workspace-sidebar:sidebar-width` 不被默认值覆盖；重载/重启按存档恢复。

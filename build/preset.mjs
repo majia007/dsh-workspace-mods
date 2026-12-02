@@ -24,6 +24,7 @@ const CSS_SHEET_ORDER = [
   'archive/ArchiveDialog.module.css',
   'profiles/HeroWorkgroupChip.module.css',
   'profiles/ProfilesDialog.module.css',
+  'config/ConfigSection.module.css',
 ]
 
 export function makeConfigs() {
