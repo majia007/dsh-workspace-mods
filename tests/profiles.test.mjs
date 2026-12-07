@@ -194,11 +194,30 @@ test('绑定：写入有效配置，解除或指向未知配置时清除', () =>
   assert.deepEqual(bindSession(bound, 's1', 'ghost').sessions, {})
 })
 
-test('空状态是有效的 v2 状态，并带默认显示配置', () => {
+test('归一化：会话间消息配置坏值被夹紧，缺省补默认值', () => {
+  const normalized = normalizeProfileState({
+    version: 2,
+    profiles: [],
+    sessions: {},
+    messaging: { windowSeconds: 0, maxMessages: 99999 },
+  }, WIN)
+  assert.deepEqual(normalized.messaging, { windowSeconds: 1, maxMessages: 1000 })
+
+  const kept = normalizeProfileState({
+    version: 2,
+    profiles: [],
+    sessions: {},
+    messaging: { windowSeconds: 120, maxMessages: 50 },
+  }, WIN)
+  assert.deepEqual(kept.messaging, { windowSeconds: 120, maxMessages: 50 })
+})
+
+test('空状态是有效的 v2 状态，并带默认显示与会话间消息配置', () => {
   assert.deepEqual(defaultProfileState(), {
     version: 2,
     profiles: [],
     sessions: {},
     display: { visibleLimit: 5, collapseHours: 0 },
+    messaging: { windowSeconds: 60, maxMessages: 30 },
   })
 })

@@ -122,6 +122,29 @@ test("路由 action 'display' 交给运行时并回最新快照", async () => {
   assert.deepEqual(JSON.parse(response.out.body).display, { visibleLimit: 7, collapseHours: 12 })
 })
 
+test("路由 action 'messaging' 交给运行时并回最新快照", async () => {
+  let received
+  const runtime = {
+    state: () => ({
+      version: 2,
+      profiles: [],
+      sessions: {},
+      messaging: { windowSeconds: 120, maxMessages: 50 },
+    }),
+    resolvedSessions: () => [],
+    saveMessaging: (input) => {
+      received = input
+      return { ok: true }
+    },
+  }
+  const response = fakeResponse()
+  await createRoutes(ctxWith(new Registry([])), runtime, note)
+    .handleProfiles(post({ action: 'messaging', windowSeconds: 10, maxMessages: 2 }), response)
+  assert.equal(response.out.status, 200)
+  assert.deepEqual(received, { action: 'messaging', windowSeconds: 10, maxMessages: 2 })
+  assert.deepEqual(JSON.parse(response.out.body).messaging, { windowSeconds: 120, maxMessages: 50 })
+})
+
 test("路由 action 'archive' 不设条数上限：超 200 条也逐个执行", async () => {
   const ids = Array.from({ length: 201 }, (_, index) => `s${index}`)
   const registry = new Registry(ids)

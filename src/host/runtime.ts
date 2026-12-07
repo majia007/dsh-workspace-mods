@@ -26,6 +26,7 @@ import {
 } from './profiles.ts'
 import { renderProfileContext } from './prompt.ts'
 import { normalizeDisplay } from '../display.ts'
+import { normalizeMessaging } from '../messaging.ts'
 import type { NoteFn, ProfileStore } from './state-store.ts'
 
 /** 会话的最小面：id 与 recorded cwd。 */
@@ -119,6 +120,8 @@ export interface ProfileRuntime {
   bind(sessionId: string, profileId: string | null): { ok: true; state: WorkspaceProfileState } | { ok: false; error: string }
   /** 保存侧栏显示配置（条数与自动折叠小时）；Host 只做区间归一化，不信任客户端值。 */
   saveDisplay(input: unknown): { ok: true; state: WorkspaceProfileState }
+  /** 保存会话间消息的限流配置（窗口秒数与条数）；同样只做区间归一化。 */
+  saveMessaging(input: unknown): { ok: true; state: WorkspaceProfileState }
   /** 存活会话当前的解析结果（配置面板据此显示「此会话正在用哪份」）。 */
   resolvedSessions(): Array<{ sessionId: string; profileId?: string; name?: string }>
   /** 对外只读服务面（会话目录集合 + 变更通知）。 */
@@ -388,6 +391,9 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
     },
     saveDisplay(input) {
       return commit({ ...store.state, display: normalizeDisplay(input) })
+    },
+    saveMessaging(input) {
+      return commit({ ...store.state, messaging: normalizeMessaging(input) })
     },
     bind(sessionId, profileId) {
       if (sessionId.trim() === '') return { ok: false, error: '会话 id 不能为空' }

@@ -87,6 +87,23 @@
   font-size: var(--dsws-fs-12, 12px);
 }
 
+.configSubtitle {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsws-fs-13, 13px);
+  font-weight: 500;
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
+}
+
+/* 第二组配置（会话间消息）：与侧栏显示用一条细分隔线分开，不另起卡片。 */
+.configGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 0.5px solid var(--dsw-alias-border-l4);
+}
+
 .configActions {
   display: flex;
   gap: 8px;

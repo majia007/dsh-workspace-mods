@@ -8,6 +8,7 @@
  */
 
 import { normalizeDisplay, type DisplayConfig } from '../../display.ts'
+import { normalizeMessaging, type MessagingConfig } from '../../messaging.ts'
 
 /** 一个附加目录（与 Host 侧同形）。 */
 export interface WorkspaceExtraView {
@@ -41,6 +42,8 @@ export interface ProfilesSnapshot {
   readonly resolved: readonly ResolvedSessionView[]
   /** 侧栏显示配置（默认条数 / 自动折叠小时）。 */
   readonly display: DisplayConfig
+  /** 会话间消息的限流配置（窗口秒数 / 窗口内条数）。 */
+  readonly messaging: MessagingConfig
 }
 
 /** 唯一路由；与 Host `host/routes.ts` 的 `PROFILE_ROUTE` 同步。 */
@@ -96,6 +99,7 @@ async function readSnapshot(response: Response): Promise<ProfilesSnapshot> {
     sessions: snapshot.sessions ?? {},
     resolved: snapshot.resolved ?? [],
     display: normalizeDisplay(snapshot.display),
+    messaging: normalizeMessaging(snapshot.messaging),
   }
 }
 

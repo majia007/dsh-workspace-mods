@@ -8,6 +8,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createProfileRuntime } from '../src/host/runtime.ts'
 import { DISPLAY_HOURS_MAX } from '../src/display.ts'
+import { MESSAGING_MAX_MAX, MESSAGING_WINDOW_MIN } from '../src/messaging.ts'
 
 function makeStore(state) {
   return {
@@ -410,6 +411,21 @@ test('saveDisplay 归一化条数与小时，并保留工作组与绑定', () =>
   const result = runtime.saveDisplay({ visibleLimit: 0, collapseHours: 999999 })
   assert.equal(result.ok, true)
   assert.deepEqual(store.state.display, { visibleLimit: 1, collapseHours: DISPLAY_HOURS_MAX })
+  assert.deepEqual(store.state.sessions, { s1: 'p1' })
+  assert.equal(store.state.profiles.length, 1)
+})
+
+test('saveMessaging 归一化窗口与条数，并保留工作组与绑定', () => {
+  const ctx = makeCtx()
+  const store = makeStore({ version: 2, profiles: [profile()], sessions: { s1: 'p1' } })
+  const runtime = createProfileRuntime(ctx, store, () => {})
+
+  const result = runtime.saveMessaging({ windowSeconds: 0, maxMessages: 99999 })
+  assert.equal(result.ok, true)
+  assert.deepEqual(store.state.messaging, {
+    windowSeconds: MESSAGING_WINDOW_MIN,
+    maxMessages: MESSAGING_MAX_MAX,
+  })
   assert.deepEqual(store.state.sessions, { s1: 'p1' })
   assert.equal(store.state.profiles.length, 1)
 })

@@ -361,8 +361,9 @@ export function apply(ctx: Context): void {
     { name: 'sidebar.workspaces.session.menu.item', id: 'workspace-sidebar:multi-root', order: 400 },
     SessionMenuEntry as never,
   ))
-  // 组合包详情页的「侧栏显示」分区。key 是包名本身，不是行 id：宿主按账本里的
-  // 包名决定详情页画不画这一块；表单自己读写插件配置（见 config/ConfigSection）。
+  // 组合包详情页的「侧栏与协作」分区（侧栏显示 + 会话间消息）。key 是包名本身，
+  // 不是行 id：宿主按账本里的包名决定详情页画不画这一块；表单自己读写插件配置
+  // （见 config/ConfigSection）。
   ctx.slots.inject('plugins.bundle.config' as never, () => ctx.slots.register(
     { name: 'plugins.bundle.config', key: PACKAGE_NAME } as never,
     ConfigSection as never,

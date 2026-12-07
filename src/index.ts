@@ -18,8 +18,10 @@
  *    indexes one Session cwd, so the remaining directories are folded into its
  *    `list` result through a wrapper owned by `host/reference-completion.ts`.
  * 4. Session tools: read-only `session_recall` (any Session, live or finished,
- *    any workspace) and `session_create` (a new conversation in a registered
- *    workspace or an existing workgroup).
+ *    any workspace), `session_list` (main Session ids with recency and run
+ *    status), `session_send` (deliver a user message into another existing
+ *    Session, queue or steer) and `session_create` (a new conversation in a
+ *    registered workspace or an existing workgroup).
  *
  * The profile store, prompt text, writable-root runtime and HTTP routes live in
  * `host/`; this module only wires them onto the plugin fiber.
@@ -43,7 +45,10 @@ import {
 import { createRoutes, PROFILE_ROUTE } from './host/routes.ts'
 import { createProfileRuntime, type AgentLike, type SessionLike } from './host/runtime.ts'
 import { createRecallTool } from './host/recall/tools.ts'
+import { createSendLimiter } from './host/send-limiter.ts'
 import { createSessionCreateTool } from './host/session-create.ts'
+import { createSessionListTool } from './host/session-list.ts'
+import { createSessionSendTool } from './host/session-send.ts'
 import { createProfileStore } from './host/state-store.ts'
 
 /** Services `apply` wires; the optional ones (webServer, agents, workingDirectory, connection) use `ctx.get`. */
@@ -94,8 +99,15 @@ export function apply(ctx: Context): void {
   const tools = ctx.get('tools') as { register?: (definition: unknown) => () => void } | undefined
   if (typeof tools?.register === 'function') {
     const host = { get: (name: string) => ctx.get(name) }
+    // 限流配置每次判定现取：表单保存后下一次发送立即按新值计算，重载清零。
+    const limiter = createSendLimiter(() => runtime.state().messaging)
     const disposers = [
       tools.register(createRecallTool(host)),
+      tools.register(createSessionListTool(host)),
+      tools.register(createSessionSendTool({
+        ...host,
+        checkLimit: (from, to) => limiter.check(from, to),
+      })),
       tools.register(createSessionCreateTool({
         ...host,
         workgroups: {
@@ -114,7 +126,7 @@ export function apply(ctx: Context): void {
       }
     }, 'workspace-mods: session tools')
   } else {
-    note('tools', new Error('服务缺失，session_recall / session_create 不注册'))
+    note('tools', new Error('服务缺失，session_recall / session_list / session_send / session_create 不注册'))
   }
 
   // `@` 补全：宿主的 fileReferences 只索引会话工作目录，组里其余目录由本插件并入它的

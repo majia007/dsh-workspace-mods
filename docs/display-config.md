@@ -1,14 +1,17 @@
-# 侧栏显示配置（默认条数 / 自动折叠）
+# 侧栏显示与会话间消息配置
 
-侧栏浏览区每个组的默认可见条数与「自动折叠早于 N 小时」是用户可配置项。配置面在
-**组合包详情页**（插件页里点开 `@jia-tools/dsh-workspace-mods` 的那一页），由
-`plugins.bundle.config` 槽渲染在说明文档与组件行之间。用户口语里的「插件」一般就指
-组合包，而「插件详情页」这个叫法会与组件行的**行配置页 / 行详情页**混淆，宿主与本
-仓库文档都称它「组合包详情页」。
+侧栏浏览区每个组的默认可见条数与「自动折叠早于 N 小时」是用户可配置项；会话间消息
+（`session_send`）的限流窗口与条数上限也在同一个表单里。配置面在**组合包详情页**
+（插件页里点开 `@jia-tools/dsh-workspace-mods` 的那一页），由 `plugins.bundle.config`
+槽渲染在说明文档与组件行之间。用户口语里的「插件」一般就指组合包，而「插件详情页」
+这个叫法会与组件行的**行配置页 / 行详情页**混淆，宿主与本仓库文档都称它「组合包详情页」。
 
 **折叠不是归档**：被条数或时间阈值挡住的会话仍留在组里，行尾的「展开其余 N 个会话」
 把它们作为一批放出；归档是另一条路径（`quick-archive.md`），会从侧栏隐藏并需要视图
-过滤恢复。两个配置只影响侧栏画多少行，不改会话、不改绑定、不写事件。
+过滤恢复。显示配置只影响侧栏画多少行，不改会话、不改绑定、不写事件。
+
+**限流不是配额**：会话间消息的窗口只防两个会话互相回信时的死循环。拒绝一次后等窗口
+滑过即恢复，不写会话事件，也不改变任何绑定。
 
 ## 数据与接口
 
@@ -23,21 +26,28 @@
   "display": {
     "visibleLimit": 5,     // 每组默认非空白会话行数：1..999
     "collapseHours": 0     // 早于 N 小时折叠；0 = 关闭：0..8760（一年）
+  },
+  "messaging": {
+    "windowSeconds": 60,   // 限流窗口：1..3600 秒
+    "maxMessages": 30      // 窗口内同一对会话最多互发：1..1000 条
   }
 }
 ```
 
-- 缺字段、坏值、越界都由 `src/display.ts` 的 `normalizeDisplay` 归一：条数夹到
-  `1..999`、小时夹到 `0..8760`，非数字回落默认 `5 / 0`。Host 与客户端各调一次
-  （同一份 `normalizeDisplay`）：表单提交前夹一次，Host 不信客户端再夹一次。
-- 旧文件没有 `display` 时读入补默认值；`removeProfile` 保留 `display`（写状态时
-  `{...state}` 而不是重建对象）。
-- GET `/workspace-sidebar/api/profiles` 的快照新增 `display` 字段；POST 新增动作
-  `display`，body 至少带 `{ action: 'display', visibleLimit, collapseHours }`，回包是
-  完整快照。动作与 `save`/`delete`/`bind`/`archive` 共用 connection 栅栏、
-  `application/json` 校验与错误回包；`display` 不改绑定、不触发工作区登记刷新。
-- 客户端 `ProfilesSnapshot` 带上 `display`；`profiles/ui.ts` 的模块 store 在保存后换上
-  Host 返回的快照，侧栏与详情页表单读同一份。
+- 缺字段、坏值、越界都由 `src/display.ts` 的 `normalizeDisplay` 与 `src/messaging.ts`
+  的 `normalizeMessaging` 归一：条数夹到 `1..999`、小时夹到 `0..8760`、窗口夹到
+  `1..3600`、条数夹到 `1..1000`，非数字回落默认 `5 / 0` 与 `60 / 30`。Host 与客户端
+  各调一次（同一份 normalize）：表单提交前夹一次，Host 不信客户端再夹一次。
+- 旧文件没有 `display` / `messaging` 时读入补默认值；`removeProfile` 保留两个配置段
+  （写状态时 `{...state}` 而不是重建对象）。
+- GET `/workspace-sidebar/api/profiles` 的快照新增 `display` 与 `messaging` 字段；POST
+  新增动作 `display`（body `{ action: 'display', visibleLimit, collapseHours }`）与
+  `messaging`（body `{ action: 'messaging', windowSeconds, maxMessages }`），回包都是
+  完整快照。两个动作与 `save`/`delete`/`bind`/`archive` 共用 connection 栅栏、
+  `application/json` 校验与错误回包；都不改绑定、不触发工作区登记刷新。
+- 客户端 `ProfilesSnapshot` 带上 `display` 与 `messaging`；`profiles/ui.ts` 的模块
+  store 在保存后换上 Host 返回的快照，侧栏与详情页表单读同一份，`session_send` 的
+  限流器下次判定也现取同一份。
 
 ## 可见行规则
 
@@ -63,6 +73,18 @@
 - 注意力判据与 `requiredWatermark` 同一批（见上），阈值折叠必须放行它们；`README`
   的「自动折叠」一节用用户语言重述。
 
+## 会话间消息限流规则
+
+`src/host/send-limiter.ts` 的 `createSendLimiter` 按「发送方 → 目标」方向记时间戳：
+
+- 每次 `session_send` 前清理早于 `windowSeconds` 的记录；剩余条数达到 `maxMessages`
+  就拒绝本次发送（错误码 `SESSION_SEND_LOOP_SUSPECTED`），消息不投递。
+- 窗口滑过后最早的记录逐条过期，名额逐条恢复；不需要重置。
+- 状态只在本进程内存里，插件重载即清零；不是跨重启配额，也没有持久化。
+- 配置在每次判定时现取（`runtime.state().messaging`），表单保存后下一次发送立即
+  按新值计算。
+- 拒绝文案会带出当前窗口与上限，提示「协作结束就停止互发」。
+
 ## 组合包详情页表单
 
 - 注册：`src/client/index.ts` 里
@@ -71,15 +93,25 @@
   里的包名决定详情页画不画这个分区。
 - 宿主只给 `plugins.bundle.config` 交 `view: 'page'`，**不交 `form`**；表单自己读写
   插件路由（`profiles/ui.ts` 的 `runProfileMutation`），没有走 `configForms`、也不需要
-  Host 导出 schemastery `Config`——显示配置只影响客户端渲染，Host 只做持久化与校验。
-- 表单在 `src/client/config/ConfigSection.tsx` + `ConfigSection.module.css`，字段：
-  - 默认最多显示 `visibleLimit` 个项目（整数，`1..999`）
-  - 自动折叠早于 `collapseHours` 小时的项目（整数，`0` = 关闭，`0..8760`）
-- 交互与 `dsh-ui-mods` / `dsh-web-extract` 统一：两个按钮「保存 + 还原」；字段只改本地草稿，点保存才走 `display` 动作并生效；无改动时两个按钮都禁用，保存中或配置未加载时保存也禁用，保存中还原也禁用。保存失败保留草稿并显示原文；保存成功后 Host 快照回来，草稿回到已保存值。
-- 外观：外层是卡片（0.5px `border-l4` + `bg-layer-2` + `radius-md` + 16px 内距），两个按钮在卡片内**左对齐**（保存在前、还原在后），不靠右；与 `dsh-ui-mods` / `dsh-web-extract` 的内嵌配置一致。**不采用官方 `SettingsForm` / `SettingsValueField`**：官方表单只有保存，逐字段「恢复默认」是清覆盖，不是本表「还原到已保存值」；保持自有卡片 + 两个按钮。
-- 保存后 `runProfileMutation({ action: 'display', … })` 换上快照；侧栏的
-  `WorkspaceBrowser` 订阅同一个 store，下一帧按新配置重算，不需要重开面板。Host 侧
-  不重载、不重启。
+  Host 导出 schemastery `Config`——两个配置段都只影响本插件行为，Host 只做持久化与校验。
+- 表单在 `src/client/config/ConfigSection.tsx` + `ConfigSection.module.css`，一个卡片
+  两组字段：
+  - 「侧栏显示」：默认最多显示 `visibleLimit` 个项目（整数，`1..999`）；自动折叠早于
+    `collapseHours` 小时的项目（整数，`0` = 关闭，`0..8760`）。
+  - 「会话间消息」：限流窗口 `windowSeconds` 秒（整数，`1..3600`）；窗口内最多互发
+    `maxMessages` 条（整数，`1..1000`）。
+- 交互与 `dsh-ui-mods` / `dsh-web-extract` 统一：两个按钮「保存 + 还原」；字段只改本地
+  草稿，点保存才走对应动作并生效；无改动时两个按钮都禁用，保存中或配置未加载时保存也
+  禁用，保存中还原也禁用。保存失败保留草稿并显示原文；保存成功后 Host 快照回来，草稿
+  回到已保存值。两组都有改动时按 `display` → `messaging` 顺序各提交一次；只改一组时
+  不会把另一组按旧值重写。
+- 外观：外层是卡片（0.5px `border-l4` + `bg-layer-2` + `radius-md` + 16px 内距），第二
+  组用一条细分隔线与第一组分开、不另起卡片；两个按钮在卡片内**左对齐**（保存在前、
+  还原在后），不靠右；与 `dsh-ui-mods` / `dsh-web-extract` 的内嵌配置一致。**不采用
+  官方 `SettingsForm` / `SettingsValueField`**：官方表单只有保存，逐字段「恢复默认」
+  是清覆盖，不是本表「还原到已保存值」；保持自有卡片 + 两个按钮。
+- 保存后 `runProfileMutation` 换上快照；侧栏的 `WorkspaceBrowser` 订阅同一个 store，
+  下一帧按新配置重算，不需要重开面板。Host 侧不重载、不重启。
 - 新注册不会即时刷新配置账本：插件页已开着时，切到别的面板再切回（或重开插件页）才
   出现分区；这与宿主插件页的既有行为一致，不要用刷新页面验证。
 - 样式：`ConfigSection.module.css` 已登记进 `build/preset.mjs` 的 `CSS_SHEET_ORDER`
@@ -87,37 +119,44 @@
 
 ## 验证
 
-- 单测（直读 `src`）：`tests/display.test.mjs` 覆盖归一化、条数、时间折叠、注意力豁免、
-  展开后恢复、两种规则叠加；`tests/profiles.test.mjs` 覆盖旧文件补默认与坏值夹紧；
-  `tests/profile-runtime.test.mjs` 覆盖 `saveDisplay` 保留工作组/绑定；
-  `tests/host-archive.test.mjs` 覆盖路由 `display` 动作与快照回包。
+- 单测（直读 `src`）：`tests/display.test.mjs` 覆盖显示配置归一化、条数、时间折叠、
+  注意力豁免、展开后恢复、两种规则叠加；`tests/messaging.test.mjs` 覆盖限流配置归一化、
+  表单脏检查、滑动窗口的放行/拒绝/逐条过期/方向独立/配置热更新；`tests/profiles.test.mjs`
+  覆盖两个配置段的旧文件补默认与坏值夹紧；`tests/profile-runtime.test.mjs` 覆盖
+  `saveDisplay` / `saveMessaging` 保留工作组/绑定；`tests/host-archive.test.mjs` 覆盖路由 `display` /
+  `messaging` 动作与快照回包。
 - 产物：`pnpm build && pnpm test`；`scripts/harness.mjs` 断言八张样式表与
   `plugins.bundle.config` 按包名注册。
 - 真机（由用户执行，待实测）：
   1. 打开「插件」页 → 点 `@jia-tools/dsh-workspace-mods` 的组合包详情页，在说明与组件行
-     之间应看到「侧栏显示」分区。
+     之间应看到「侧栏与协作」分区，包含「侧栏显示」与「会话间消息」两组字段。
   2. 把「默认最多显示」改成 3，保存；侧栏每个工作区/工作组默认只画 3 条会话，行尾
      「展开其余 N 个会话」的数字相应增加。
   3. 把「自动折叠早于」改成 24（小时），保存；最后活动超过 24 小时的行应进入
      「展开其余」；点展开后能看到它们，且再点「收起」回到默认视图。
   4. 把小时改成 0，保存；应不再按时间折叠（条数规则仍生效）。
-  5. 重启桌面后配置仍在（`$DSH_HOME/workspace-sidebar.json` 的 `display` 字段）；
-     `GET /workspace-sidebar/api/profiles` 无凭据应 401，带浏览器 cookie 的快照里有
-     `display`。
-  6. 边界：输入 0 / 1000 / 小数 / 空串，保存应拒绝或夹紧（条数最小 1、小时最小 0）；
-     运行中/待答/草稿/当前会话即使很老也不应被时间阈值藏起来。
+  5. 把限流窗口改成 10 秒、条数改成 2，保存；在两个会话之间连续发 3 条消息，第 3 条应
+     被拒绝并提示窗口与上限；等 10 秒后再发应恢复。
+  6. 重启桌面后配置仍在（`$DSH_HOME/workspace-sidebar.json` 的 `display` / `messaging`
+     字段）；`GET /workspace-sidebar/api/profiles` 无凭据应 401，带浏览器 cookie 的快照里
+     有这两个字段。
+  7. 边界：输入 0 / 1000 / 小数 / 空串，保存应拒绝或夹紧（条数最小 1、小时最小 0、
+     窗口最小 1 秒、消息条数最小 1）；运行中/待答/草稿/当前会话即使很老也不应被时间
+     阈值藏起来。
 
 ## 文件锚点
 
 | 文件 | 职责 |
 |---|---|
-| `src/display.ts` | 配置类型、默认值、归一化（Host/Client 共用）与 `visibleSessionRows` |
-| `src/host/profiles.ts` | `WorkspaceProfileState.display`、默认状态、读盘归一化、删除时保留 |
-| `src/host/runtime.ts` | `saveDisplay`（唯一写入口，`commit` 落盘并通知） |
-| `src/host/routes.ts` | 快照 `display` 字段与 POST `display` 动作 |
-| `src/client/profiles/api.ts` | 快照类型与 `display` 归一化 |
+| `src/display.ts` | 显示配置类型、默认值、归一化（Host/Client 共用）与 `visibleSessionRows` |
+| `src/messaging.ts` | 限流配置类型、默认值、归一化与表单脏检查（Host/Client 共用） |
+| `src/host/send-limiter.ts` | 滑动窗口限流（纯逻辑，内存态） |
+| `src/host/profiles.ts` | `WorkspaceProfileState.display` / `.messaging`、默认状态、读盘归一化、删除时保留 |
+| `src/host/runtime.ts` | `saveDisplay` / `saveMessaging`（唯一写入口，`commit` 落盘并通知） |
+| `src/host/routes.ts` | 快照 `display` / `messaging` 字段与 POST `display` / `messaging` 动作 |
+| `src/client/profiles/api.ts` | 快照类型与两个配置段的归一化 |
 | `src/client/rows/WorkspaceBrowser.tsx` | 基线水位、时间阈值、展开按钮、配置变更重置 |
-| `src/client/config/ConfigSection.tsx` (+ `.module.css`) | 组合包详情页表单 |
+| `src/client/config/ConfigSection.tsx` (+ `.module.css`) | 组合包详情页表单（两组字段） |
 | `src/client/index.ts` | `plugins.bundle.config` 注册（key = 包名） |
-| `tests/display.test.mjs` | 纯函数规则 |
+| `tests/display.test.mjs` / `tests/messaging.test.mjs` | 纯函数规则 |
 | `tests/profiles.test.mjs` / `tests/profile-runtime.test.mjs` / `tests/host-archive.test.mjs` | 状态、运行时、路由 |

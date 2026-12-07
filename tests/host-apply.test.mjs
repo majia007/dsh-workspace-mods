@@ -207,7 +207,7 @@ test('没有 fileReferences 服务时 apply 不抛（精简组合）', async () 
   }
 })
 
-test('注册 session_recall 与 session_create，卸载时一并注销', async () => {
+test('注册四个会话工具，卸载时一并注销', async () => {
   const { home } = await makeHome()
   const previous = process.env['DSH_HOME']
   process.env['DSH_HOME'] = home
@@ -222,13 +222,13 @@ test('注册 session_recall 与 session_create，卸载时一并注销', async (
   const ctx = makeContext(undefined, { tools })
   try {
     apply(ctx)
-    assert.deepEqual([...registered.keys()].sort(), ['session_create', 'session_recall'])
+    assert.deepEqual([...registered.keys()].sort(), ['session_create', 'session_list', 'session_recall', 'session_send'])
     for (const dispose of ctx.effects) {
       try {
         if (typeof dispose === 'function') dispose()
       } catch (_error) { /* 卸载期的失败不影响断言 */ }
     }
-    assert.equal(registered.size, 0, '卸载后两个工具都应注销')
+    assert.equal(registered.size, 0, '卸载后四个工具都应注销')
   } finally {
     if (previous === undefined) delete process.env['DSH_HOME']
     else process.env['DSH_HOME'] = previous

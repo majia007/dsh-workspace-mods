@@ -16,6 +16,7 @@
 import { randomUUID } from 'node:crypto'
 import { posix, win32 } from 'node:path'
 import { DEFAULT_DISPLAY, normalizeDisplay, type DisplayConfig } from '../display.ts'
+import { DEFAULT_MESSAGING, normalizeMessaging, type MessagingConfig } from '../messaging.ts'
 
 /** 一个目录：模型看到的别名、真实绝对路径，以及它是不是主目录。 */
 export interface WorkspaceExtra {
@@ -46,11 +47,13 @@ export interface WorkspaceProfileState {
   readonly sessions: Readonly<Record<string, string>>
   /** 侧栏显示配置（默认条数 / 自动折叠小时）；与工作组同一份文件、同一份快照。 */
   readonly display: DisplayConfig
+  /** 会话间消息的限流配置（窗口秒数 / 窗口内条数）；同一份文件、同一份快照。 */
+  readonly messaging: MessagingConfig
 }
 
 /** 空状态。 */
 export function defaultProfileState(): WorkspaceProfileState {
-  return { version: 2, profiles: [], sessions: {}, display: DEFAULT_DISPLAY }
+  return { version: 2, profiles: [], sessions: {}, display: DEFAULT_DISPLAY, messaging: DEFAULT_MESSAGING }
 }
 
 /** 生成一份新配置的 id。 */
@@ -226,7 +229,13 @@ export function normalizeProfileState(raw: unknown, platform: NodeJS.Platform = 
     if (typeof profileId !== 'string' || !ids.has(profileId)) continue
     sessions[sessionId] = profileId
   }
-  return { version: 2, profiles, sessions, display: normalizeDisplay(record['display']) }
+  return {
+    version: 2,
+    profiles,
+    sessions,
+    display: normalizeDisplay(record['display']),
+    messaging: normalizeMessaging(record['messaging']),
+  }
 }
 
 /** 把一份配置写回状态：同 id 覆盖并保持原位，新配置追加到末尾。 */
