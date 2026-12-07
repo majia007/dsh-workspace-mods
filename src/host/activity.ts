@@ -42,8 +42,14 @@ export interface FoldedSessionEvent {
   readonly data?: unknown
 }
 
-/** 未读过 `data` 的事件按纯活动计:黑名单制,宿主新增事件类型默认仍算活动。 */
-const NON_ACTIVITY_EVENT_TYPES: ReadonlySet<string> = new Set(['session/end-seed'])
+/**
+ * 纯簿记事件:只改日志里的排队状态,不代表会话做了任何事,因此不推进行时间。
+ * 黑名单制——未列出的事件(含宿主以后新增的类型)仍按纯活动计。
+ */
+const NON_ACTIVITY_EVENT_TYPES: ReadonlySet<string> = new Set(['agent/inbox/spliced'])
+
+/** 进程生命周期边界:既不算活动,还要清掉上一进程留下的回合事实与任务登记。 */
+const LIFECYCLE_BOUNDARY_EVENT_TYPES: ReadonlySet<string> = new Set(['session/end-seed'])
 
 /**
  * Fold one committed event into the activity state.
@@ -52,8 +58,14 @@ const NON_ACTIVITY_EVENT_TYPES: ReadonlySet<string> = new Set(['session/end-seed
  * @returns the same reference while nothing changed, else an advanced state.
  */
 export function foldActivity(state: ActivityProjection, event: FoldedSessionEvent): ActivityProjection {
+  // `agent/inbox/spliced` 只是「输入排进了 inbox」:用户排队消息与插件投递的通知都写它,
+  // 而会话本身还没做任何事。别的插件重载时会往整组会话注入一条告知(实测:
+  // `dsh-skill-mcp-command-manager` 在 `workspaceGroups` 服务重建时注入命令锚定通知),
+  // 按事件时间计会让这些行的时间同时刷成「刚刚」。真实活动由 turn/step/tool/user
+  // 消息记录;用户发消息那一刻宿主 `updatedAt` 已经更新,不靠这条。
+  if (NON_ACTIVITY_EVENT_TYPES.has(event.type)) return state
   const data = recordOf(event.data)
-  if (NON_ACTIVITY_EVENT_TYPES.has(event.type)) {
+  if (LIFECYCLE_BOUNDARY_EVENT_TYPES.has(event.type)) {
     // 簿记事件不计入活动:`session/end-seed` 是宿主冷恢复存量会话时补写的种子边界
     // 标记,恢复本身不代表会话做了任何事(一次批量冷恢复会把整排行时间推到此刻)。
     // fork 子会话在继承前缀切点上带 `inherited: true`——那一刻之前是父会话的历史,
@@ -180,7 +192,9 @@ export const activityProjectionDefinition = {
   // 补不回来——只能整份重折。升级后冷会话的标记要等该会话下一次被读到才出现。
   // v4 加上「登记未结算的后台任务」,理由相同:登记事件同样在水位之下,而且旧行
   // 里根本没有这个字段。
-  stateVersion: 4,
+  // v5 把 `agent/inbox/spliced` 排除出活动判定:旧 checkpoint 的 lastEventAt 可能已经被
+  // 它抬到「通知投递时刻」,只有整份重折才能洗掉这个虚高值。
+  stateVersion: 5,
 }
 
 /** Advance recency only when the event is genuinely newer (fork/replay must not rewind). */

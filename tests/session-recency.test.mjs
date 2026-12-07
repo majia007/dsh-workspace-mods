@@ -68,7 +68,30 @@ test('a resume marker does not count as activity', () => {
   assert.equal(foldActivity(state, { type: 'session/end-seed', time: 300 }), state)
   assert.equal(foldActivity(state, { type: 'session/end-seed', time: 200 }), state)
   assert.deepEqual(state, { lastEventAt: 250, failure: null, openTurn: null, runningJobs: [] })
-  assert.equal(activityProjectionDefinition.stateVersion, 4)
+  assert.equal(activityProjectionDefinition.stateVersion, 5)
+})
+
+test('an inbox splice is bookkeeping, not activity', () => {
+  // 排队/取消待处理输入只改 inbox:用户排队消息与插件投递的通知都写它,会话本身还没做事。
+  // 别的插件重载时会往整组会话注入一条告知,按事件时间计会把整排行时间刷成「刚刚」。
+  const state = {
+    lastEventAt: 250,
+    failure: { turn: 2, kind: 'error', code: 'AUTH' },
+    openTurn: 3,
+    runningJobs: ['pwsh-1'],
+  }
+  assert.equal(
+    foldActivity(state, { type: 'agent/inbox/spliced', time: 900, data: { target: 'next-step', start: 0, inserted: [] } }),
+    state,
+  )
+  assert.equal(
+    foldActivity(state, {
+      type: 'agent/inbox/spliced',
+      time: 900,
+      data: { target: 'next-step', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' },
+    }),
+    state,
+  )
 })
 
 test('a fork seed marker drops the inherited turn facts', () => {

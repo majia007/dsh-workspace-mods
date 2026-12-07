@@ -45,11 +45,15 @@
 
 ## 会话时间：最新活动时间（Host 投影）
 
-宿主会话列表的 `updatedAt` 是**最后一次人类 prompt**（turn 开始，`sessionListMetadata.lastPromptAt`），长 turn 里换成多个 step 也不会动，侧栏就会把正在干活的任务显示成「20 分钟前」。因此 Host 半边注册 `workspaceSidebarActivity` 单元（最新已提交事件时间），客户端 `sessionUpdatedAt()` 取它与 `updatedAt` 的较大值——行上的相对时间、悬浮卡时间、`最近更新` 排序、工作区按最近会话排名全走这一个函数。
+宿主会话列表的 `updatedAt` 是**最后一次人类 prompt**（turn 开始，`sessionListMetadata.lastPromptAt`），长 turn 里换成多个 step 也不会动，侧栏就会把正在干活的任务显示成「20 分钟前」。因此 Host 半边注册 `workspaceSidebarActivity` 单元（最新一次真实活动的事件时间），客户端 `sessionUpdatedAt()` 取它与 `updatedAt` 的较大值——行上的相对时间、悬浮卡时间、`最近更新` 排序、工作区按最近会话排名全走这一个函数。
 
 - **为什么用投影而不是新 RPC/事件**：投影值随现有的 list 摘要块（`projections.values`，含冷会话的缓存块）和全局 control 帧到达客户端，`session-controller` 客户端把它并进 `summary.projectionValues` 与 `list.projectionsBySession`；侧栏本来就在订阅 `list`，无需新增鉴权面与请求。
 - **折叠口径**：`foldActivity` 取 `max(state, event.time)`，不是「后到者覆盖」——fork/重放的尾部不得把时间往回调；未更新的状态必须返回同一引用（框架按 `Object.is` 抑制发布）。
-- **簿记事件不算活动**：`session/end-seed`（宿主冷恢复存量会话时 Session 构造器补写的种子边界标记，fork 子会话是 `inherited: true` 拼写）只标记日志边界，不代表会话做了任何事——宿主批量冷恢复会给存量会话补写它，若按事件时间计，无关会话的行时间会同时被推到恢复时刻、整排「刚刚」。`foldActivity` 按 `event.type` 黑名单跳过它（宿主新增事件类型默认仍按活动计）；fork 的 `inherited: true` 标记还负责清掉继承来的中止事实（见「异常中止的红色标记」）。fold 语义变更时按投影契约升 `stateVersion`，让口径不符的持久化 checkpoint 失效重折。
+- **簿记事件不算活动**：`foldActivity` 按 `event.type` 黑名单跳过两类只改日志簿记、不代表会话做事的事件（未列出的事件——含宿主以后新增的类型——仍按活动计）：
+  - `session/end-seed`（宿主冷恢复存量会话时 Session 构造器补写的种子边界标记，fork 子会话是 `inherited: true` 拼写）：宿主批量冷恢复会给存量会话补写它，若按事件时间计，无关会话的行时间会同时被推到恢复时刻、整排「刚刚」。fork 的 `inherited: true` 标记还负责清掉继承来的中止事实与上一进程的任务登记（见「异常中止的红色标记」「后台任务」）。
+  - `agent/inbox/spliced`（待处理输入排进/移出 inbox）：用户排队消息与插件投递的告知都写它，而会话还没做任何事。典型触发是 `dsh-skill-mcp-command-manager` 在 `workspaceGroups` 服务重建（关停/启用本插件）时给每个绑定会话注入一条「命令命名已按工作组重新锚定」——按事件时间计，工作组里已聊过的会话行时间会在插件重载后同时刷成「刚刚」。真实活动由 turn/step/tool/user 消息记；用户发消息那一刻宿主 `updatedAt` 已经更新，排队的告知要等会话真的开始处理才有活动。
+
+  fold 语义变更时按投影契约升 `stateVersion`，让口径不符的持久化 checkpoint 失效重折。`agent/inbox/spliced` 这一版（v5）同理：旧 checkpoint 的 `lastEventAt` 可能已被通知投递时刻抬高，只有整份重折才能洗掉。
 - **schema 取舍**：宿主投影框架对两个 schema 只调用 `parse`（`packages/session/session-projection/src/index.ts` 的所有调用点都只调 `.parse`），所以本包**不引 zod**：`src/host/activity.ts` 自带最小校验（校验失败时 `stateSchema` 会让缓存行被丢弃、`viewSchema` 会让这次发布失败）。升级 DSH 后复核这条「只消费 parse」的断言。
 - **回退**：Host 半边没装载、值缺失或畸形 → `sessionUpdatedAt` 直接用 `updatedAt`，行不会消失也不会报错。
 
@@ -181,4 +185,5 @@
 - 侧栏宽度（已实测）：拖宽后折叠→展开回到记住的宽度，`dsh-workspace-sidebar:sidebar-width` 不被默认值覆盖；重载/重启按存档恢复。
 - 滚动归属（已实测）：`.dsws-root` 的行内 `max-height` 是量出来的可用高度（例：871px），宿主导航滚区 `.scrollArea` 的 `scrollHeight === clientHeight`（强行写 `scrollTop` 会被夹回 0），`[data-sidebar-list-area]` 的 `overflow-y` 恒为 `auto`，`scrollTop` 可停在任意位置且回顶不重置。
 - 空白会话已钉标题（待真机核对）：插件在空白会话上钉标题后，占位行标题文本应为该标题而不是「新会话」，行上仍没有时间与操作条（`blank` 位未变）。`dsh-skill-mcp-command-manager` 现在会补一对空 turn，触发命令后会话不再空白，不能用它验这条；宿主内置命令不钉标题，行仍显示「新会话」。
+- 行时间不计 inbox 排队（待真机核对）：在绑定了工作组、已聊过的会话上，用 `set_plugin` 把本插件关→开（`application: applied`），侧栏行的相对时间不得变成「刚刚」。`dsh-skill-mcp-command-manager` 会在这时往会话里注入一条「命令命名已按工作组重新锚定」——日志尾部出现 `agent/inbox/spliced`（`data.inserted[0].source.kind === 'smcm-command-anchors'`），投影跳过该事件。宿主侧升到 v5 后旧 checkpoint 失效：重载后热会话按新口径重折，冷会话在被读到前回退 `updatedAt`（宿主最后一次人类 prompt 时间，不是此刻）。
 - 工作组行的「...」菜单与快速归档（待真机核对）：工作组行右侧与工作区行同款的省略号按钮，菜单含「编辑工作组…」「快速归档…」；右键该行打开同一个菜单。归档弹窗与判定口径的核对步骤见 `quick-archive.md`「真机核对」。
