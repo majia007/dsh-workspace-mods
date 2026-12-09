@@ -44,14 +44,11 @@ function readAction(value: unknown): 'enter' | 'exit' {
   throw fail('action 必须是 enter 或 exit', 'SESSION_WORKTREE_INVALID_ARGS')
 }
 
+// 描述只留 schema 表达不了的东西（规范见 docs/session-tools.md「工具定义描述规范」）：
+// 各参数的缺省与取值范围都在参数说明里，谁来跑 git 是实现，模型不需要知道。
 const DESCRIPTION = [
   '在 Git worktree 与源目录之间切换会话的工作目录。',
-  'action=enter（默认）：在绑定工作组的目录（未绑定时是会话所属工作区）上进入或创建检出并切过去；',
-  '同名分支已有检出时直接切回它。source 省略时取该会话全部可用的 Git 仓库目录（组里每个仓库各一条），',
-  '子仓库随父检出自动跟随。',
-  'action=exit：切回记录的源目录。',
-  'session_id 省略或给 current 表示调用方自己；name 省略由宿主生成分支名，from 省略从 HEAD 起。',
-  '只改工作目录：不提交、不删除检出，工作区归属不变；创建与切回都由本插件自己跑 git。',
+  '只改工作目录：不提交、不删除检出，工作区归属不变。',
 ].join('')
 
 /**
@@ -78,11 +75,11 @@ export function createSessionWorktreeTool(host: WorktreeHost): ToolDefinition<Se
         },
         source: {
           type: 'string',
-          description: '可用目录的绝对路径（绑定工作组的组目录，或未绑定时的工作区目录）；省略时取该会话全部可用的 Git 仓库目录（工作组里每个仓库各一条）。',
+          description: '可用目录的绝对路径（绑定工作组的组目录，或未绑定时的工作区目录）；省略时取该会话全部可用的 Git 仓库目录（工作组里每个仓库各一条，子仓库随父检出自动跟随）。',
         },
         name: {
           type: 'string',
-          description: '分支名（也是检出目录名）；省略由宿主按前缀生成。该分支已存在时直接检出它。',
+          description: '分支名（也是检出目录名）；省略时自动生成。该分支已存在时直接检出它，已有检出时直接切回。',
         },
         from: {
           type: 'string',

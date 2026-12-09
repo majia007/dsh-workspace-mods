@@ -137,13 +137,14 @@ export async function executeSessionSend(
   }
 }
 
+// 描述只留 schema 表达不了的东西（规范见 docs/session-tools.md「工具定义描述规范」）：
+// mode 语义归 mode 参数；自发与限流被拒时调用会报错，回信方式回执 message 里已写明。
 const SESSION_SEND_DESCRIPTION = [
-  '向另一个已存在的主会话发送一条消息，用于会话之间的直接协同。',
-  '目标可以是运行中、空闲或已结束的会话：对已结束的会话发送会恢复并唤醒它，照常开始新一轮。',
-  'mode=steer（默认）在对方的下一个步骤边界插入，空闲时直接唤醒；mode=queue 排到对方的下一轮。steer 不会中断正在执行的工具。',
-  '消息以用户消息形式投递，正文首行会带 [来自会话 <id>]；需要回信时把消息发回那个 id。',
-  '协作完成或对方已明确结束就停止互发，不要为礼貌来回回复；同一对会话短时间内互发过多会被拒绝。',
-  '不能发给自己；子代理也能调用，委派仍走 subagent 或 send_message。',
+  '向另一个已存在的主会话发一条消息，用于会话之间的直接协同。',
+  '这不是委派通道，委派仍走 subagent 或 send_message。',
+  '目标可以是运行中、空闲或已结束的会话，发给已结束的会话会恢复并唤醒它。',
+  '消息在对方显示为用户消息，首行带 [来自会话 <id>]，对方回信时发回这个 id。',
+  '协作完成或对方已明确结束就停止互发，不要为礼貌来回回复。',
 ].join('')
 
 /**
@@ -161,7 +162,7 @@ export function createSessionSendTool(host: SessionSendHost): ToolDefinition<Ses
       properties: {
         session_id: {
           type: 'string',
-          description: '目标会话 id；先用 session_list 查。不能是当前会话。',
+          description: '目标会话 id；先用 session_list 查。',
         },
         text: {
           type: 'string',
@@ -170,7 +171,7 @@ export function createSessionSendTool(host: SessionSendHost): ToolDefinition<Ses
         mode: {
           type: 'string',
           enum: ['steer', 'queue'],
-          description: 'steer（默认）插入对方下一个步骤边界并在空闲时唤醒；queue 排到对方下一轮。',
+          description: 'steer（默认）插到对方下一个步骤边界（不打断正在执行的工具），对方空闲时直接唤醒；queue 排到对方下一轮。',
         },
       },
       required: ['session_id', 'text'],

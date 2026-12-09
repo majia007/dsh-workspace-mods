@@ -224,7 +224,7 @@ client bundle 里 `require` 能拿到什么由三层决定（核对来源：宿�
 | 跟进上游（重 vendor 契约、合并上游修复） | 要 | 先 `pnpm upstream:check`，决策写进 `upstream.json` 的 `backlog`，再同步 `docs/sidebar-fork.md` 与真机口径 |
 | 改工作组（绑定/注入/可写根/`@` 补全/副目录 `AGENTS.md`/面板/路由/数据格式） | 要 | `docs/workgroups.md` + 本文档索引行 + README 用户口径 |
 | 改快速归档（阈值口径/菜单贡献/批量执行/弹窗） | 要 | `docs/quick-archive.md` + 本文档索引行 + README 用户口径 |
-| 改会话工具（召回/列表/发送/创建、限流口径） | 要 | `docs/session-tools.md`（限流另见 `docs/display-config.md`）+ 本文档索引行 + README 用户口径 |
+| 改会话工具（召回/列表/发送/创建、限流口径；含模型可见的描述与参数说明——先过 `docs/session-tools.md`「工具定义描述规范」，改前后量 token） | 要 | `docs/session-tools.md`（限流另见 `docs/display-config.md`）+ 本文档索引行 + README 用户口径 |
 | 改样式（几何/token/材质） | 要 | 本文档「样式约定」；纯数值微调不改文档 |
 | 改构建 / 安装 / 热重载 / 模块表 | 要 | 本文档对应节 |
 | 加、删、改名模块文档 | 要 | 本文档「模块文档」索引与范围列 + 兜底声明 + 文档目录 |

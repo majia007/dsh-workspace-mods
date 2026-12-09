@@ -209,11 +209,13 @@ export async function executeSessionList(
   }))
 }
 
+// 描述只留 schema 表达不了的东西（规范见 docs/session-tools.md「工具定义描述规范」）：
+// 条数与翻页归 limit / offset，「冷会话可被唤醒」归 session_send，「先过滤后排序」「不打开冷会话」是实现。
+// 排序口径必须写「最近一次人类提示词时间」：本工具的 updatedAt 取 max(createdAt, lastPromptAt)，
+// 指的是最后一次人类 prompt 而不是最新 step 活动（宿主同一口径，见根 _docs/host-client-pitfalls.md §3）。
 const SESSION_LIST_DESCRIPTION = [
-  '列出本 profile 中的主会话（不含子代理会话），按最近一次人类提示词时间倒序，再按会话 id 升序。',
-  '返回会话 id、可用标题、ISO 时间与状态：running 正在执行、idle 已加载但空闲、cold 未加载（发送消息会把它唤醒）。',
-  '默认排除已归档会话；分页先过滤后排序，每次默认 20 条、最多 100 条，用 offset 递增继续翻页，空数组表示结束。',
-  '只读取会话元数据，不打开冷会话、不激活 Agent；列表用于随后调用 session_send。',
+  '列出本 profile 中的主会话（不含子代理会话，默认排除已归档会话），按最近一次人类提示词时间倒序。',
+  '每行给会话 id、标题（可能为空）、ISO 时间与状态：running 正在执行、idle 已加载但空闲、cold 未加载。',
 ].join('')
 
 /**
