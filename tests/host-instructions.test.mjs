@@ -1,6 +1,7 @@
 // 工作组副目录的 AGENTS.md 补充：首次触碰才发现、与工作目录有包含关系的目录跳过、
 // 预算复用宿主 agent-instructions 行的配置（读不到不裁剪；按本次下发的整条消息计、
-// 只随裁剪结果变化下发一次）、内容变化/删除出通知。
+// 只随裁剪结果变化下发一次）、内容变化/删除出通知、压缩后按可见性补发、比较忽略首尾空白、
+// 模型完整读过同一份内容时不再注入（压缩掉读取证据后照常注入）。
 // 单测直接用临时目录证明发现与渲染；宿主里 pre-step 的折叠时机以真机为准。
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -32,6 +33,56 @@ function supplement({ cwd, dirs, budget }) {
 /** 读消息正文。 */
 function textOf(message) {
   return message.content.map(block => block.text).join('\n')
+}
+
+/**
+ * 带可见面的假会话：`surface.nodes` 与 `eventAt` 读同一份事件表，用来模拟宿主的压缩。
+ * `append` 对应宿主在 step 开头把 pre-step 消息追加成 `user/message` 事件。
+ */
+function visibleSession(id, cwd) {
+  const events = new Map()
+  const session = {
+    id,
+    header: { cwd },
+    surface: { nodes: [] },
+    eventAt: seq => events.get(seq),
+  }
+  /** 追加任意会话事件并让它进入可见面（对应宿主按顺序 append）。 */
+  const appendEvent = (event) => {
+    const seq = events.size
+    events.set(seq, event)
+    session.surface.nodes = [...session.surface.nodes, seq]
+    return seq
+  }
+  return {
+    session,
+    appendEvent,
+    append(message) {
+      appendEvent({ type: 'user/message', data: { content: message.content, source: message.source } })
+    },
+    /** 压缩：surface 整体替换成 checkpoint，之前的事件全部不可见。 */
+    compact() {
+      events.clear()
+      session.surface.nodes = []
+    },
+  }
+}
+
+/**
+ * 一次 `read` 的 `tool/result` 事件：`meta` 是 dsh-tool-fs 的 `presentationMeta` 结构
+ * （`{ path, offset, lines, totalLines }`）。`lines` 与 `totalLines` 可覆盖，用来模拟只读了一段。
+ */
+function readEvent(path, text, { offset = 1, lines, totalLines, isError = false } = {}) {
+  const built = text === ''
+    ? []
+    : text.split('\n').map((line, index) => ({ number: index + 1, text: line }))
+  return {
+    type: 'tool/result',
+    data: {
+      message: { role: 'tool', content: [], isError },
+      meta: { path, offset, lines: lines ?? built, totalLines: totalLines ?? built.length },
+    },
+  }
 }
 
 test('首次触碰副根文件时，从该副根自己的项目根发现整条链', async () => {
@@ -118,6 +169,160 @@ test('再次触碰同一目录：内容未变不重复注入，变化出 Updated
     assert.match(removedText, /no longer apply/)
     assert.deepEqual(removed.message.source.changes.map(change => change.action), ['remove'])
     removed.commit()
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('压缩后重新触碰：已下发的指令按未下发重发全文', async () => {
+  const { home, work, extra } = await flatFixture('规则')
+  try {
+    const instructions = supplement({ cwd: work, dirs: [work, extra], budget: {} })
+    const { session: face, append, compact } = visibleSession('s1', work)
+    const agent = { session: face }
+    const target = join(extra, 'a.ts')
+
+    instructions.touch(agent, target)
+    const first = await instructions.compose(agent)
+    first.commit()
+    append(first.message)
+    assert.deepEqual(first.message.source.changes.map(change => change.action), ['set'])
+
+    // 消息还在上下文里：同样的触碰不再下发。
+    instructions.touch(agent, target)
+    const stillVisible = await instructions.compose(agent)
+    assert.equal(stillVisible.message, undefined)
+    stillVisible.commit()
+
+    // 压缩把消息移出 surface：模型看不到内容了，再触碰按「首次」重发全文。
+    compact()
+    instructions.touch(agent, target)
+    const replayed = await instructions.compose(agent)
+    const text = textOf(replayed.message)
+    assert.match(text, /Additional instructions from: .*AGENTS\.md/)
+    assert.match(text, /规则/)
+    assert.match(text, /These instructions apply to work under `/)
+    assert.deepEqual(replayed.message.source.changes.map(change => change.action), ['set'], '压缩后按首次下发')
+    replayed.commit()
+
+    // 重发的那条重新可见，之后照常去重。
+    append(replayed.message)
+    instructions.touch(agent, target)
+    assert.equal((await instructions.compose(agent)).message, undefined)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('比较口径忽略首尾空白：只改排版不重发，改内容才出 Updated', async () => {
+  const { home, work, extra } = await flatFixture('规则')
+  try {
+    const instructions = supplement({ cwd: work, dirs: [work, extra], budget: {} })
+    const { session: face, append } = visibleSession('s1', work)
+    const agent = { session: face }
+    const target = join(extra, 'a.ts')
+
+    instructions.touch(agent, target)
+    const first = await instructions.compose(agent)
+    first.commit()
+    append(first.message)
+
+    // 只在首尾加空白：指纹不变，不产生任何消息。
+    await writeFile(join(extra, 'AGENTS.md'), '\n\n规则  \n\n')
+    instructions.touch(agent, target)
+    const padded = await instructions.compose(agent)
+    assert.equal(padded.message, undefined)
+    padded.commit()
+
+    // 真正改内容：按「已更新」下发。
+    await writeFile(join(extra, 'AGENTS.md'), '新规则\n')
+    instructions.touch(agent, target)
+    const changed = await instructions.compose(agent)
+    assert.match(textOf(changed.message), /Updated instructions from: /)
+    assert.match(textOf(changed.message), /新规则/)
+    changed.commit()
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('模型已完整读过副根的 AGENTS.md：同一份内容不再注入', async () => {
+  const { home, work, extra } = await flatFixture('规则')
+  try {
+    const target = join(extra, 'a.ts')
+    const agents = join(extra, 'AGENTS.md')
+    const composeOnce = async (face) => {
+      const instructions = supplement({ cwd: work, dirs: [work, extra], budget: {} })
+      const agent = { session: face.session }
+      instructions.touch(agent, target)
+      return instructions.compose(agent)
+    }
+
+    // 完整读过同一份内容：不注入。
+    const complete = visibleSession('s1', work)
+    complete.appendEvent(readEvent(agents, '规则'))
+    assert.equal((await composeOnce(complete)).message, undefined)
+
+    // 只读了一段（行数少于总行数）：模型没拿到全文，照常注入。
+    const partial = visibleSession('s2', work)
+    partial.appendEvent(readEvent(agents, '规则', { lines: [], totalLines: 3 }))
+    assert.ok((await composeOnce(partial)).message, '没读全时照常注入')
+
+    // 行被截断：同样不算读完。
+    const cut = visibleSession('s3', work)
+    cut.appendEvent(readEvent(agents, '规则... (line truncated to 40 chars)'))
+    assert.ok((await composeOnce(cut)).message, '行被截断时照常注入')
+
+    // 读完之后文件改了：读到的不是现在的正文，照常注入新内容。
+    const stale = visibleSession('s4', work)
+    stale.appendEvent(readEvent(agents, '上一版'))
+    await writeFile(agents, '新规则')
+    const refreshed = await composeOnce(stale)
+    assert.match(textOf(refreshed.message), /新规则/)
+    assert.deepEqual(refreshed.message.source.changes.map(change => change.action), ['set'])
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('压缩把已读证据移走后，同一份内容照常注入', async () => {
+  const { home, work, extra } = await flatFixture('规则')
+  try {
+    const target = join(extra, 'a.ts')
+    const face = visibleSession('s1', work)
+    face.appendEvent(readEvent(join(extra, 'AGENTS.md'), '规则'))
+    const instructions = supplement({ cwd: work, dirs: [work, extra], budget: {} })
+    const agent = { session: face.session }
+
+    instructions.touch(agent, target)
+    const skipped = await instructions.compose(agent)
+    assert.equal(skipped.message, undefined, '读过的内容不重复注入')
+    skipped.commit()
+
+    face.compact()
+    instructions.touch(agent, target)
+    const replayed = await instructions.compose(agent)
+    assert.match(textOf(replayed.message), /Additional instructions from: .*AGENTS\.md/)
+    assert.match(textOf(replayed.message), /规则/)
+    replayed.commit()
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('读不到会话面（没有 eventAt）时退回记账：不按空 surface 重发', async () => {
+  const { home, work, extra } = await flatFixture('规则')
+  try {
+    const instructions = supplement({ cwd: work, dirs: [work, extra], budget: {} })
+    const agent = { session: { id: 's1', header: { cwd: work }, surface: { nodes: [] } } }
+    const target = join(extra, 'a.ts')
+
+    instructions.touch(agent, target)
+    ;(await instructions.compose(agent)).commit()
+
+    // 可见性无从判定时以 `seen` 为准：空 surface 不会让同一份内容反复重发。
+    instructions.touch(agent, target)
+    assert.equal((await instructions.compose(agent)).message, undefined)
   } finally {
     await rm(home, { recursive: true, force: true })
   }

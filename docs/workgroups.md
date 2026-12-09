@@ -28,7 +28,7 @@ DSH 的「工作区」记录是一目录一记录（`packages/workspace/workspac
 - **目录只能从工作区里选**：编辑器所有目录行同构（别名 + 下拉 + 主目录标记/设为主目录 + 移除），没有单独的主目录槽。选项来自侧栏工作区列表，不接受手输——手输错一个字符不报错、只会静默不命中。选中时按尾段补合法别名（用户填过的不动），组内已用路径不进同一组选项。保存时把标记行写成 `root`/`rootAlias`、其余按界面顺序进 `extras`，所以「切换主目录」= 一次标记 + 一次保存。当前值不在列表里时保留原值并标注「不在工作区列表中」；没有工作区时顶部提示先用标题栏「管理项目」菜单里的「添加工作区」。
 - **排序与筛选**：工作组行不参与工作区拖拽排序；「最近更新」下它与工作区**共用一份顺序**（`orderGroupsByRecency()` 把两类组放进同一份名次：工作组算绑定成员、工作区算排除被认领后的行，没有可算行的组一起垫底；`deriveGroups` 的 `groupOrder` 只改组的先后）——只按同类之间排的话，一个绑着旧会话的组会一直占着列表最上面。手动排序下工作区先后是用户拖出来的，工作组仍排在最前；`按目录树` 分组下工作区按注册序排（不参与最近活动排序），工作组同样在前。「最近活动」的取数两类组同一口径（`ranksForRecency`：被归档过滤隐藏的会话、子代理会话、非当前主视图的空白会话都不抬高名次——否则一个只绑了归档会话的工作组会凭看不见的时间排到最前）；组内会话的排序与别的组同一口径（最近更新 / 手动，账目键就是 `profile:<id>`，会进 `retainAccountKeys`）。**工作区一侧反过来要把被认领的会话排除掉**：组间名次走 `newestGroupRecency()`，判据 `countsInWorkspace` = 可见 + 未被工作组认领；名称筛选也用同一判据；被认领的会话不进未分组（`groupByWorkspace` 的 `stray` 显式排除 `claimed`）。名称筛选认工作组名；搜索结果的归属列显示工作组名，按它也能搜到被绑定的会话。
 - **装配钩子**：`system-prompt/assemble` 监听器必须 `{prepend:true, global:true}`（scope 过滤派发：监听器与目标 scope 不相干就收不到），且在 `next()` 之前刷新，否则本次请求的沙箱文本与可写根都还是旧目录。
-- **副目录的 `AGENTS.md` 按需补充**：宿主的 `agent-instructions` 把项目指令链定义成「项目根 → 会话工作目录」，触碰发现也只在该目录的后代里展开（`descendantDirsBetween` 对 `..` 返回空），所以工作组里与工作目录**没有包含关系**的目录（跨仓库/跨项目组的常态）原本没有指令。`host/instructions.ts` 补这一块：`read`/`write`/`edit` 第一次碰到某个副根下的文件，才扫「该副根自己的项目根（从触碰目录向上找 `.git`，不越出副根）→ 触碰目录」这条链，以 `<system-reminder>` 上下文在 `agent/pre-step` 折进本步批次（下一步立刻可见），消息 source 是本插件自己的 kind（`workspace-sidebar-instructions`），不进宿主的对账。显示路径用**绝对路径**：副根不在工作目录的投影根下，相对路径没有稳定含义。预算**复用宿主配置**——每次注入前从 loader 读 `@deepseek-ai/dsh-agent-instructions` 行的 `maxBytes`/`maxSourceBytes`（`fiber.effectiveConfig`）；读不到配置就完全不裁剪，`maxBytes` 非正数按宿主语义视为禁用。预算只约束**每个副根本次要下发的那一段**（已下发过的文件不重发），按渲染后的整条消息计（外壳、标记、段头都算），所以副根之间不会互相挤占；裁剪取舍与宿主 `agent-instructions` 的 `renderInstructionContext` 同一套——先从最宽泛的开始逐份整份省略，只剩最具体的一份仍放不下才截断它（二分到刚好放得下，不切断多字节字符），连标题都放不下就只发预算标记。被省略的文件不进记账，下一次触碰放得下就补发；预算标记只在裁剪结果变化时下发一次（内容未变的后续触碰不产生任何消息）。与工作目录有包含关系的一端（工作目录本身、其祖先、其后代）一律跳过，交给宿主——重复处理会让同一文件出现两次。内容变化出 `Updated instructions from:`，文件消失出 `Workspace instructions removed:`。
+- **副目录的 `AGENTS.md` 按需补充**：宿主的 `agent-instructions` 把项目指令链定义成「项目根 → 会话工作目录」，触碰发现也只在该目录的后代里展开（`descendantDirsBetween` 对 `..` 返回空），所以工作组里与工作目录**没有包含关系**的目录（跨仓库/跨项目组的常态）原本没有指令。`host/instructions.ts` 补这一块：`read`/`write`/`edit` 第一次碰到某个副根下的文件，才扫「该副根自己的项目根（从触碰目录向上找 `.git`，不越出副根）→ 触碰目录」这条链，以 `<system-reminder>` 上下文在 `agent/pre-step` 折进本步批次（下一步立刻可见），消息 source 是本插件自己的 kind（`workspace-sidebar-instructions`），不进宿主的对账。显示路径用**绝对路径**：副根不在工作目录的投影根下，相对路径没有稳定含义。预算**复用宿主配置**——每次注入前从 loader 读 `@deepseek-ai/dsh-agent-instructions` 行的 `maxBytes`/`maxSourceBytes`（`fiber.effectiveConfig`）；读不到配置就完全不裁剪，`maxBytes` 非正数按宿主语义视为禁用。预算只约束**每个副根本次要下发的那一段**（内容没变的不重发：比较用去掉首尾空白后的指纹，纯排版改动不产生「已更新」），按渲染后的整条消息计（外壳、标记、段头都算），所以副根之间不会互相挤占；裁剪取舍与宿主 `agent-instructions` 的 `renderInstructionContext` 同一套——先从最宽泛的开始逐份整份省略，只剩最具体的一份仍放不下才截断它（二分到刚好放得下，不切断多字节字符），连标题都放不下就只发预算标记。被省略的文件不进记账，下一次触碰放得下就补发；预算标记只在裁剪结果变化时下发一次（内容未变的后续触碰不产生任何消息）。**「已下发」以当前上下文可见为准**：每次结算从 `session.surface.nodes` 按本插件 kind 的消息重建「路径 → 指纹」（`visibleContext`，与宿主 `visibleInstructionChanges` 同一判据），压缩（surface `replace`）把消息移出可见面之后，之后的触碰按「没下发过」重发全文（`set`，不是「已更新」）；读不到会话面（精简组合、假会话）时退回 `seen` 记账。**模型已用 `read` 完整读过同一份内容时不再注入**（判据取自 `tool/result` 事件 `meta` 里的 `read` 结构化窗口：`offset === 1`、行数等于 `totalLines`、行号连续、没有行内截断；指纹与文件同口径，读完又改过就不算），读取证据同样按可见性取——压缩掉之后照常注入；此项无配置、始终生效。与工作目录有包含关系的一端（工作目录本身、其祖先、其后代）一律跳过，交给宿主——重复处理会让同一文件出现两次。内容变化出 `Updated instructions from:`，文件消失出 `Workspace instructions removed:`。
 
 ## 组件锚点
 
@@ -37,7 +37,7 @@ DSH 的「工作区」记录是一目录一记录（`packages/workspace/workspac
 | `src/host/profiles.ts` | 配置纯逻辑：类型（`root`/`rootAlias`/`extras`）、`insideDirectory`/`profileDirectories`/`profileContainsDirectory`、`resolveProfile`（只认绑定）、校验/归一化（v2 兼读 v1）、upsert/remove/bind（无文件与 cordis 依赖，单测直读） |
 | `src/host/state-store.ts` | 落盘：`$DSH_HOME/workspace-sidebar.json`、读入归一化、临时文件 + rename、防抖、卸载冲刷 |
 | `src/host/prompt.ts` | 注入文本：上下文名/order 常量与 `renderProfileContext(profile, cwd)`（别名表覆盖全部目录、标出当前工作目录；解析纪律只约束工作目录之外的目录） |
-| `src/host/instructions.ts` | 副目录指令补充：触碰记账、按副根各自的项目根发现、目录内去重、按本次下发批次做预算裁剪（与宿主同一取舍、整条消息过预算、标记只发一次）、变化/移除对账、从 loader 读宿主预算（`readHostInstructionBudget`） |
+| `src/host/instructions.ts` | 副目录指令补充：触碰记账、按副根各自的项目根发现、目录内去重、按本次下发批次做预算裁剪（与宿主同一取舍、整条消息过预算、标记只发一次）、按当前上下文可见性记账（压缩后补发）、变化/移除对账、从 loader 读宿主预算（`readHostInstructionBudget`） |
 | `src/host/runtime.ts` | 绑定解析与可写根：绑定判定（含失效与「解析不到时信任既有绑定」）、按会话渲染上下文、可写根登记/撤销、保存（冲突先报 `conflicts`，确认才解绑）/删除/绑定（拒绝有效改绑与不含工作区的组）；对外服务面 `groups()`（`WorkspaceGroupsApi`：`directoriesFor`/`onChange`，写入口提交后通知） |
 | `src/host/routes.ts` | 一条 `exact` 路由（GET 快照 / POST 动作）+ 栅栏 + `application/json` 校验；冲突 → 409 + `conflicts` |
 | `src/client/profiles/api.ts` | 两条 HTTP 调用与快照类型；`ProfilesRequestError` 携带 `conflicts` |
@@ -55,7 +55,7 @@ DSH 的「工作区」记录是一目录一记录（`packages/workspace/workspac
 | `src/host/reference-completion.ts` | `fileReferences.list` 的包装：范围解析 → 合并候选 → 失败隔离 → 按补全范围共享缓存（同组多会话一棵）、作废只标记（旧值继续应答、后台重建）；真实实例经 `Symbol.for('cordis.original')` 取 |
 | `tests/profiles.test.mjs` | 配置纯逻辑：路径包含、目录集合包含判定、只认绑定、校验/归一化（v1→v2）、upsert/remove/bind |
 | `tests/profile-runtime.test.mjs` | 运行时：包含校验与拒绝改绑（失效绑定可覆盖）、不可解析时信任绑定、不匹配按未归属、对称登记、按 cwd 渲染、单目录措辞、保存冲突两段式、对外服务的目录集合与通知 |
-| `tests/host-instructions.test.mjs` | 副目录指令：首次触碰才发现、与工作目录有包含关系时跳过、按副根自己的项目根发现、预算（先省略宽泛 / 只剩最具体才截断 / 截在字符边界 / 只剩标记 / 不限制 / 禁用、只随结果变化下发一次、省略的下次补发、变更文件被省略不报移除）、相对路径解析、变更与删除通知、loader 预算读取 |
+| `tests/host-instructions.test.mjs` | 副目录指令：首次触碰才发现、与工作目录有包含关系时跳过、按副根自己的项目根发现、预算（先省略宽泛 / 只剩最具体才截断 / 截在字符边界 / 只剩标记 / 不限制 / 禁用、只随结果变化下发一次、省略的下次补发、变更文件被省略不报移除）、压缩后按可见性补发、白空白改动不重发、完整读过同一份内容不注入（部分读 / 行截断 / 读完又改都照常注入、压缩后照常注入）、读不到会话面时退回记账、相对路径解析、变更与删除通知、loader 预算读取 |
 | `tests/reference-completion.test.mjs` | `@` 补全包装：空/模糊/绝对/相对查询、越界目录不放行、失败隔离、取消不记诊断、还原与重复安装、按范围共享缓存与作废（作废先答旧值、后台重建，同范围多会话共享一棵）、不重复收录工作目录、合并后统一截取、多根配额、排除目录、候选上限与缓存淘汰，以及 `runtime.completionRoots` 的口径 |
 | `tests/profiles-paths.test.mjs` | 客户端路径比较与「包含」判定（尾分隔符/大小写/分隔符归一） |
 | `tests/fork-inherit.test.mjs` | 分叉继承：包装与透传、还原只撤自己的、父会话未归属不写、已有归属不重写、绑定失败（返回错误或直接抛）撤回认领、认领表幂等 |
@@ -70,7 +70,8 @@ DSH 的「工作区」记录是一目录一记录（`packages/workspace/workspac
 - **合并后整份菜单最多 20 条**：宿主候选与组目录候选一起截取（没有组目录候选时保持宿主原样，宿主自己配置的 `maxResults` 照旧）；空查询按根目录均分配额，避免第一个组目录吃满第一屏。索引最多收录 2 万条、无 TTL；绑定同一工作组的多个会话共享这一棵。陈旧只由工具结果、会话结束、会话创建/恢复标记：下一次查询先用旧值应答、重建放后台，与宿主 `WorkspaceFileSearch` 同一取舍。
 - **副目录指令只补「与工作目录无包含关系」的目录**：工作目录的祖先与后代仍由宿主的项目链负责（后代由宿主的触碰发现处理），本插件不重复注入；副根在仓库子目录时项目根不越过副根，因此副根之上的祖先目录 `AGENTS.md` 不会被带进来。
 - **副目录指令跟随触碰、没有 watcher**：副根里的 `AGENTS.md` 被外部程序改动，要到该副根下一次被 `read`/`write`/`edit` 触碰时才可见（已发现目录每次触碰都会重扫）。
-- **副目录指令下发后不撤回**：解绑、或把目录从工作组里移除以后，已经下发的副目录指令不发 `Workspace instructions removed:`（文件还在，只是不再是组目录），模型上下文里留着旧指令；运行时上下文里的目录表与可写根照常刷新。被截断过的那份在内容变化之前也不会重发——预算调大不会把截断的部分补全。
+- **已读去重只认「一次读完」**：模型分两次 `read`（`offset` 1 起后再续读）拼出的全文不算完整读取，仍会注入——宿主 `read` 的 `meta` 只带单次窗口，拼窗口要额外记账，不如宁可重复。`dsh-tool-fs` 的 `meta` 形状变了会静默退化成「不抑制」，不会误删内容。
+- **副目录指令下发后不撤回**：解绑、或把目录从工作组里移除以后，已经下发的副目录指令不发 `Workspace instructions removed:`（文件还在，只是不再是组目录），模型上下文里留着旧指令；运行时上下文里的目录表与可写根照常刷新。被截断过的那份在消息仍可见、内容未变之前也不会重发——预算调大不会把截断的部分补全（压缩把它移出可见面之后按未下发重发，正文照旧受当时的预算约束）。
 - **副目录指令的事件接线只有源码依据、未真机实测**：`tools/result` 与 `agent/pre-step` 都按 agent 作用域过滤派发（checkout `packages/core/scope/src/index.ts` 的 `scopeTarget`），本插件的监听挂在根 ctx、没带 `global`。未打 scope 标的监听器会被放行，宿主单测也证明根 ctx 的 `tools/result` 监听收得到 agent 作用域的结果（`packages/core/tools/tests/scoped.spec.ts`）；桌面组合里没有单独取证。
 - **可写根宿主强制未单独取证**：单测只证明登记/撤销时机与目录集合（含「会话工作区是附加目录时主目录也登记」），Windows 上另受「仅文件工具生效」限制；按 cwd 渲染的提示文本已在真机看到。
 - **工作组里只有空白会话时会「看起来空了」**：宿主只在空白会话是当前主视图时渲染它（上游规则，`sessionVisible` 对 `blank` 的过滤），所以切走以后该工作组显示为空——会话还在、绑定还在，回来就出现。工作组自己的行不受影响，始终显示。
@@ -145,6 +146,16 @@ DSH 的「工作区」记录是一目录一记录（`packages/workspace/workspac
 > 症状：副根的指令链超过 `maxBytes` 之后，模型每触碰一次该副根，下一步的上下文里就多一条只有 `Workspace instruction budget …` 的消息，内容明明没变；段头放不下、正文放得下时还报 `truncated … from 400 to 400 bytes`，实际输出超出预算。
 > 根因：结算时对整条已发现的链做裁剪，再把裁剪诊断无条件拼进消息——内容没变时诊断还在，消息就照样发出；截断又只拿正文去扣剩余预算，段头与外壳没算进去。
 > 正解：预算只约束本次要下发的文件（新出现的、内容变了的），已下发的不重发、也不因预算报「已移除」；整条消息（外壳 + 标记 + 段头 + 正文）一起过预算，裁剪取舍与宿主 `agent-instructions` 的 `renderInstructionContext` 同一套；标记只在裁剪结果变化时下发一次。核对：`tests/host-instructions.test.mjs` 的「预算裁剪只随结果变化下发一次」「只剩最具体的一份仍放不下才截断」两条。
+
+> ⚠️ **「已下发」不能只记在内存里：压缩之后消息没了，记账还在**
+> 症状：会话压缩前读过副目录的文件、拿到过补充的 `AGENTS.md`；压缩后同一副目录再读一遍，什么都不再注入，模型按「没读到该仓库约定」的状态继续改代码。
+> 根因：`seen` 记的是「历史上发过」。压缩是 surface `replace`，注入消息被移出 `session.surface.nodes`，模型上下文里已经没有它；而 `seen` 里的指纹没变，差集永远为空。
+> 正解：记账口径改成「当前可见」——每次结算从 `surface.nodes` 按本插件 kind 的消息重建「路径 → 指纹」（`visibleContext`），压缩后自然落回未下发并按 `set` 重发全文；`seen` 只在读不到会话面时兜底（宁可少发，也不能每步重发）。核对：`tests/host-instructions.test.mjs` 的「压缩后重新触碰」「读不到会话面时退回记账」两条；判据与宿主 `agent-instructions` 的 `visibleInstructionChanges` 一致。
+
+> **变化判定用去掉首尾空白的指纹：纯排版改动不该产生一条「已更新」**
+> 症状：编辑器保存时补了空行或尾随空格、格式化工具重排文件末尾，下一次触碰就把整份 `AGENTS.md` 当新内容重发一遍，白占上下文。
+> 根因：差集直接比全文摘要，首尾空白也算内容。
+> 正解：指纹取 `digestOf(content.trim())`，`changes.digest` 与 `seen` 同口径（正文仍原样下发）；目录内候选去重也复用它。核对：`tests/host-instructions.test.mjs` 的「比较口径忽略首尾空白」。
 
 > ⚠️ **别名表不能只列「工作目录之外」的目录：会话认不出自己工作区的别名**
 > 症状：会话绑定工作组后，上下文里只有别的目录的「别名 → 路径」，自己所在的目录（主目录或命中的附加目录）整条不出现；用户让模型按别名引用「自己这个项目」时，模型只能读工作目录路径、答不上别名。

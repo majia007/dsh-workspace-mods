@@ -16,8 +16,15 @@
  *   行的 `maxBytes`/`maxSourceBytes`；读不到就不做任何预算裁剪。预算按**每个副根本次下发的
  *   那一段**计（渲染后的整条消息），所以副根之间不会互相挤占；取舍与宿主同一套——先从最
  *   宽泛的开始整份省略，只剩最具体的一份仍放不下才截断它。
- * - **只下发变化**：已下发过的文件不重发；被预算省略的不进记账，下次触碰放得下时补发；
- *   预算标记只在裁剪结果变化时下发一次。
+ * - **只下发变化**：内容没变的文件不重发；比较口径是去掉首尾空白后的指纹，纯排版改动不产生
+ *   「已更新」。被预算省略的不进记账，下次触碰放得下时补发；预算标记只在裁剪结果变化时补发。
+ * - **以「当前上下文可见」记账**：`seen` 只在读不到会话面时兜底。压缩（surface replace）会把
+ *   已下发的消息移出 `surface.nodes`，模型从此看不到那些指令——之后的触碰按「没下发过」重发，
+ *   与宿主 `agent-instructions` 的 `visibleInstructionChanges` 同一判据。
+ * - **读过就不再注入**：模型用 `read` 完整读过某个指令文件（`offset` 从 1 起、行数等于总行数、
+ *   没有行内截断），且那次读取仍在可见面里时，同一份内容不再重复下发。只读了一段、行被截断、
+ *   读完之后文件又改过都不算——判据取自 `read` 落在 `tool/result` 事件 `meta` 里的结构化窗口。
+ *   此项没有配置项，始终生效。
  * - **完整路径**：副根不在会话工作目录的投影根下，相对路径没有稳定含义，所以显示
  *   与 scope 都用绝对路径（工作组的提示段本来也要求跨目录用绝对路径）。
  *
@@ -34,6 +41,10 @@ import { insideDirectory } from './profiles.ts'
 export interface InstructionSessionLike {
   readonly id?: unknown
   readonly header?: { readonly cwd?: unknown } | null
+  /** 当前模型可见的事件序列；与 `eventAt` 配套，缺任一项都退回纯记账。 */
+  readonly surface?: { readonly nodes?: readonly number[] } | null
+  /** 按 seq 取会话事件；不在 `surface.nodes` 里的事件模型看不到。 */
+  eventAt?(seq: number): { readonly type?: unknown; readonly data?: unknown } | undefined
 }
 
 /** Agent 的最小面。 */
@@ -55,6 +66,7 @@ export interface SupplementChange {
   readonly action: 'set' | 'replace' | 'remove'
   readonly scope: string
   readonly path: string
+  /** 去掉首尾空白后的内容指纹：变化判定与可见性对账都用它，不是下发正文的完整摘要。 */
   readonly digest: string
 }
 
@@ -99,12 +111,13 @@ interface LoadedFile {
   readonly path: string
   readonly scope: string
   readonly content: string
-  readonly digest: string
-  readonly trimmed: string
+  /** 去掉首尾空白后的内容指纹：变化判定只看它，纯排版改动不重发。 */
+  readonly fingerprint: string
 }
 
-/** 已注入文件的记账，用于发现变化与消失。 */
+/** 已注入文件的记账，用于发现变化与消失；读不到会话面时它是唯一判据。 */
 interface SeenFile {
+  /** 与 `SupplementChange.digest` 同口径的比较指纹。 */
   readonly digest: string
   readonly scope: string
 }
@@ -140,8 +153,13 @@ function pathKey(value: string): string {
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized
 }
 
-function digestOf(content: string): string {
-  return createHash('sha1').update(content, 'utf8').digest('hex')
+/** 比较用的规范化正文：统一换行并去掉首尾空白（`read` 按行给正文，磁盘内容是原样字节）。 */
+function normalizeContent(text: string): string {
+  return text.replace(/\r\n/g, '\n').trim()
+}
+
+function fingerprintOf(content: string): string {
+  return createHash('sha1').update(normalizeContent(content), 'utf8').digest('hex')
 }
 
 function byteLength(text: string): number {
@@ -372,13 +390,122 @@ async function loadChain(chain: readonly string[], root: string, maxSourceBytes:
       } catch {
         continue
       }
-      const trimmed = digestOf(content.trim())
-      if (keptTrimmed.has(trimmed)) continue
-      keptTrimmed.add(trimmed)
-      loaded.push({ path, scope: root, content, digest: digestOf(content), trimmed })
+      const fingerprint = fingerprintOf(content)
+      if (keptTrimmed.has(fingerprint)) continue
+      keptTrimmed.add(fingerprint)
+      loaded.push({ path, scope: root, content, fingerprint })
     }
   }
   return loaded
+}
+
+/** `read` 的结构化窗口还原出的路径与正文指纹。 */
+interface CompleteRead {
+  readonly path: string
+  readonly digest: string
+}
+
+/**
+ * 从 `read` 的 `meta` 判断是否「完整读取」并还原正文指纹。
+ *
+ * 完整 = `offset` 从 1 开始、返回行数等于文件总行数、行号连续、没有行内截断。只读了一段
+ * 或行被截断时模型手里没有全文，注入仍有价值，所以不抑制。字段形状来自 `dsh-tool-fs`
+ * 的 `presentationMeta`（`{ path, offset, lines, totalLines }`），变了只会退化成「不抑制」。
+ * @param meta - `tool/result` 事件的 `meta`。
+ * @returns 路径与指纹；不是一次完整读取时为 `undefined`。
+ */
+function completeRead(meta: unknown): CompleteRead | undefined {
+  if (typeof meta !== 'object' || meta === null) return undefined
+  const record = meta as { path?: unknown; offset?: unknown; lines?: unknown; totalLines?: unknown }
+  if (typeof record.path !== 'string' || !isAbsolute(record.path)) return undefined
+  if (record.offset !== 1) return undefined
+  const totalLines = record.totalLines
+  if (typeof totalLines !== 'number' || !Number.isInteger(totalLines) || totalLines < 0) return undefined
+  if (!Array.isArray(record.lines) || record.lines.length !== totalLines) return undefined
+  const lines: string[] = []
+  for (const [index, raw] of record.lines.entries()) {
+    const line = raw as { number?: unknown; text?: unknown } | null
+    if (typeof line?.text !== 'string') return undefined
+    if (line.number !== index + 1) return undefined
+    if (/\(line truncated to \d+ chars\)$/.test(line.text)) return undefined
+    lines.push(line.text)
+  }
+  return { path: record.path, digest: fingerprintOf(lines.join('\n')) }
+}
+
+/** 当前上下文里仍可见的已下发状态。 */
+interface VisibleContext {
+  /** 路径键 → 已下发文件；`digest` 与比较口径一致。 */
+  readonly files: Map<string, SeenFile & { readonly path: string }>
+  /** 本插件消息的正文拼接：用于判断预算标记是否还在上下文里（标记不在 `changes` 里）。 */
+  readonly text: string
+  /** 当前可见的完整 `read`：路径键 → 读出的正文指纹（与文件指纹同口径）。 */
+  readonly reads: Map<string, string>
+}
+
+/**
+ * 读当前上下文里仍可见的已下发文件与正文。
+ *
+ * 与宿主 `agent-instructions` 同一判据：`seen` 记的是「历史上发过」，压缩（surface replace）
+ * 之后那些消息已经不在 `surface.nodes` 里、模型看不到它们，所以必须按可见性重新判定。
+ * 读不到 `surface`/`eventAt`（精简组合、单测假会话）时返回 `undefined`，调用方退回纯记账。
+ * @param session - 会话面。
+ * @returns 可见的记账；无从判定时为 `undefined`。
+ */
+function visibleContext(session: InstructionSessionLike): VisibleContext | undefined {
+  const nodes = session.surface?.nodes
+  const read = session.eventAt
+  if (nodes === undefined || read === undefined) return undefined
+  try {
+    const files = new Map<string, SeenFile & { readonly path: string }>()
+    const reads = new Map<string, string>()
+    const texts: string[] = []
+    for (const seq of nodes) {
+      const event = read.call(session, seq)
+      // `read` 的结构化窗口落在 `tool/result` 的 `meta`：完整读过同一份内容就不必再注入。
+      if (event?.type === 'tool/result') {
+        const data = event.data as {
+          readonly message?: { readonly isError?: unknown } | null
+          readonly meta?: unknown
+        } | undefined
+        if (data?.message?.isError !== true) {
+          const loaded = completeRead(data?.meta)
+          if (loaded !== undefined) reads.set(pathKey(loaded.path), loaded.digest)
+        }
+        continue
+      }
+      if (event?.type !== 'user/message') continue
+      const data = event.data as { readonly content?: unknown; readonly source?: unknown } | undefined
+      const source = data?.source as { readonly kind?: unknown; readonly changes?: unknown } | undefined
+      if (source?.kind !== INSTRUCTION_SOURCE_KIND) continue
+      if (Array.isArray(data?.content)) {
+        for (const block of data.content) {
+          const text = (block as { readonly text?: unknown } | null)?.text
+          if (typeof text === 'string') texts.push(text)
+        }
+      }
+      if (!Array.isArray(source.changes)) continue
+      for (const raw of source.changes) {
+        if (typeof raw !== 'object' || raw === null) continue
+        const change = raw as {
+          readonly action?: unknown
+          readonly scope?: unknown
+          readonly path?: unknown
+          readonly digest?: unknown
+        }
+        if (typeof change.scope !== 'string' || typeof change.path !== 'string' || typeof change.digest !== 'string') continue
+        const key = pathKey(change.path)
+        if (change.action === 'remove') files.delete(key)
+        else if (change.action === 'set' || change.action === 'replace') {
+          files.set(key, { path: change.path, scope: change.scope, digest: change.digest })
+        }
+      }
+    }
+    return { files, text: texts.join('\n'), reads }
+  } catch {
+    // 会话面形态不符（如窗口外的 seq）按「无从判定」处理：退回记账，不每步重发。
+    return undefined
+  }
 }
 
 /**
@@ -491,6 +618,8 @@ export function createInstructionSupplement(options: InstructionSupplementOption
       if (!knownRoots.has(key)) nextMarkers.delete(key)
     }
 
+    // 可见性只在本会话有会话面时成立；读不到就退回纯记账（旧口径）。
+    const visible = visibleContext(session)
     for (const root of rootsInOrder) {
       const key = pathKey(root)
       const known = nextDirs.get(key)
@@ -498,40 +627,57 @@ export function createInstructionSupplement(options: InstructionSupplementOption
       const chain = sortByDepth(known)
       const files = await loadChain(chain, root, maxSourceBytes)
       signal?.throwIfAborted()
-      const previous = new Map<string, SeenFile>()
-      for (const [path, seen] of state.seen) {
-        if (pathKey(seen.scope) === key) previous.set(path, seen)
+      // 「已下发」以当前上下文可见为准：压缩把消息移出 surface 之后，这些文件按未下发重发；
+      // 文件被改后按可见的旧指纹认出「已更新」。读不到 surface 时退回 `seen` 记账。
+      const previous = new Map<string, SeenFile & { readonly path: string }>()
+      if (visible === undefined) {
+        for (const [path, seen] of state.seen) {
+          if (pathKey(seen.scope) !== key) continue
+          previous.set(pathKey(path), { path, digest: seen.digest, scope: seen.scope })
+        }
+      } else {
+        for (const [path, entry] of visible.files) {
+          if (pathKey(entry.scope) !== key) continue
+          previous.set(path, entry)
+        }
       }
       // 预算只约束本次要下发的文件（新出现的、内容变了的）：已下发的不重发，也不会因为
-      // 预算被「撤回」；被省略的保持未下发，下次触碰放得下时再补。
-      const deliver = files.filter(file => previous.get(file.path)?.digest !== file.digest)
+      // 预算被「撤回」；被省略的保持未下发，下次触碰放得下时再补。比较用去首尾空白的指纹。
+      // 模型已完整读过同一份内容（且那次读取仍可见）时也跳过——重复注入只是白占上下文。
+      const reads = visible?.reads
+      const deliver = files.filter((file) => {
+        const path = pathKey(file.path)
+        return previous.get(path)?.digest !== file.fingerprint && reads?.get(path) !== file.fingerprint
+      })
       const { kept, omitted, truncated } = applyBudget(deliver, root, maxBytes)
       const delivered = new Set(kept.map(file => file.path))
       for (const file of kept) {
-        const action = previous.has(file.path) ? 'replace' : 'set'
-        changes.push({ action, scope: root, path: file.path, digest: file.digest })
+        const action = previous.has(pathKey(file.path)) ? 'replace' : 'set'
+        changes.push({ action, scope: root, path: file.path, digest: file.fingerprint })
         sections.push(action === 'set' ? sectionText(file, root) : `Updated instructions from: ${file.path}\n\n${file.content}`)
-        nextSeen.set(file.path, { digest: file.digest, scope: root })
+        nextSeen.set(file.path, { digest: file.fingerprint, scope: root })
       }
       // 文件还在、只是这次被预算省略：沿用旧记账——不算「已移除」，补发时仍按「已更新」下发。
       for (const file of files) {
         if (delivered.has(file.path)) continue
-        const prior = previous.get(file.path)
-        if (prior !== undefined) nextSeen.set(file.path, prior)
+        const prior = previous.get(pathKey(file.path))
+        if (prior !== undefined) nextSeen.set(prior.path, { digest: prior.digest, scope: prior.scope })
       }
       for (const [path, prior] of previous) {
-        if (files.some(file => file.path === path)) continue
-        changes.push({ action: 'remove', scope: prior.scope, path, digest: prior.digest })
+        if (files.some(file => pathKey(file.path) === path)) continue
+        changes.push({ action: 'remove', scope: prior.scope, path: prior.path, digest: prior.digest })
         sections.push(
-          `Workspace instructions removed: ${path}\n\nThe previously loaded instructions from this file no longer apply.`,
+          `Workspace instructions removed: ${prior.path}\n\nThe previously loaded instructions from this file no longer apply.`,
         )
       }
       if (maxBytes !== undefined) {
         let marker = budgetMarker(maxBytes, omitted, truncated)
         // 连标题都放不下、只剩标记时也守预算：标记本身截到放得下。
         if (kept.length === 0 && marker !== '') marker = truncateUtf8(marker, Math.max(0, maxBytes - byteLength(frameText(''))))
-        // 标记只随裁剪结果变化下发一次：内容未变的后续触碰不再重复，否则每步多一条空消息。
-        if (marker !== '' && state.markers.get(key) !== marker) markers.push(marker)
+        // 标记只随裁剪结果变化下发一次：内容未变的后续触碰不再重复，否则每步多一条空消息；
+        // 可见口径下压缩会连标记一起压掉，所以这时按「正文里还能不能找到它」判定。
+        const alreadyVisible = visible === undefined ? state.markers.get(key) === marker : visible.text.includes(marker)
+        if (marker !== '' && !alreadyVisible) markers.push(marker)
         if (marker === '') nextMarkers.delete(key)
         else nextMarkers.set(key, marker)
       }
