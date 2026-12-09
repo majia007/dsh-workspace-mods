@@ -19,6 +19,9 @@
  *   参数说明里保留「只转发用户让你发的内容」这一条约束。
  * - 子代理也能调用：本工具是「开一条独立会话」，不是委派通道；正常委派仍走
  *   subagent / workflow，Host 不按 origin 拦截。
+ * - worktree 可选，排在绑定之后、首轮投递之前：源目录要按「该会话绑定的工作组」解析，
+ *   首轮请求也得在新检出里装配。失败不撤销会话（会话与已建的检出都回滚不了），只把
+ *   原文放进回执的 `warning`。
  * @module host/session-create
  */
 import { randomUUID } from 'node:crypto'
@@ -26,6 +29,7 @@ import { stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { fail } from './tool-errors.ts'
 import type { ToolDefinition, ToolExecution } from './recall/types.ts'
+import type { WorktreeIntoRequest, WorktreeManyResult } from './worktree.ts'
 
 /** 目标工作组的只读视图（`runtime.state().profiles` 的结构子集）。 */
 export interface WorkgroupView {
@@ -44,6 +48,15 @@ export interface WorkgroupAccess {
 export interface SessionCreateHost {
   get(service: string): unknown
   readonly workgroups: WorkgroupAccess
+  /**
+   * 可选的 worktree 迁移入口（装配注入，与 `session_worktree` 同一例程）；只在传入
+   * worktree 参数时调用。
+   */
+  readonly worktree?: (
+    sessionId: string,
+    request: WorktreeIntoRequest,
+    signal?: AbortSignal,
+  ) => Promise<WorktreeManyResult>
 }
 
 /** 宿主 `sessionController` 的最小面（与客户端「新建会话」同一方法）。 */
@@ -74,12 +87,13 @@ interface SessionTitleLike {
   rename?(session: unknown, title: string): unknown
 }
 
-/** 工具返回：id / 落点 / 是否投递首轮 / 给模型看的一句话。 */
+/** 工具返回：id / 落点 / 是否投递首轮 / worktree（指定时）/ 给模型看的一句话。 */
 export interface SessionCreateResult {
   session_id: string
   workspace: string
   workgroup?: string
   prompted: boolean
+  worktree?: { path: string; branch: string }
   warning?: string
   message: string
 }
@@ -101,6 +115,19 @@ function readText(value: unknown, field: string): string | undefined {
   if (typeof value !== 'string') throw fail(`${field} 必须是字符串`, 'SESSION_CREATE_INVALID_ARGS')
   const text = value.trim()
   return text.length === 0 ? undefined : text
+}
+
+/** 读取 worktree 参数：`{ name?, from? }`，全空视同省略。 */
+function readWorktreeRequest(value: unknown): WorktreeIntoRequest | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw fail('worktree 必须是对象：{ name?, from? }', 'SESSION_CREATE_INVALID_ARGS')
+  }
+  const record = value as Record<string, unknown>
+  const name = readText(record['name'], 'worktree.name')
+  const from = readText(record['from'], 'worktree.from')
+  if (name === undefined && from === undefined) return {}
+  return { ...name === undefined ? {} : { name }, ...from === undefined ? {} : { from } }
 }
 
 async function resolveTarget(host: SessionCreateHost, args: Record<string, unknown> | undefined): Promise<Target> {
@@ -148,7 +175,7 @@ async function assertDirectory(path: string): Promise<void> {
 /**
  * 执行一次会话创建。
  * @param host - 工具宿主面（sessionController / workspaceRegistry / 工作组运行时）。
- * @param args - 工具参数：workgroup 或 workspace 二选一；prompt 必填；agent_preset / title 可选。
+ * @param args - 工具参数：workgroup 或 workspace 二选一；prompt 必填；worktree / agent_preset / title 可选。
  * @param exec - 工具执行上下文（调用方会话与取消信号）。
  * @returns 新会话 id、落点与投递结果。
  */
@@ -162,6 +189,7 @@ export async function executeSessionCreate(
   if (!caller || typeof caller.id !== 'string') {
     throw fail('session_create 需要一个调用会话（exec.agent）', 'SESSION_CREATE_MISSING_AGENT')
   }
+
   const target = await resolveTarget(host, args)
   const prompt = readText(args?.['prompt'], 'prompt')
   if (prompt === undefined) {
@@ -169,6 +197,7 @@ export async function executeSessionCreate(
   }
   const agentPreset = readText(args?.['agent_preset'], 'agent_preset')
   const title = readText(args?.['title'], 'title')
+  const worktreeRequest = readWorktreeRequest(args?.['worktree'])
   await assertDirectory(target.path)
 
   const controller = host.get('sessionController') as SessionControllerLike | undefined
@@ -214,11 +243,31 @@ export async function executeSessionCreate(
     }
   }
 
+  // 会话已建成：之后的每一步失败都只记提示，几条提示按发生顺序拼进 warning，不互相覆盖。
+  const notes: string[] = []
+
+  // worktree 放在 bind 之后：源目录解析要读「该会话绑定的工作组」，绑定先落才能命中。
+  let worktree: WorktreeManyResult | undefined
+  if (worktreeRequest !== undefined) {
+    if (host.worktree === undefined) {
+      notes.push('会话已创建，但这个 Host 没有 worktree 入口（工作目录服务缺失），未创建 worktree')
+    } else {
+      try {
+        worktree = await host.worktree(sessionId, worktreeRequest, exec?.signal)
+        if (worktree.failures.length > 0) {
+          notes.push(`部分目录没建成：${worktree.failures.map(failure => `${failure.source}（${failure.message}）`).join('；')}`)
+        }
+      } catch (error) {
+        notes.push(`会话已创建，但 worktree 创建失败：${messageOf(error)}（会话留在源目录）`)
+      }
+    }
+  }
+  const primary = worktree?.primary
+
   let prompted = false
-  let warning: string | undefined
   const promptFn = controller.prompt
   if (typeof promptFn !== 'function') {
-    warning = '会话已创建，但这个 Host 没有 prompt 接口，首轮提示未投递'
+    notes.push('会话已创建，但这个 Host 没有 prompt 接口，首轮提示未投递')
   } else {
     try {
       await promptFn.call(controller, {
@@ -229,7 +278,7 @@ export async function executeSessionCreate(
       }, exec?.signal ?? new AbortController().signal)
       prompted = true
     } catch (error) {
-      warning = `会话已创建，但首轮提示投递失败：${messageOf(error)}`
+      notes.push(`会话已创建，但首轮提示投递失败：${messageOf(error)}`)
     }
   }
 
@@ -246,9 +295,12 @@ export async function executeSessionCreate(
   const where = target.profile === undefined
     ? `工作区 ${target.path}`
     : `工作组「${target.profile.name}」（${target.path}）`
+  const warning = notes.length === 0 ? undefined : notes.join('')
   const message = [
     `已创建会话 ${sessionId}（${where}）。`,
     prompted ? '首轮提示已作为用户消息投递。' : '首轮提示未投递。',
+    ...(primary === undefined ? [] : [`已在 worktree ${primary.path}（分支 ${primary.branch}）中开始工作。`]),
+    ...(worktree?.warnings ?? []),
     ...(warning === undefined ? [] : [warning]),
   ].join('')
   return {
@@ -256,6 +308,7 @@ export async function executeSessionCreate(
     workspace: target.path,
     ...(target.profile === undefined ? {} : { workgroup: target.profile.name }),
     prompted,
+    ...(primary === undefined ? {} : { worktree: { path: primary.path, branch: primary.branch } }),
     ...(warning === undefined ? {} : { warning }),
     message,
   }
@@ -288,6 +341,15 @@ export function createSessionCreateTool(host: SessionCreateHost): ToolDefinition
           type: 'string',
           description: '已注册工作区的绝对路径；与 workgroup 二选一。任务只涉及一份工作区时用；不接受任意目录。',
         },
+        worktree: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            name: { type: 'string', description: 'worktree 的分支名（也是检出目录名）；省略由宿主生成。' },
+            from: { type: 'string', description: 'worktree 的基准：本地 commit、分支或 tag；省略用 HEAD。' },
+          },
+          description: '可选：建好会话后立刻在目标工作组/工作区的仓库里进入或创建 worktree（每个仓库各一条，子仓库随父检出跟随），并把新会话的工作目录迁过去。',
+        },
         prompt: {
           type: 'string',
           description: '首轮提示（必填），作为用户消息投递给新会话；只转发用户让你发的内容。',
@@ -312,6 +374,15 @@ export function createSessionCreateTool(host: SessionCreateHost): ToolDefinition
           workspace: { type: 'string' },
           workgroup: { type: 'string' },
           prompted: { type: 'boolean' },
+          worktree: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              path: { type: 'string' },
+              branch: { type: 'string' },
+            },
+            required: ['path', 'branch'],
+          },
           warning: { type: 'string' },
           message: { type: 'string' },
         },

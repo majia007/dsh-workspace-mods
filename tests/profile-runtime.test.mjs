@@ -6,9 +6,13 @@
 // 宿主是否真的放行写入仍以真机为准。
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createProfileRuntime } from '../src/host/runtime.ts'
 import { DISPLAY_HOURS_MAX } from '../src/display.ts'
 import { MESSAGING_MAX_MAX, MESSAGING_WINDOW_MIN } from '../src/messaging.ts'
+import { DEFAULT_WORKTREE, WORKTREE_DEPTH_MAX } from '../src/worktree-config.ts'
 
 function makeStore(state) {
   return {
@@ -439,4 +443,47 @@ test('存活会话的解析结果只列绑定的那一份', () => {
     { sessionId: 's1', profileId: 'p1', name: '一号' },
     { sessionId: 's2' },
   ])
+})
+
+test('saveWorktree 归一化目录与深度，并保留工作组与绑定', () => {
+  const ctx = makeCtx()
+  const store = makeStore({ version: 2, profiles: [profile()], sessions: { s1: 'p1' } })
+  const runtime = createProfileRuntime(ctx, store, () => {})
+
+  const result = runtime.saveWorktree({ directory: '/abs', depth: 99 })
+  assert.equal(result.ok, true)
+  assert.deepEqual(store.state.worktree, { directory: DEFAULT_WORKTREE.directory, depth: WORKTREE_DEPTH_MAX })
+  assert.deepEqual(store.state.sessions, { s1: 'p1' })
+  assert.equal(store.state.profiles.length, 1)
+})
+
+test('worktree 记录：写入、读取、清除；空会话 id 不写', () => {
+  const ctx = makeCtx()
+  const store = makeStore({ version: 2, profiles: [profile()], sessions: {} })
+  const runtime = createProfileRuntime(ctx, store, () => {})
+  const record = { path: 'D:\\checkouts\\fix', branch: 'fix', source: 'D:\\work\\alpha', createdAt: '', extras: [] }
+
+  runtime.setWorktree('s1', record)
+  assert.deepEqual(runtime.worktreeOf('s1'), record)
+  runtime.setWorktree(' ', record)
+  assert.equal(runtime.worktreeOf(' '), undefined)
+  assert.deepEqual(runtime.worktreeOf(undefined), undefined)
+
+  runtime.setWorktree('s1', null)
+  assert.equal(runtime.worktreeOf('s1'), undefined)
+})
+
+test('快照只带检出目录还在的 worktree 记录', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dshwm-snapshot-'))
+  try {
+    const ctx = makeCtx()
+    const store = makeStore({ version: 2, profiles: [profile()], sessions: {} })
+    const runtime = createProfileRuntime(ctx, store, () => {})
+    const base = { branch: 'fix', source: 'D:\\work\\alpha', createdAt: '', extras: [] }
+    runtime.setWorktree('s-here', { ...base, path: home })
+    runtime.setWorktree('s-gone', { ...base, path: join(home, 'gone') })
+    assert.deepEqual(Object.keys(runtime.worktreesForSnapshot()), ['s-here'])
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
 })

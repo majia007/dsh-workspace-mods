@@ -1,18 +1,18 @@
 # AGENTS.md — @jia-tools/dsh-workspace-mods
 
-替换侧栏的工作区浏览区（`sidebar.workspaces`）：最近活动排序、常驻名称筛选、标题栏一键折叠全部、折叠组状态汇总、行时间取最新活动、草稿与异常中止标记、滚动只在列表内。另提供工作组：自定名称 + 一组带别名的目录，绑定到会话后注入「别名 → 路径」的运行时上下文（绑定写在从工作组建会话、面板「用于此会话」、分叉继承、无参的新会话入口四处），把会话工作区之外的目录登记为该会话的可写根，并把它们并进 `@` 补全（候选是绝对路径，跨目录引用不用手抄路径），在首次读写某副目录时把该目录链上的 `AGENTS.md` 按需注入（预算复用宿主 `agent-instructions` 行的配置；压缩后按可见性补发，模型已用 `read` 完整读过的同一份内容不再注入）；并通过只读 Host 服务 `workspaceGroups` 把会话绑定的目录集合交给按会话收集 command/skill 的插件（消费方按需 `ctx.inject`，服务缺失时各自退化为只扫工作目录）；从工作组新建的会话首次画出来就在该组行下面（绑定在会话显示之前发出，往返期间由本机认领兜住行位置）。工作区行与工作组行的「...」菜单里都能「快速归档…」，标题栏的「管理项目」菜单（添加工作区 / 配置工作组 / 快速归档）也能对整个侧栏做一次：给一个 x 天阈值，把该目标（或整个侧栏：所有工作区 + 工作组绑定 + 未分组会话）里最后活动早于 x 天的会话归档（判定在客户端、执行在 Host，会话不删除、可取消归档）。另提供四个会话工具：只读召回 `session_recall`、主会话列表 `session_list`（最近活动时间与 running/idle/cold）、会话间发消息 `session_send`（queue/steer，带一道宽松的滑动窗口限流，限流配置在组合包详情页），以及在已注册工作区/工作组创建会话的 `session_create`。行为相对上游有十五处有意改动（含新增的默认条数/自动折叠配置），清单见 `docs/sidebar-fork.md`。
+替换侧栏的工作区浏览区（`sidebar.workspaces`）：最近活动排序、常驻名称筛选、标题栏一键折叠全部、折叠组状态汇总、行时间取最新活动、草稿与异常中止标记、滚动只在列表内。另提供工作组：自定名称 + 一组带别名的目录，绑定到会话后注入「别名 → 路径」的运行时上下文（绑定写在从工作组建会话、面板「用于此会话」、分叉继承、无参的新会话入口四处），把会话工作区之外的目录登记为该会话的可写根，并把它们并进 `@` 补全（候选是绝对路径，跨目录引用不用手抄路径），在首次读写某副目录时把该目录链上的 `AGENTS.md` 按需注入（预算复用宿主 `agent-instructions` 行的配置；压缩后按可见性补发，模型已用 `read` 完整读过的同一份内容不再注入）；并通过只读 Host 服务 `workspaceGroups` 把会话绑定的目录集合交给按会话收集 command/skill 的插件（消费方按需 `ctx.inject`，服务缺失时各自退化为只扫工作目录）；从工作组新建的会话首次画出来就在该组行下面（绑定在会话显示之前发出，往返期间由本机认领兜住行位置）。工作区行与工作组行的「...」菜单里都能「快速归档…」，标题栏的「管理项目」菜单（添加工作区 / 配置工作组 / 快速归档）也能对整个侧栏做一次：给一个 x 天阈值，把该目标（或整个侧栏：所有工作区 + 工作组绑定 + 未分组会话）里最后活动早于 x 天的会话归档（判定在客户端、执行在 Host，会话不删除、可取消归档）。另提供五个会话工具：只读召回 `session_recall`、主会话列表 `session_list`（最近活动时间与 running/idle/cold）、会话间发消息 `session_send`（queue/steer，带一道宽松的滑动窗口限流，限流配置在组合包详情页）、在已注册工作区/工作组创建独立会话的 `session_create`（必须带首条提示词，可同时指定新 worktree），以及把任意会话迁进 Git worktree 的 `session_worktree`（`action=enter|exit`：进入或切回已有检出、切回源目录；省略 source 时工作组里每个 Git 仓库各一条，子仓库自动跟随；创建/切换/清理全部由本插件自己跑 git，不依赖上游包）。客户端给 worktree 三个入口：会话行菜单「Git 工作树…」、新会话 hero 的「工作树」按钮、会话顶部（`conversation.session.header.utilities`）的分支 chip，三者共用一个对话框（源目录逐条列出，标「当前 / 可建 / 非 Git 仓库」与当前分支，仓库根放在分支名的 `title` 里、旁边一枚复制分支名的小按钮；可建多于一条时 checkbox 多选、底部统一分支名，为选中仓库各建一个同名检出——主检出是会话 cwd，其余登记为可写根；父目录下（默认递归 3 层）的独立仓库只展示、不单独勾选，随父检出直接检出到同一相对路径；未绑定工作组的会话按它自己的工作区建一条，不要求先建工作组；新会话 hero 的入口只记在客户端页面内存，发送第一条消息前由客户端先创建并迁移；可「迁回源目录」）；迁移后只注入一行 worktree 状态（分支与源仓库，多仓库只给额外检出数；普通会话里只说明工作区里的 worktree 目录要绕开）；记录落在 `workspace-sidebar.json` 的 `worktrees` 段（含 `extras`），只认本插件建的检出；池目录默认 `.worktrees`、子仓库递归深度默认 3（插件页的「侧栏与协作」可改，组合包详情页与行配置页都有）。行为相对上游有十五处有意改动（含新增的默认条数/自动折叠配置），清单见 `docs/sidebar-fork.md`。
 
-**权限与作用边界**：配置读写走一条 HTTP 路由（`/workspace-sidebar/api/profiles`，先过宿主 connection 信任栅栏的 `admit`——rc.1→master 通用，旧构建的 `requestRejection` 作兜底、回退只认回环 Host，POST 要求 `application/json`），状态落 `$DSH_HOME/workspace-sidebar.json`（含 `display`：每组默认条数与自动折叠小时，与 `messaging`：会话间消息的限流窗口与条数；组合包详情页表单经 `plugins.bundle.config` 写同一份快照）；Host 侧注入 `systemPrompt` 与 `sandboxPolicy`（前者写运行时上下文，后者按会话登记可写根），按需注入副目录的 `AGENTS.md`（预算读宿主 `agent-instructions` 行的配置，不复制常量），注册 `workspaceSidebarActivity` 会话投影，并**包装宿主 `ctx.fileReferences.list`**（把工作组里工作目录之外的目录并进 `@` 补全候选；并入后整份菜单截到 20 条，未归属会话不截取、宿主其余行为不变，服务缺失时动态 inject 不触发、静默跳过）；只读监听 `session/event` 的 `tool/result` 用于标记补全索引陈旧（只标记、旧值继续应答；索引按补全范围共享、无 TTL，同组多会话一棵；会话创建/恢复时也标一次）；**只有两个工具写会话事件**：`session_send` 向目标会话投递一条 user 消息（`sessionController.prompt`，queue/steer），`session_create` 只在它新建的会话里投递首轮用户消息；其余功能不写现有会话的事件、不改工具参数。改动面只有：宿主 `sidebar.workspaces` 注册项的 `component`、投影注册表里一个只读单元、会话行菜单槽 `sidebar.workspaces.session.menu.item` 的一个条目、`plugins.bundle.config` 的一个配置分区、`fileReferences.list` 一个方法的包装、客户端 `sessions.fork`（分叉继承归属）与 `uiWorkspace.startSession`（无参新会话继承归属）两个方法的包装、locale 命名空间 `workspace-sidebar`、localStorage 三个键（侧栏宽度、视图状态、异常中止已读），外加**只读**宿主键 `dsh.conversation.<sessionId>`（草稿）与 `dsh.sessions.current`（主视图选择，新会话继承只读它判定当前会话）。崩溃时 error boundary 把浏览区回退成宿主原件，不影响其余 UI。四个会话工具按可选服务 `ctx.get('tools')` 注册：`session_recall` / `session_list` 只读；`session_send` 调宿主 `sessionController.prompt` 向另一个已存在的主会话投递消息（默认 steer、可 queue），按本进程内存里的滑动窗口限流（配置在组合包详情页），拒绝自发自收；`session_create` 调宿主 `sessionController.create` 建会话、用本插件运行时写工作组绑定，只接受已注册工作区或已有工作组，必须带首条提示词；两个工具都**不按 `origin` 拦截**，子代理也能调用（委派仍走 subagent / workflow）。
+**权限与作用边界**：配置读写走一条 HTTP 路由（`/workspace-sidebar/api/profiles`，先过宿主 connection 信任栅栏的 `admit`——rc.1→master 通用，旧构建的 `requestRejection` 作兜底、回退只认回环 Host，POST 要求 `application/json`），状态落 `$DSH_HOME/workspace-sidebar.json`（含 `display`：每组默认条数与自动折叠小时，`messaging`：会话间消息的限流窗口与条数，`worktree`：检出池目录与子仓库递归深度；组合包详情页与行配置页的同一张表单经 `plugins.bundle.config` / `plugins.row.config` 写同一份快照）；Host 侧注入 `systemPrompt` 与 `sandboxPolicy`（前者写运行时上下文，后者按会话登记可写根），按需注入副目录的 `AGENTS.md`（预算读宿主 `agent-instructions` 行的配置，不复制常量），注册 `workspaceSidebarActivity` 会话投影，并**包装宿主 `ctx.fileReferences.list`**（把工作组里工作目录之外的目录并进 `@` 补全候选；并入后整份菜单截到 20 条，未归属会话不截取、宿主其余行为不变，服务缺失时动态 inject 不触发、静默跳过）；只读监听 `session/event` 的 `tool/result` 用于标记补全索引陈旧（只标记、旧值继续应答；索引按补全范围共享、无 TTL，同组多会话一棵；会话创建/恢复时也标一次）；**只有三个工具写会话事件**：`session_send` 向目标会话投递一条 user 消息（`sessionController.prompt`，queue/steer），`session_create` 只在它新建的会话里投递首轮用户消息，`session_worktree` 切换会话工作目录（`workingDirectory.set` 的 `workspace-root/change`；不写会话日志记录）；其余功能不写现有会话的事件、不改工具参数。改动面只有：宿主 `sidebar.workspaces` 注册项的 `component`、投影注册表里一个只读单元、会话行菜单槽 `sidebar.workspaces.session.menu.item` 的一个条目、`plugins.bundle.config` / `plugins.row.config` 的同一张配置表单、`fileReferences.list` 一个方法的包装、客户端 `sessions.fork`（分叉继承归属）与 `uiWorkspace.startSession`（无参新会话继承归属）两个方法的包装、locale 命名空间 `workspace-sidebar`、localStorage 三个键（侧栏宽度、视图状态、异常中止已读），外加**只读**宿主键 `dsh.conversation.<sessionId>`（草稿）与 `dsh.sessions.current`（主视图选择，新会话继承只读它判定当前会话）。崩溃时 error boundary 把浏览区回退成宿主原件，不影响其余 UI。五个会话工具按可选服务 `ctx.get('tools')` 注册：`session_recall` / `session_list` 只读；`session_send` 调宿主 `sessionController.prompt` 向另一个已存在的主会话投递消息（默认 steer、可 queue），按本进程内存里的滑动窗口限流（配置在组合包详情页），拒绝自发自收；`session_create` 调宿主 `sessionController.create` 建会话、用本插件运行时写工作组绑定，只接受已注册工作区或已有工作组，必须带首条提示词；三个工具都**不按 `origin` 拦截**，子代理也能调用（委派仍走 subagent / workflow）；`session_worktree` 与 `session_create` 的 `worktree` 参数共用一个迁移例程（git 全部由本包直接跑，不依赖 `ctx.worktrees`）。
 
 ## 模块文档
 
 | 模块 | 范围 | 文档 | 何时读 |
 |---|---|---|---|
 | 侧栏浏览区（fork） | `src/client/index.ts`、`src/client/{rows,tree,stores,drafts,aborts,contract,vendor}/`、`src/client/WorkspacePicker.tsx`、`src/client/WorkspacePicker.module.css`、`src/client/path-suffix.ts`、`src/activity.ts`、`src/host/activity.ts`、`upstream.json`、`scripts/upstream-check.mjs`、`tests/{group-status,session-recency,drafts,aborts}.test.mjs` | `docs/sidebar-fork.md` | 改排序/筛选/折叠汇总/行时间/悬停冻结/草稿/异常中止/滚动、工作区选择器，或跟进上游 fork 时 |
-| 工作组 | `src/host/{profiles,state-store,prompt,runtime,routes,reference-index,reference-completion,instructions}.ts`、`src/client/profiles/`、`tests/{profiles,profile-runtime,profiles-paths,reference-completion,fork-inherit,start-inherit,binding-settle,hero-workgroup-chip,profiles-quiet-refresh,host-instructions}.test.mjs` | `docs/workgroups.md` | 改工作组绑定/提示注入/可写根/`@` 补全/副目录 `AGENTS.md` 补充/配置面板/HTTP 面/分叉继承/新会话继承/跨页面绑定自愈时 |
+| 工作组 | `src/host/{profiles,state-store,prompt,runtime,routes,reference-index,reference-completion,instructions}.ts`、`src/client/profiles/`（含 `WorktreeChip` / `WorktreeDialog` / `WorktreeMenuEntry` / `worktree-ui` / `worktree-pending` / `worktree-pending-hook`）、`tests/{profiles,profile-runtime,profiles-paths,reference-completion,fork-inherit,start-inherit,binding-settle,hero-workgroup-chip,profiles-quiet-refresh,host-instructions}.test.mjs` | `docs/workgroups.md` | 改工作组绑定/提示注入/可写根/`@` 补全/副目录 `AGENTS.md` 补充/配置面板/HTTP 面/分叉继承/新会话继承/跨页面绑定自愈/worktree 记录、对话框与待创建意图时 |
 | 快速归档 | `src/host/archive.ts`、`src/host/routes.ts` 的 `archive` 动作、`src/client/archive/`、`src/client/index.ts` 的菜单贡献、`src/client/rows/WorkspaceBrowser.tsx` 的标题栏「管理项目」菜单、`tests/{host-archive,client-archive}.test.mjs` | `docs/quick-archive.md` | 改归档阈值口径/菜单条目/批量执行/归档弹窗时 |
-| 会话工具 | `src/host/recall/`、`src/host/session-list.ts`、`src/host/session-send.ts`、`src/host/send-limiter.ts`、`src/host/session-create.ts`、`src/host/tool-errors.ts`、`tests/{recall,session-list,session-send,session-create}.test.mjs`、`scripts/read-session.mjs` | `docs/session-tools.md` | 改跨会话召回、会话列表、会话间发送、限流、创建会话、首轮投递、错误码或会话记录解码脚本时 |
-| 侧栏显示与会话间消息配置 | `src/display.ts`、`src/messaging.ts`、`src/client/config/`、`src/client/rows/WorkspaceBrowser.tsx` 的水位/时间折叠、`src/host/{profiles,routes,runtime}.ts` 的 `display`/`messaging`、`tests/{display,messaging,profiles,profile-runtime,host-archive}.test.mjs` | `docs/display-config.md` | 改默认条数/自动折叠、会话消息限流、组合包详情页表单、两个配置段的快照与动作时 |
+| 会话工具 | `src/host/recall/`、`src/host/session-list.ts`、`src/host/session-send.ts`、`src/host/send-limiter.ts`、`src/host/session-create.ts`、`src/host/session-worktree.ts`、`src/host/worktree.ts`、`src/worktree-config.ts`、`src/host/tool-errors.ts`、`tests/{recall,session-list,session-send,session-create,worktree,worktree-route,worktree-config,worktree-pending}.test.mjs`、`scripts/read-session.mjs` | `docs/session-tools.md` | 改跨会话召回、会话列表、会话间发送、限流、创建会话、worktree 迁移/配置/清理、首轮投递、错误码或会话记录解码脚本时 |
+| 侧栏显示与会话间消息配置 | `src/display.ts`、`src/messaging.ts`、`src/client/config/`、`src/client/rows/WorkspaceBrowser.tsx` 的水位/时间折叠、`src/host/{profiles,routes,runtime}.ts` 的 `display`/`messaging`/`worktree`、`tests/{display,messaging,profiles,profile-runtime,host-archive}.test.mjs` | `docs/display-config.md` | 改默认条数/自动折叠、会话消息限流、工作树配置、组合包详情页/行配置页表单、三个配置段的快照与动作时 |
 
 未列出的文件（构建 preset、locale、测试脚本、离线 harness、类型面）没有模块文档，知识都在本文档。模块局部内容出现即写进模块文档，不因「量小」暂存根；所有任务都需要的限制与警告只留根。
 
@@ -25,7 +25,7 @@
 | `build/preset-kernel.mjs` | 构建 preset 的稳定内核；`build/preset.mjs` 只写本包差异（`CSS_SHEET_ORDER`、`dsws-` 前缀） |
 | `src/host/connection-fence.ts` | connection 信任栅栏（路由的 `guard()` 包一层 `fenceRequest`，回退 403） |
 | `src/client/tokens.module.css` | 共享字号变量块，按 `dsws-` 前缀生成（`CSS_SHEET_ORDER` 首位） |
-| `tests/host-schema.mjs` | 宿主 `tools.register` 的 **output schema** 方言镜像（测试侧门禁）；本包的四个工具（`session_recall` / `session_list` / `session_send` / `session_create`）用它做注册门禁 |
+| `tests/host-schema.mjs` | 宿主 `tools.register` 的 **output schema** 方言镜像（测试侧门禁）；本包的五个工具（`session_recall` / `session_list` / `session_send` / `session_worktree` / `session_create`）用它做注册门禁 |
 
 `tests/shared-vendored.test.mjs` 是配套门禁：头行 `@<sha256>` = 正文（LF 归一）内容哈希；CSS 里禁止 `--dsh-plugin-*` 与裸 `--fs-*` / `--font-boost`；`lib/client.js` 里只允许带 `dsws-` 前缀的名字。门禁读 `lib/` 产物，`pnpm test` 前先 `pnpm build`。
 
@@ -51,9 +51,9 @@ node scripts/harness.mjs   # 离线激活：物化 browser factory 并调用 app
 
 1. **`src/client/rows/` 与上游 1:1 的结构约束**（不拆、不重命名，行为改动只有那十五处）归 `docs/sidebar-fork.md`，新增行为改动要同步该清单。
 2. **CSS Modules 类名模式用 `dsws-[local]`**（官方是 `[hash]_[local]`；恒等映射的 `[local]` 只在类名本身就是完整命名空间名时成立（`dsh-me-*` BEM 这类），本包类名是局部名（`sessionRow` 等），恒等会掉前缀、DOM 类名缺命名空间）。`dsws-` 前缀让类名映射可预测、选择器与 DOM 类名一一对应。
-3. **样式注入经注册表按 `CSS_SHEET_ORDER` 定序**（官方是每文件独立即注）：前缀式类名让跨文件同名类坍缩为同一全局选择器（`renameInput` 在 rows 两文件同属性冲突），冲突属性的胜者由 `<style>` 顺序决定——`CSS_SHEET_ORDER` 按 tokens → Picker → Rows → Browser → ArchiveDialog → HeroWorkgroupChip → ProfilesDialog → ConfigSection 排序（tokens 只定义字号变量、必须最先；归档弹窗与 hero chip 在配置对话框之前，显示配置分区最后注入）。注册表等八张表到齐后按清单序一次性注入（skip-if-present 幂等），import 链重排不会翻转视觉；新增 `*.module.css` 必须登记进清单，漏登记构建直接报错。注入顺序由 `scripts/harness.mjs` 断言。
+3. **样式注入经注册表按 `CSS_SHEET_ORDER` 定序**（官方是每文件独立即注）：前缀式类名让跨文件同名类坍缩为同一全局选择器（`renameInput` 在 rows 两文件同属性冲突），冲突属性的胜者由 `<style>` 顺序决定——`CSS_SHEET_ORDER` 按 tokens → Picker → Rows → Browser → ArchiveDialog → HeroWorkgroupChip → WorktreeChip → ProfilesDialog → WorktreeDialog → ConfigSection 排序（tokens 只定义字号变量、必须最先；归档弹窗与两枚 chip 在配置对话框之前，显示配置分区最后注入）。注册表等十张表到齐后按清单序一次性注入（skip-if-present 幂等），import 链重排不会翻转视觉；新增 `*.module.css` 必须登记进清单，漏登记构建直接报错。注入顺序由 `scripts/harness.mjs` 断言。
 4. 构建形态：client bundle 直接从 `src/client/index.ts` 构建（不走官方两段式 lib/types 链，sourcemap 直指 TS 源）；只实现用到的契约面（无 assets 路由、无 require.async 局部 chunk、无 bundle 纯度门）；卸载后样式残留是官方同款取舍；Node 半边 `fixedExtension: false`。
-5. 本包特有：Host 半侧是会话投影 + 工作组 + 四个会话工具（`lib/index.js` 自包含、不引外部依赖）；无 vendor 别名、无 require-shim、无纯函数独立产物；client bundle 大（fork 源码与 vendored 契约在包内）。
+5. 本包特有：Host 半侧是会话投影 + 工作组 + 五个会话工具（`lib/index.js` 自包含、不引外部依赖）；无 vendor 别名、无 require-shim、无纯函数独立产物；client bundle 大（fork 源码与 vendored 契约在包内）。
 
 ## 约定
 
@@ -150,20 +150,40 @@ client bundle 里 `require` 能拿到什么由三层决定（核对来源：宿�
 > 根因：誊写转义时把 `\a` 当成合法转义。
 > 正解：改注释后全仓扫 `[\x00-\x08\x0b\x0c\x0e-\x1f]`；注释只写普通文本。
 
+> ⚠️ **worktree 全部由本包自己跑 git，不依赖上游 worktree 包**
+> 症状：会话迁进 worktree 后 `git commit` 被沙箱拒绝；或担心卸载 `@deepseek-ai/dsh-experimental-worktree` 会让功能失效。
+> 根因：创建/切换/清理都由 `host/worktree.ts` 用 Host 进程的 git 完成；池目录与子仓库深度来自本插件配置（默认 `.worktrees` / 3 层，见 `src/worktree-config.ts`），与上游包无关。`WORKTREE_UNAVAILABLE` 现在只在 `workingDirectory` 服务缺失时出现。提交仍走工具沙箱：worktree 的 `.git` 在检出目录之外，`workspace-write` 下若不在可写根里会被拒绝。
+> 正解：不需要安装上游包；需要提交时由用户提权；别把创建工作改回 `ctx.worktrees.create`——会丢掉复用分支、目录编码、子仓库跟随与归档清理的自洽性。
+
+> **worktree 记录只认本插件建的检出**
+> 症状：用 forge 面板建的 worktree 不显示在会话顶部 chip、hero 按钮与对话框里。
+> 根因：状态来自 `workspace-sidebar.json` 的 `worktrees` 段（本插件写），不读上游的 `plugin:worktree/created`（读那条记录要 import 宿主运行时包，破坏 `lib/index.js` 自包含）。
+> 正解：两套记录各自显示；文档写明「装了 forge bundle 时二选一」。迁移后记录与 `workingDirectory` 投影不一致时（例如手动 `cd`）以记录为准，迁回仍是回到记录的 `source`。
+
+> ⚠️ **子仓库检出直接落在父检出里，目标位置已有内容就只记失败**
+> 症状：给多仓库项目建检出后，父检出里的子项目目录是空的；或子仓库出现在「没建成」明细里。
+> 根因：`git worktree` 只检出自己仓库跟踪的文件，子目录里的独立仓库不会出现在父检出里。本插件按源树相对路径（即原目录名）把子仓库直接检出到父检出里——不用 junction：链接跨卷、权限不足、已存在同名目录都会失败，且多一层间接。目标位置被父仓库跟踪成非空目录、或同一分支已在别处检出时 git 会拒绝。
+> 正解：父检出照常保留，失败进 `worktreeResult.failures`；把子项目目录从父仓库跟踪里去掉（或加进 `.gitignore`）后重建。父子目录同时选中直接报 `WORKTREE_OVERLAP`（子仓库已随父检出建出，只选父目录即可）。
+
+> ⚠️ **worktree 的 git 一律异步跑，不同步阻塞 Host**
+> 症状：打开 Git 工作树对话框、建检出或归档清理时，整个 Host 卡住一到数秒（所有会话的流式输出一起停）。
+> 根因：`execFileSync` 在事件循环上同步等子进程；多仓库目录每条要跑两个 `git`，Windows 上起一个进程就要几十毫秒，十个子仓库的对话框实测同步阻塞约 1.7 秒。
+> 正解：`host/worktree.ts` 的 git 调用全部走异步 `execFile`，对话框的目录探测按 8 路并发；新增 git 调用不要用 `*Sync` 版本。
+
 ## 全局文件（模块之外）
 
 | 文件 | 职责 |
 |---|---|
-| `src/index.ts` | Host 装配：`inject: ['sessionProjections', 'systemPrompt', 'sandboxPolicy']`；投影注册（失败只打 warning，客户端回退 `updatedAt`）、运行时上下文注入、`agent/created`·`agent/disposed`·`system-prompt/assemble` 刷新钩子（`agent/created` 另标记补全索引陈旧）、配置路由注册、`fileReferences` 的动态 inject 与补全包装、`session/event` 的 `tool/result` 标记索引陈旧、副目录指令的触碰记账与 `agent/pre-step` 折叠、`session_recall` / `session_list` / `session_send` / `session_create` 四个工具的注册（`session_send` 的限流器在 `apply` 里创建、配置现取 `runtime.state().messaging`） |
+| `src/index.ts` | Host 装配：`inject: ['sessionProjections', 'systemPrompt', 'sandboxPolicy']`；投影注册（失败只打 warning，客户端回退 `updatedAt`）、运行时上下文注入、`agent/created`·`agent/disposed`·`system-prompt/assemble` 刷新钩子（`agent/created` 另标记补全索引陈旧，assemble 前先处理已消失的 worktree 检出）、`workspace/session-archived` 的检出清理、配置路由注册、`fileReferences` 的动态 inject 与补全包装、`session/event` 的 `tool/result` 标记索引陈旧、副目录指令的触碰记账与 `agent/pre-step` 折叠、`session_recall` / `session_list` / `session_send` / `session_worktree` / `session_create` 五个工具的注册（`session_send` 的限流器在 `apply` 里创建、配置现取 `runtime.state().messaging`；`session_worktree` 与 `session_create` 的 worktree 参数共用 `host/worktree.ts` 的同一例程，git 全部由本包直接跑） |
 | `package.json` | 包元数据、`dsh.client` 声明、依赖与脚本 |
 | `locale/*.json` + `icon.svg` | 插件管理页的展示元数据（`meta.title` / `meta.description` / 图标）；**界面文案不在这里**：fork 自己的少量文案在 `src/client/index.ts` 的 `FILTER_NS` 字典（筛选、折叠全部、草稿、后台/中止状态），工作组面板与标题栏按钮的中文文案直接写在 `src/client/profiles/*.tsx` 与 `rows/WorkspaceBrowser.tsx` 里（只有中文） |
 | `build/` | 本地构建 preset：`preset.mjs`（复刻官方产物契约）+ `tsdown.config.mjs`（配置桥）+ `build.mjs`（编排 tsc → tsdown） |
 | `src/ambient.d.ts` / `src/css-modules.d.ts` | 宿主包最小类型面（镜像 checkout 形状，未消费的成员不写）与 `*.module.css` 的类名映射类型 |
-| `tests/client-artifact.test.mjs` | `lib/client.js` 静态形态：factory 注册、externals 面（四行：react、react/jsx-runtime、store、primitives）、CSS-modules 注入器（七张有类名的表：Picker/Rows/Browser/ArchiveDialog/HeroWorkgroupChip/ProfilesDialog/ConfigSection；tokens 表由 harness 连它一起断言成八张）、`dsws-` 类名映射、换组件/错误边界/nudge/宽度持久化断言；inject/apply 的功能面在 harness.mjs |
-| `tests/host-apply.test.mjs` | `src/index.ts` 的 Host 装配面：`apply` 不抛、`fileReferences.list` 包装装上并还原、未绑定会话不受影响、会话创建与工具结果只标记索引陈旧（旧值先答、后台重建）、服务缺失时静默跳过、副目录指令的 pre-step 接线（折进本步批次、reject 不消费）、四个会话工具的注册与卸载（假 ctx + 临时 `DSH_HOME`） |
-| `tests/recall.test.mjs` / `tests/session-list.test.mjs` / `tests/session-send.test.mjs` / `tests/session-create.test.mjs` | 会话工具：召回的作用域/预算/回退，列表的过滤/状态/分页，发送的来源头/mode/限流/拒绝，创建的目标准入、绑定、首轮投递与失败回执（假 ctx + output schema 门禁） |
+| `tests/client-artifact.test.mjs` | `lib/client.js` 静态形态：factory 注册、externals 面（四行：react、react/jsx-runtime、store、primitives）、CSS-modules 注入器（九张有类名的表：Picker/Rows/Browser/ArchiveDialog/HeroWorkgroupChip/WorktreeChip/ProfilesDialog/WorktreeDialog/ConfigSection；tokens 表由 harness 连它一起断言成十张）、`dsws-` 类名映射、换组件/错误边界/nudge/宽度持久化断言；inject/apply 的功能面在 harness.mjs |
+| `tests/host-apply.test.mjs` | `src/index.ts` 的 Host 装配面：`apply` 不抛、`fileReferences.list` 包装装上并还原、未绑定会话不受影响、会话创建与工具结果只标记索引陈旧（旧值先答、后台重建）、服务缺失时静默跳过、副目录指令的 pre-step 接线（折进本步批次、reject 不消费）、五个会话工具的注册与卸载、worktree 的检出消失退出与归档清理接线（假 ctx + 临时 `DSH_HOME`） |
+| `tests/recall.test.mjs` / `tests/session-list.test.mjs` / `tests/session-send.test.mjs` / `tests/session-create.test.mjs` / `tests/worktree.test.mjs` | 会话工具：召回的作用域/预算/回退，列表的过滤/状态/分页，发送的来源头/mode/限流/拒绝，创建的目标准入、绑定、首轮投递与失败回执，worktree 的源目录选择（组默认全仓库、同仓库多目录只建一条、组外拒绝）/目标解析（调用方/其他会话/冷会话/运行中拒绝、建检出期间开跑也拒绝）/迁移与切回已有检出/目录编码/递归子仓库（默认 3 层）/归档清理（含嵌套子仓库与附加检出）/检出消失重建/退出源目录（含未提交提示）/子仓库跟随与重叠拒绝/单行上下文说明/`session_worktree` 工具与 `session_create` 的 worktree 参数（假 ctx + output schema 门禁；创建、退出与清理用真实 git 仓库验证） |
 | `tests/host-archive.test.mjs` / `tests/client-archive.test.mjs` | 快速归档：Host 执行面（逐条归档、失败隔离、注册表缺失、路由 `archive` 动作的校验与回包）与客户端阈值判定（纯函数） |
-| `scripts/harness.mjs` | 离线激活：按 loader 方式加载 `lib/client.js`（react 系本地依赖，cordis/store/primitives 桩），断言 factory id、inject 列表（含 `contextMenus`）、apply 假 ctx 不抛、八张样式表按 `CSS_SHEET_ORDER` 注入、会话行菜单入口、`plugins.bundle.config` 分区与菜单图标挂到宿主槽位、hero 工作组 chip 注册在 `conversation.hero.options`、两条菜单贡献（工作区行 / 工作组行）的目标族与 order、分叉继承包装到 `sessions.fork` 上且分叉照常返回子会话 id、新会话继承的服务等待面（`uiWorkspace,workspaces`，桩里服务缺失静默跳过） |
+| `scripts/harness.mjs` | 离线激活：按 loader 方式加载 `lib/client.js`（react 系本地依赖，cordis/store/primitives 桩），断言 factory id、inject 列表（含 `contextMenus`）、apply 假 ctx 不抛、十张样式表按 `CSS_SHEET_ORDER` 注入、会话行菜单入口（归属 + worktree 两条）、`plugins.bundle.config` / `plugins.row.config` 分区与菜单图标挂到宿主槽位、会话顶部 worktree chip 与 hero 入口注册、两条菜单贡献（工作区行 / 工作组行）的目标族与 order、分叉继承包装到 `sessions.fork` 上且分叉照常返回子会话 id、新会话继承的服务等待面（`uiWorkspace,workspaces`，桩里服务缺失静默跳过） |
 
 ## 已知待优化
 
@@ -177,8 +197,8 @@ client bundle 里 `require` 能拿到什么由三层决定（核对来源：宿�
 | `docs/sidebar-fork.md` | 侧栏浏览区 fork 的机制、上游同步、组件锚点与真机口径 | 改浏览区行为、跟进上游时 |
 | `docs/workgroups.md` | 工作组的数据模型、绑定/注入/可写根、配置面板与真机口径 | 改工作组任一环节时 |
 | `docs/quick-archive.md` | 快速归档：菜单入口（含工作组行的 `workgroup` 目标族与标题栏「管理项目」的整栏入口）、阈值口径、Host 执行与真机口径 | 改归档/菜单条目/批量执行时 |
-| `docs/session-tools.md` | 会话工具（`session_recall` / `session_list` / `session_send` / `session_create`）的机制、参数、安全边界与真机口径 | 改召回/列表/发送/创建会话时 |
-| `docs/display-config.md` | 侧栏显示与会话间消息配置（默认条数 / 自动折叠 / 限流窗口与条数）、`display`/`messaging` 数据与路由、组合包详情页表单、真机口径 | 改默认显示/折叠规则、限流口径或详情页表单时 |
+| `docs/session-tools.md` | 会话工具（`session_recall` / `session_list` / `session_send` / `session_create` / `session_worktree`）的机制、参数、安全边界与真机口径 | 改召回/列表/发送/创建会话/worktree 迁移时 |
+| `docs/display-config.md` | 侧栏显示、会话间消息与 Git 工作树配置（默认条数 / 自动折叠 / 限流窗口与条数 / 池目录与子仓库深度）、`display`/`messaging`/`worktree` 数据与路由、组合包详情页/行配置页表单、真机口径 | 改默认显示/折叠规则、限流口径、工作树配置或详情页表单时 |
 | `README.md` | 面向用户：功能与用法 | 改用户可见行为后同步 |
 | `locale/*.json` + `icon.svg` | 插件页展示元数据（标题/描述/图标） | 改插件列表展示时 |
 

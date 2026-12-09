@@ -14,7 +14,7 @@ function profile(over = {}) {
 }
 
 function state(over = {}) {
-  return { version: 2, profiles: [], sessions: {}, ...over }
+  return { version: 2, profiles: [], sessions: {}, worktrees: {}, ...over }
 }
 
 test('路径包含：同路径、子目录、前缀陷阱与大小写', () => {
@@ -217,7 +217,26 @@ test('空状态是有效的 v2 状态，并带默认显示与会话间消息配�
     version: 2,
     profiles: [],
     sessions: {},
+    worktrees: {},
     display: { visibleLimit: 5, collapseHours: 0 },
     messaging: { windowSeconds: 60, maxMessages: 30 },
+    worktree: { directory: '.worktrees', depth: 3 },
   })
+})
+
+test('worktree 记录：字段不完整的整条丢弃，合法记录原样保留', () => {
+  const state = normalizeProfileState({
+    profiles: [],
+    sessions: {},
+    worktrees: {
+      s1: { path: 'D:\\work\\a', branch: 'fix', source: 'D:\\work\\a' },
+      s2: { path: 'relative\\a', branch: 'fix', source: 'D:\\work\\a' },
+      s3: { path: 'D:\\work\\a', branch: '', source: 'D:\\work\\a' },
+      s4: {
+        path: 'D:\\work\\a', branch: 'fix', source: 'D:\\work\\a', createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    },
+  }, WIN)
+  assert.deepEqual(Object.keys(state.worktrees).sort(), ['s1', 's4'])
+  assert.equal(state.worktrees['s4'].createdAt, '2026-01-01T00:00:00.000Z')
 })

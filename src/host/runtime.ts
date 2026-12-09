@@ -19,14 +19,16 @@
  * @module host/runtime
  */
 import type { Context } from '@deepseek-ai/cordis'
+import { existsSync } from 'node:fs'
 import {
   bindSession, insideDirectory, normalizeProfileInput, newProfileId, profileContainsDirectory,
   profileDirectories, removeProfile, resolveProfile, upsertProfile, type WorkspaceProfile,
-  type WorkspaceProfileState,
+  type WorkspaceProfileState, type WorkspaceWorktreeRecord,
 } from './profiles.ts'
 import { renderProfileContext } from './prompt.ts'
 import { normalizeDisplay } from '../display.ts'
 import { normalizeMessaging } from '../messaging.ts'
+import { normalizeWorktree } from '../worktree-config.ts'
 import type { NoteFn, ProfileStore } from './state-store.ts'
 
 /** 会话的最小面：id 与 recorded cwd。 */
@@ -122,8 +124,16 @@ export interface ProfileRuntime {
   saveDisplay(input: unknown): { ok: true; state: WorkspaceProfileState }
   /** 保存会话间消息的限流配置（窗口秒数与条数）；同样只做区间归一化。 */
   saveMessaging(input: unknown): { ok: true; state: WorkspaceProfileState }
+  /** 保存 Git 工作树配置（池目录 / 子仓库递归深度）。 */
+  saveWorktree(input: unknown): { ok: true; state: WorkspaceProfileState }
   /** 存活会话当前的解析结果（配置面板据此显示「此会话正在用哪份」）。 */
   resolvedSessions(): Array<{ sessionId: string; profileId?: string; name?: string }>
+  /** 该会话的 worktree 记录；没有迁移过时为 undefined。 */
+  worktreeOf(sessionId: string): WorkspaceWorktreeRecord | undefined
+  /** 写入或清除会话的 worktree 记录（唯一写入口，落盘并通知）。 */
+  setWorktree(sessionId: string, record: WorkspaceWorktreeRecord | null): void
+  /** 快照用：丢弃检出目录已不存在的记录（手动删了目录不该继续显示）。 */
+  worktreesForSnapshot(): Readonly<Record<string, WorkspaceWorktreeRecord>>
   /** 对外只读服务面（会话目录集合 + 变更通知）。 */
   groups(): WorkspaceGroupsApi
 }
@@ -244,11 +254,23 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
     }
   }
 
+  /**
+   * 该会话 worktree 记录里的附加检出目录（多选时其余仓库的检出）。它们既不是组目录、
+   * 也不是会话 cwd，所以要单独并进可写根与 `@` 补全。
+   */
+  const worktreeExtrasOf = (sessionId: string | undefined): string[] => {
+    if (sessionId === undefined) return []
+    return (store.state.worktrees?.[sessionId]?.extras ?? []).map(extra => extra.path)
+  }
+
   const refresh = (session: SessionLike): void => {
     const cwd = cwdOf(session)
     const profile = resolveFor(session)
     const profileId = profile?.id ?? ''
-    const dirs = profile === undefined ? [] : profileDirectories(profile)
+    const dirs = [
+      ...(profile === undefined ? [] : profileDirectories(profile)),
+      ...worktreeExtrasOf(sessionIdOf(session)),
+    ]
     const current = registrations.get(session)
     if (current !== undefined && current.profileId === profileId && current.cwd === cwd && sameDirs(current.dirs, dirs)) return
     if (current !== undefined) {
@@ -346,14 +368,27 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
     workdirOf: cwdOf,
     contextFor(session) {
       const profile = resolveFor(session)
-      return profile === undefined ? '' : renderProfileContext(profile, cwdOf(session))
+      if (profile === undefined) return ''
+      const cwd = cwdOf(session)
+      const text = renderProfileContext(profile, cwd)
+      // 多选建出的附加检出不在组目录表里：单独列一行，否则模型只看到主仓库的检出，
+      // 跨仓库改动会写回源目录。
+      const record = store.state.worktrees?.[sessionIdOf(session) ?? '']
+      if (record === undefined || record.extras.length === 0) return text
+      const lines = [
+        text,
+        `本会话的同一分支还在其它仓库各有一个检出（跨仓库改动走这些绝对路径${cwd === undefined ? '' : `；当前工作目录是主检出 ${cwd}`}）：`,
+        ...record.extras.map(extra => `- ${extra.source} → ${extra.path}`),
+      ]
+      return lines.join('\n')
     },
     completionRoots(session) {
       const cwd = cwdOf(session)
       const profile = resolveFor(session)
-      const roots = profile === undefined
-        ? []
-        : profileDirectories(profile).filter(dir => cwd === undefined || !insideDirectory(dir, cwd))
+      const sessionId = sessionIdOf(session)
+      const extras = worktreeExtrasOf(sessionId)
+      const base = profile === undefined ? [] : profileDirectories(profile)
+      const roots = [...base, ...extras].filter(dir => cwd === undefined || !insideDirectory(dir, cwd))
       return cwd === undefined ? { roots } : { cwd, roots }
     },
     refresh,
@@ -395,6 +430,9 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
     saveMessaging(input) {
       return commit({ ...store.state, messaging: normalizeMessaging(input) })
     },
+    saveWorktree(input) {
+      return commit({ ...store.state, worktree: normalizeWorktree(input) })
+    },
     bind(sessionId, profileId) {
       if (sessionId.trim() === '') return { ok: false, error: '会话 id 不能为空' }
       if (profileId === null) return commit(bindSession(store.state, sessionId, null))
@@ -421,6 +459,21 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
         rows.push(profile === undefined ? { sessionId } : { sessionId, profileId: profile.id, name: profile.name })
       }
       return rows
+    },
+    worktreeOf(sessionId) {
+      return typeof sessionId === 'string' ? store.state.worktrees?.[sessionId] : undefined
+    },
+    setWorktree(sessionId, record) {
+      if (typeof sessionId !== 'string' || sessionId.trim() === '') return
+      const worktrees = { ...(store.state.worktrees ?? {}) }
+      if (record === null) delete worktrees[sessionId]
+      else worktrees[sessionId] = record
+      commit({ ...store.state, worktrees })
+    },
+    worktreesForSnapshot() {
+      return Object.fromEntries(
+        Object.entries(store.state.worktrees ?? {}).filter(([, record]) => existsSync(record.path)),
+      )
     },
   }
 }

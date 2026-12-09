@@ -1,7 +1,7 @@
 /**
  * Workspace sidebar plugin, Host half.
  *
- * Four jobs:
+ * Five jobs:
  *
  * 1. The recency projection: the newest committed-event time per Session, which
  *    the Client cannot derive. The Host's own list `updatedAt` is the latest
@@ -20,13 +20,19 @@
  * 4. Session tools: read-only `session_recall` (any Session, live or finished,
  *    any workspace), `session_list` (main Session ids with recency and run
  *    status), `session_send` (deliver a user message into another existing
- *    Session, queue or steer) and `session_create` (a new conversation in a
- *    registered workspace or an existing workgroup).
+ *    Session, queue or steer), `session_create` (a new conversation in a
+ *    registered workspace or an existing workgroup) and `session_worktree`
+ *    (move a Session's working directory into a Git worktree, or back).
+ * 5. Session worktrees: creation, exit and archive-time cleanup run Git from
+ *    the Host process (`host/worktree.ts`); the records ride the profile
+ *    state file, a checkout deleted on disk retires the mode before assembly,
+ *    and the runtime context gains one status line.
  *
  * The profile store, prompt text, writable-root runtime and HTTP routes live in
  * `host/`; this module only wires them onto the plugin fiber.
  */
 import type { Context } from '@deepseek-ai/cordis'
+import { existsSync } from 'node:fs'
 import { activityProjectionDefinition } from './host/activity.ts'
 import {
   createInstructionSupplement,
@@ -36,7 +42,7 @@ import {
   type InstructionAgentLike,
 } from './host/instructions.ts'
 import { PROFILE_CONTEXT_NAME, PROFILE_CONTEXT_ORDER } from './host/prompt.ts'
-import { profileDirectories } from './host/profiles.ts'
+import { profileDirectories, insideDirectory } from './host/profiles.ts'
 import {
   createReferenceCompletion,
   type ReferenceCompletion,
@@ -49,7 +55,9 @@ import { createSendLimiter } from './host/send-limiter.ts'
 import { createSessionCreateTool } from './host/session-create.ts'
 import { createSessionListTool } from './host/session-list.ts'
 import { createSessionSendTool } from './host/session-send.ts'
+import { createSessionWorktreeTool } from './host/session-worktree.ts'
 import { createProfileStore } from './host/state-store.ts'
+import { renderWorktreeContext, worktreeInfo, worktreeIntoMany, worktreeReclaim, worktreeRestore, type WorktreeHost } from './host/worktree.ts'
 
 /** Services `apply` wires; the optional ones (webServer, agents, workingDirectory, connection) use `ctx.get`. */
 export const inject = ['sessionProjections', 'systemPrompt', 'sandboxPolicy']
@@ -94,6 +102,72 @@ export function apply(ctx: Context): void {
   // 只扫会话工作目录。只交解析结果，不暴露存取——绑定规则仍只有本插件一份。
   ctx.provide('workspaceGroups', runtime.groups())
 
+  // worktree 面：git 全部由本插件自己跑（见 host/worktree.ts），这里提供会话视图、记录、
+  // 清理与刷新动作，不引入外部 worktree 服务。
+  const worktreeHost: WorktreeHost = {
+    get: name => ctx.get(name),
+    groupDirsOf: (sessionId) => {
+      const profile = runtime.resolveFor({ id: sessionId })
+      return profile === undefined ? undefined : profileDirectories(profile)
+    },
+    groupEntriesOf: (sessionId) => {
+      const profile = runtime.resolveFor({ id: sessionId })
+      if (profile === undefined) return undefined
+      return [
+        { alias: profile.rootAlias, path: profile.root },
+        ...profile.extras.map(extra => ({ alias: extra.alias, path: extra.path })),
+      ]
+    },
+    groupNameOf: sessionId => runtime.resolveFor({ id: sessionId })?.name,
+    cwdOf: session => runtime.workdirOf(session as { id?: unknown; header?: { cwd?: unknown } | null }),
+    refresh: session => runtime.refresh(session as { id?: unknown; header?: { cwd?: unknown } | null }),
+    worktreeOf: sessionId => runtime.worktreeOf(sessionId),
+    worktreeOwnersOf: (path) => {
+      const records = runtime.state().worktrees ?? {}
+      return Object.entries(records)
+        .filter(([, record]) => insideDirectory(record.path, path) && insideDirectory(path, record.path))
+        .map(([sessionId]) => sessionId)
+    },
+    recordWorktree: (sessionId, record) => runtime.setWorktree(sessionId, record),
+    forgetWorktree: sessionId => runtime.setWorktree(sessionId, null),
+    worktreeDirectoryOf: () => runtime.state().worktree.directory,
+    worktreeDepthOf: () => runtime.state().worktree.depth,
+  }
+
+  // 每次装配前把会话的 worktree 记录与磁盘对账：主检出被外部删掉就退出 worktree 模式
+  // （切回源目录、清记录）并在上下文留一行提示，要再进就重新调用 session_worktree（会按
+  // 分支重建）；只是附加检出被删时会话仍在主检出里，把死目录从记录里摘掉即可。
+  const missingNotices = new Map<string, string>()
+  const retireMissingWorktree = async (agent: AgentLike | undefined): Promise<void> => {
+    const session = agent?.session
+    const sessionId = typeof session?.id === 'string' ? session.id : ''
+    if (session === undefined || session === null || sessionId === '') return
+    const record = runtime.worktreeOf(sessionId)
+    if (record === undefined) return
+    if (existsSync(record.path)) {
+      const extras = record.extras.filter(extra => existsSync(extra.path))
+      if (extras.length === record.extras.length) return
+      runtime.setWorktree(sessionId, { ...record, extras })
+      runtime.refresh(session)
+      return
+    }
+    const workingDirectory = ctx.get('workingDirectory') as {
+      set?: (agent: unknown, path: string, signal?: AbortSignal) => Promise<unknown>
+    } | undefined
+    try {
+      await workingDirectory?.set?.(agent, record.source)
+    } catch (error) {
+      note('worktree 检出消失后切回源目录', error)
+    }
+    runtime.setWorktree(sessionId, null)
+    runtime.refresh(session)
+    missingNotices.set(
+      sessionId,
+      `worktree 已退出：检出 ${record.path}（分支 ${record.branch}）不存在了，会话已切回源目录 ${record.source}；需要时重新调用 session_worktree 创建。`,
+    )
+    note('worktree 检出消失', new Error(record.path))
+  }
+
   // 会话工具：跨会话召回（只读）与跨工作区/工作组创建。`tools` 是基础组合的必需
   // 服务，但精简组合与单测假 ctx 可能没有；缺失时跳过注册，其余功能照常。
   const tools = ctx.get('tools') as { register?: (definition: unknown) => () => void } | undefined
@@ -108,12 +182,18 @@ export function apply(ctx: Context): void {
         ...host,
         checkLimit: (from, to) => limiter.check(from, to),
       })),
+      tools.register(createSessionWorktreeTool(worktreeHost)),
       tools.register(createSessionCreateTool({
         ...host,
         workgroups: {
           state: () => runtime.state(),
           bind: (sessionId, profileId) => runtime.bind(sessionId, profileId),
         },
+        worktree: (sessionId, request, signal) => worktreeIntoMany(worktreeHost, sessionId, {
+          sources: request.source === undefined ? [] : [request.source],
+          ...request.name === undefined ? {} : { name: request.name },
+          ...request.from === undefined ? {} : { from: request.from },
+        }, { signal }),
       })),
     ]
     ctx.effect(() => () => {
@@ -126,7 +206,7 @@ export function apply(ctx: Context): void {
       }
     }, 'workspace-mods: session tools')
   } else {
-    note('tools', new Error('服务缺失，session_recall / session_list / session_send / session_create 不注册'))
+    note('tools', new Error('服务缺失，session_recall / session_list / session_send / session_worktree / session_create 不注册'))
   }
 
   // `@` 补全：宿主的 fileReferences 只索引会话工作目录，组里其余目录由本插件并入它的
@@ -172,7 +252,17 @@ export function apply(ctx: Context): void {
     text: (context: { agent?: unknown }) => {
       const session = (context.agent as AgentLike | undefined)?.session
       if (session === undefined || session === null) return ''
-      return runtime.contextFor(session as SessionLike)
+      const target = session as SessionLike
+      // 工作组别名表之外再补一行 worktree 状态：别名表按组目录渲染，看不出会话其实在各检出里。
+      const parts = [runtime.contextFor(target), renderWorktreeContext(worktreeHost, target)]
+      const sessionId = typeof target.id === 'string' ? target.id : ''
+      const notice = sessionId === '' ? undefined : missingNotices.get(sessionId)
+      if (notice !== undefined) {
+        // 重新进入 worktree 后提示自动消失；没再进就一直留这一行。
+        if (runtime.worktreeOf(sessionId) === undefined) parts.push(notice)
+        else missingNotices.delete(sessionId)
+      }
+      return parts.filter(part => part !== '').join('\n\n')
     },
   })
 
@@ -194,6 +284,11 @@ export function apply(ctx: Context): void {
   ctx.on('agent/disposed', (...args: never[]) => {
     const payload = args[0] as { agent?: AgentLike } | undefined
     if (payload?.agent === undefined) return
+    const sessionId = payload.agent.session?.id
+    // 会话没了，它的「检出已消失」提示也一并丢掉。
+    if (typeof sessionId === 'string') {
+      missingNotices.delete(sessionId)
+    }
     runtime.release(payload.agent)
     completion?.invalidate(payload.agent.session as ReferenceSessionLike | null | undefined)
   })
@@ -202,9 +297,15 @@ export function apply(ctx: Context): void {
   // before assembly so this request's sandbox-policy text and writable roots
   // reflect the new directory. Prepend + global is the only way to intercept a
   // scope-filtered assemble: a listener only receives the scopes it overlaps.
-  ctx.on('system-prompt/assemble', (_assembly: unknown, context: { agent?: AgentLike | null }, next: () => unknown) => {
+  ctx.on('system-prompt/assemble', async (_assembly: unknown, context: { agent?: AgentLike | null }, next: () => unknown) => {
     const session = context?.agent?.session
     if (session !== undefined && session !== null) {
+      // 检出被外部删掉时先退出模式，最后刷可写根。
+      try {
+        await retireMissingWorktree(context.agent ?? undefined)
+      } catch (error) {
+        note('worktree 检出检查', error)
+      }
       try {
         runtime.refresh(session as SessionLike)
       } catch (error) {
@@ -213,6 +314,21 @@ export function apply(ctx: Context): void {
     }
     return next()
   }, { prepend: true, global: true })
+
+  // 归档清理：只删干净、且没有别的会话在用的检出，分支保留。归档事件在注册表写队列里
+  // 派发，监听器只登记工作；真正的 git 操作放到下一拍，不拖慢归档。
+  ctx.on('workspace/session-archived', (...args: never[]) => {
+    const payload = args[0] as { sessionId?: unknown } | undefined
+    const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : ''
+    if (sessionId === '') return
+    setImmediate(() => {
+      worktreeReclaim(worktreeHost, sessionId).then((result) => {
+        if (result.status === 'failed') note('worktree 归档清理', new Error(result.reason ?? 'failed'))
+      }, (error: unknown) => {
+        note('worktree 归档清理', error)
+      })
+    })
+  })
 
   // webServer attaches late; wait for it through inject rather than reading it
   // at apply time. Without it the config panel is unavailable, but the prompt
@@ -224,7 +340,11 @@ export function apply(ctx: Context): void {
         note('webServer', new Error('webServer 没有 register'))
         return
       }
-      const routes = createRoutes(ctx, runtime, note)
+      const routes = createRoutes(ctx, runtime, note, {
+        info: sessionId => worktreeInfo(worktreeHost, sessionId),
+        create: (sessionId, request) => worktreeIntoMany(worktreeHost, sessionId, request),
+        restore: sessionId => worktreeRestore(worktreeHost, sessionId),
+      })
       const dispose = web.register({ kind: 'exact', path: PROFILE_ROUTE, handler: routes.handleProfiles })
       sctx.effect(() => () => {
         try {

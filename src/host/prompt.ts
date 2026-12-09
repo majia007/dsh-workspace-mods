@@ -57,7 +57,11 @@ export function renderProfileContext(profile: WorkspaceProfile, cwd?: string): s
     cwd === undefined ? `${header}：` : `${header}（当前工作目录：${cwd}）：`,
     ...dirs.map(dir => {
       const current = cwd !== undefined && sameDirectory(dir.path, cwd)
-      return `- ${dir.alias} → ${dir.path}${current ? '（当前工作目录）' : ''}`
+      // worktree 会话的 cwd 落在源仓库之下：标出「在其下」，避免模型以为自己不在任何
+      // 组目录里（worktree 检出不在目录表上，只标相等会漏掉这一层归属）。
+      const below = !current && cwd !== undefined && insideDirectory(cwd, dir.path)
+      const mark = current ? '（当前工作目录）' : below ? '（当前工作目录在其下）' : ''
+      return `- ${dir.alias} → ${dir.path}${mark}`
     }),
   ]
   // 解析纪律只针对需要展开绝对路径的目录：全都在工作目录下时这句话没有约束对象。

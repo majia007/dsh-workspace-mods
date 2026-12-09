@@ -12,11 +12,23 @@ import { archiveSessions } from './archive.ts'
 import { fenceRequest } from './connection-fence.ts'
 import { DEFAULT_DISPLAY } from '../display.ts'
 import { DEFAULT_MESSAGING } from '../messaging.ts'
+import { DEFAULT_WORKTREE } from '../worktree-config.ts'
 import type { ProfileRuntime } from './runtime.ts'
 import type { NoteFn } from './state-store.ts'
+import type { WorktreeInfo, WorktreeManyRequest, WorktreeManyResult } from './worktree.ts'
 
 /** 路由路径；客户端只认这一条。 */
 export const PROFILE_ROUTE = '/workspace-sidebar/api/profiles'
+
+/** worktree 动作的宿主面（由装配层注入，路由不直接依赖 worktree 模块的宿主细节）。 */
+export interface WorktreeRouteActions {
+  /** 读对话框状态：当前 worktree、工作组与每条源目录的可建性（要跑 git，异步）。 */
+  info(sessionId: string): Promise<WorktreeInfo>
+  /** 为选中的仓库建检出并迁移会话；部分失败随结果带回，全部失败抛带错误码的 Error。 */
+  create(sessionId: string, request: WorktreeManyRequest): Promise<WorktreeManyResult>
+  /** 迁回源目录并清记录。 */
+  restore(sessionId: string): Promise<{ readonly path: string }>
+}
 
 /** HTTP 请求面的最小结构（handler 用到的部分；readBody 走事件式读取）。 */
 export interface HttpRequest {
@@ -70,15 +82,17 @@ function sendJson(response: HttpResponse, status: number, value: unknown): void 
   response.end(body)
 }
 
-/** 快照：配置 + 会话绑定 + 存活会话的解析结果。 */
-function snapshot(runtime: ProfileRuntime): Record<string, unknown> {
+/** 快照：配置 + 会话绑定 + worktree 记录 + 显示/消息/工作树配置 + 存活会话解析结果。 */
+function snapshot(runtime: ProfileRuntime, worktree: WorktreeRouteActions): Record<string, unknown> {
   const state = runtime.state()
   return {
     ok: true,
     profiles: state.profiles,
     sessions: state.sessions,
+    worktrees: runtime.worktreesForSnapshot(),
     display: state.display ?? DEFAULT_DISPLAY,
     messaging: state.messaging ?? DEFAULT_MESSAGING,
+    worktree: state.worktree ?? DEFAULT_WORKTREE,
     resolved: runtime.resolvedSessions(),
   }
 }
@@ -90,7 +104,12 @@ function snapshot(runtime: ProfileRuntime): Record<string, unknown> {
  * @param note - 诊断记录。
  * @returns 路由 handler 面。
  */
-export function createRoutes(ctx: Context, runtime: ProfileRuntime, note: NoteFn): ProfileRoutes {
+export function createRoutes(
+  ctx: Context,
+  runtime: ProfileRuntime,
+  note: NoteFn,
+  worktree: WorktreeRouteActions,
+): ProfileRoutes {
   /**
    * 信任栅栏：宿主 webServer 不鉴权，每个 handler 先过这层（connection 服务的
    * Host/Origin/浏览器会话检查；拿不到该服务才回退回环 Host）。
@@ -104,7 +123,7 @@ export function createRoutes(ctx: Context, runtime: ProfileRuntime, note: NoteFn
   const handleProfiles: RouteHandler = async (request, response) => {
     if (!guard(request, response)) return
     if (request.method === 'GET') {
-      sendJson(response, 200, snapshot(runtime))
+      sendJson(response, 200, snapshot(runtime, worktree))
       return
     }
     if (request.method !== 'POST') {
@@ -179,6 +198,11 @@ export function createRoutes(ctx: Context, runtime: ProfileRuntime, note: NoteFn
           runtime.saveMessaging(payload)
           break
         }
+        case 'worktree-config': {
+          // 检出池目录与子仓库递归深度：同一份写路径；下一次创建/清理/对话框立即按新值。
+          runtime.saveWorktree(payload)
+          break
+        }
         case 'archive': {
           // 归档的会话 id 由客户端按「最后活动时间」挑出来（与行上显示的时间同一口径），
           // Host 只执行；逐条失败随 200 一起回，不让一个会话挡住其余会话。
@@ -193,6 +217,66 @@ export function createRoutes(ctx: Context, runtime: ProfileRuntime, note: NoteFn
           sendJson(response, 200, { ok: true, ...outcome })
           return
         }
+        case 'worktree-info': {
+          // 对话框打开时读一次：每条组目录是否 Git 仓库、会话当前在哪。独立动作而不是
+          // 塞进快照——它只为一个会话算，探测要 stat 目录树。
+          const sessionId = typeof payload['sessionId'] === 'string' ? payload['sessionId'] : ''
+          if (sessionId === '') {
+            sendJson(response, 400, { ok: false, error: '缺少 sessionId' })
+            return
+          }
+          sendJson(response, 200, { ok: true, info: await worktree.info(sessionId) })
+          return
+        }
+        case 'worktree': {
+          const sessionId = typeof payload['sessionId'] === 'string' ? payload['sessionId'] : ''
+          if (sessionId === '') {
+            sendJson(response, 400, { ok: false, error: '缺少 sessionId' })
+            return
+          }
+          const op = payload['op']
+          try {
+            if (op === 'create') {
+              const listed = Array.isArray(payload['sources'])
+                ? payload['sources'].filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+                : []
+              const single = typeof payload['source'] === 'string' && payload['source'].trim() !== ''
+                ? payload['source'].trim()
+                : undefined
+              const sources = listed.length > 0 ? listed : single === undefined ? [] : [single]
+              const name = typeof payload['name'] === 'string' && payload['name'].trim() !== ''
+                ? payload['name'].trim()
+                : undefined
+              const request: WorktreeManyRequest = {
+                sources,
+                ...name === undefined ? {} : { name },
+              }
+              const result = await worktree.create(sessionId, request)
+              // 部分成功也回 200：失败明细随快照一起带回，客户端提示「N 个仓库没建成」。
+              sendJson(response, 200, {
+                ...snapshot(runtime, worktree),
+                worktreeResult: { extras: result.extras, failures: result.failures },
+              })
+              return
+            } else if (op === 'restore') {
+              await worktree.restore(sessionId)
+            } else {
+              sendJson(response, 400, { ok: false, error: `未知的 worktree 操作：${String(op)}` })
+              return
+            }
+          } catch (error) {
+            // 业务失败（工作目录服务缺失、会话在跑、源目录不在组里…）带错误码回 400，
+            // 客户端直接显示原文；这里不把它记成 500 诊断。
+            const code = (error as { code?: unknown }).code
+            sendJson(response, 400, {
+              ok: false,
+              error: (error as Error).message || 'worktree 操作失败',
+              ...(typeof code === 'string' ? { code } : {}),
+            })
+            return
+          }
+          break
+        }
         default:
           sendJson(response, 400, { ok: false, error: `未知操作：${String(action)}` })
           return
@@ -202,7 +286,7 @@ export function createRoutes(ctx: Context, runtime: ProfileRuntime, note: NoteFn
       sendJson(response, 500, { ok: false, error: (error as Error).message || 'internal error' })
       return
     }
-    sendJson(response, 200, snapshot(runtime))
+    sendJson(response, 200, snapshot(runtime, worktree))
   }
 
   return { handleProfiles }

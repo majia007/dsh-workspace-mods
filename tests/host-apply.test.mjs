@@ -3,7 +3,7 @@
 // 假 ctx 只证明「在期望时机取了期望服务」；宿主里 cordis 的真实注入时序以真机为准。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply } from '../src/index.ts'
@@ -14,13 +14,15 @@ function makeContext(service, overrides = {}) {
   const effects = []
   const events = new Map()
   const provided = new Map()
+  const contexts = []
   const ctx = {
     effects,
     events,
     provided,
+    contexts,
     service,
     sessionProjections: { register: async () => ({ dispose: async () => {} }) },
-    systemPrompt: { context: () => () => {} },
+    systemPrompt: { context: (definition) => { contexts.push(definition); return () => {} } },
     sandboxPolicy: { registerWritableRoot: () => () => {} },
     provide(name, value) {
       provided.set(name, value)
@@ -207,7 +209,7 @@ test('没有 fileReferences 服务时 apply 不抛（精简组合）', async () 
   }
 })
 
-test('注册四个会话工具，卸载时一并注销', async () => {
+test('注册五个会话工具，卸载时一并注销', async () => {
   const { home } = await makeHome()
   const previous = process.env['DSH_HOME']
   process.env['DSH_HOME'] = home
@@ -222,14 +224,87 @@ test('注册四个会话工具，卸载时一并注销', async () => {
   const ctx = makeContext(undefined, { tools })
   try {
     apply(ctx)
-    assert.deepEqual([...registered.keys()].sort(), ['session_create', 'session_list', 'session_recall', 'session_send'])
+    assert.deepEqual([...registered.keys()].sort(), ['session_create', 'session_list', 'session_recall', 'session_send', 'session_worktree'])
     for (const dispose of ctx.effects) {
       try {
         if (typeof dispose === 'function') dispose()
       } catch (_error) { /* 卸载期的失败不影响断言 */ }
     }
-    assert.equal(registered.size, 0, '卸载后四个工具都应注销')
+    assert.equal(registered.size, 0, '卸载后五个工具都应注销')
   } finally {
+    if (previous === undefined) delete process.env['DSH_HOME']
+    else process.env['DSH_HOME'] = previous
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('worktree 接线：主检出消失时退出模式并留提示，附加检出消失只摘记录，归档后清记录', async () => {
+  const { home, app } = await makeHome()
+  const previous = process.env['DSH_HOME']
+  process.env['DSH_HOME'] = home
+  const gone = join(home, 'gone') // 目录不存在 = 被外部删掉的检出
+  const alive = join(home, 'alive')
+  await mkdir(alive, { recursive: true })
+  const record = (path, extras = []) => ({ path, branch: 'dev', source: app, createdAt: '', extras })
+  await writeFile(join(home, 'workspace-sidebar.json'), JSON.stringify({
+    version: 2,
+    profiles: [{ id: 'p1', name: '一号', root: app, rootAlias: 'app' }],
+    sessions: {},
+    worktrees: {
+      's-gone': record(gone),
+      's-extra': record(alive, [{ path: join(home, 'gone-extra'), branch: 'dev', source: join(home, 'api') }]),
+      's-archived': record(gone),
+    },
+  }))
+  const moved = []
+  const ctx = makeContext(undefined, {
+    workingDirectory: { get: () => undefined, async set(_agent, path) { moved.push(path); return path } },
+  })
+  try {
+    apply(ctx)
+    const assemble = ctx.events.get('system-prompt/assemble')
+    const context = ctx.contexts.find(item => item.name === 'workspace-sidebar:profiles')
+    assert.equal(typeof context?.text, 'function', '应注册运行时上下文')
+    const next = async () => 'assembled'
+
+    // 主检出没了：切回源目录、清记录，上下文留一行提示；会话销毁后提示作废。
+    const goneAgent = { session: { id: 's-gone', header: { cwd: gone } } }
+    assert.equal(await assemble({}, { agent: goneAgent }, next), 'assembled')
+    assert.deepEqual(moved, [app])
+    assert.match(context.text({ agent: goneAgent }), /worktree 已退出/)
+    ctx.events.get('agent/disposed')({ agent: goneAgent })
+    assert.doesNotMatch(context.text({ agent: goneAgent }), /worktree 已退出/)
+
+    // 只丢了附加检出：会话还在主检出里，不迁移动作，照常给一行 worktree 状态。
+    const extraAgent = { session: { id: 's-extra', header: { cwd: alive } } }
+    await assemble({}, { agent: extraAgent }, next)
+    assert.deepEqual(moved, [app])
+    assert.match(context.text({ agent: extraAgent }), /worktree：分支 dev/)
+
+    // 归档：目录已不存在的检出没有可删的，记录随归档清掉。
+    ctx.events.get('workspace/session-archived')({ sessionId: 's-archived' })
+    await new Promise(resolve => { setImmediate(resolve) })
+
+    for (const dispose of ctx.effects) {
+      try {
+        if (typeof dispose === 'function') dispose()
+      } catch (_error) { /* 卸载期的失败不影响断言 */ }
+    }
+    let saved = null
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      saved = JSON.parse(await readFile(join(home, 'workspace-sidebar.json'), 'utf8'))
+      if (saved.worktrees?.['s-gone'] === undefined && saved.worktrees?.['s-archived'] === undefined) break
+      await new Promise(resolve => { setTimeout(resolve, 10) })
+    }
+    assert.deepEqual(saved.worktrees, {
+      's-extra': { path: alive, branch: 'dev', source: app, createdAt: '', extras: [] },
+    })
+  } finally {
+    for (const dispose of ctx.effects) {
+      try {
+        if (typeof dispose === 'function') dispose()
+      } catch (_error) { /* 卸载期的失败不影响断言 */ }
+    }
     if (previous === undefined) delete process.env['DSH_HOME']
     else process.env['DSH_HOME'] = previous
     await rm(home, { recursive: true, force: true })

@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto'
 import { posix, win32 } from 'node:path'
 import { DEFAULT_DISPLAY, normalizeDisplay, type DisplayConfig } from '../display.ts'
 import { DEFAULT_MESSAGING, normalizeMessaging, type MessagingConfig } from '../messaging.ts'
+import { DEFAULT_WORKTREE, normalizeWorktree, type WorktreeConfig } from '../worktree-config.ts'
 
 /** 一个目录：模型看到的别名、真实绝对路径，以及它是不是主目录。 */
 export interface WorkspaceExtra {
@@ -40,20 +41,62 @@ export interface WorkspaceProfile {
   readonly extras: readonly WorkspaceExtra[]
 }
 
+/** 一条附加检出（多选时为其余仓库建的 worktree）。 */
+export interface WorkspaceWorktreeExtra {
+  /** 检出目录（绝对路径）。 */
+  readonly path: string
+  /** 分支名（与主检出同名）。 */
+  readonly branch: string
+  /** 源目录：绑定工作组里被选中的那条。 */
+  readonly source: string
+}
+
+/** 一条 worktree 记录：会话迁到哪、从哪来、什么时候建的。 */
+export interface WorkspaceWorktreeRecord {
+  /** 主检出：会话工作目录切到的那一个。 */
+  readonly path: string
+  /** 分支名（与检出目录名一致）。 */
+  readonly branch: string
+  /** 源目录：绑定工作组里被选中的那条（迁回时回到这里）。 */
+  readonly source: string
+  /** 创建时间（ISO）；只用于展示与诊断。 */
+  readonly createdAt: string
+  /**
+   * 多选时其余仓库的检出。会话 cwd 只在主检出里，但这些目录登记为可写根并进 `@`
+   * 补全——跨仓库改动要走它们。
+   */
+  readonly extras: readonly WorkspaceWorktreeExtra[]
+}
+
 /** 持久化状态；`sessions` 是会话 → 工作组的显式绑定。 */
 export interface WorkspaceProfileState {
   readonly version: 2
   readonly profiles: readonly WorkspaceProfile[]
   readonly sessions: Readonly<Record<string, string>>
+  /**
+   * 会话 → worktree 记录。只记本插件建的检出（不走上游的 `plugin:worktree/created`：
+   * 读那条记录要 import 宿主运行时包，会破坏本包 `lib/index.js` 自包含）。
+   */
+  readonly worktrees: Readonly<Record<string, WorkspaceWorktreeRecord>>
   /** 侧栏显示配置（默认条数 / 自动折叠小时）；与工作组同一份文件、同一份快照。 */
   readonly display: DisplayConfig
   /** 会话间消息的限流配置（窗口秒数 / 窗口内条数）；同一份文件、同一份快照。 */
   readonly messaging: MessagingConfig
+  /** Git 工作树配置（池目录 / 子仓库递归深度）；同一份文件、同一份快照。 */
+  readonly worktree: WorktreeConfig
 }
 
 /** 空状态。 */
 export function defaultProfileState(): WorkspaceProfileState {
-  return { version: 2, profiles: [], sessions: {}, display: DEFAULT_DISPLAY, messaging: DEFAULT_MESSAGING }
+  return {
+    version: 2,
+    profiles: [],
+    sessions: {},
+    worktrees: {},
+    display: DEFAULT_DISPLAY,
+    messaging: DEFAULT_MESSAGING,
+    worktree: DEFAULT_WORKTREE,
+  }
 }
 
 /** 生成一份新配置的 id。 */
@@ -233,9 +276,45 @@ export function normalizeProfileState(raw: unknown, platform: NodeJS.Platform = 
     version: 2,
     profiles,
     sessions,
+    worktrees: normalizeWorktrees(record['worktrees'], platform),
     display: normalizeDisplay(record['display']),
     messaging: normalizeMessaging(record['messaging']),
+    worktree: normalizeWorktree(record['worktree']),
   }
+}
+
+/**
+ * 还原 worktree 记录：字段不完整或路径不是绝对路径的整条丢弃（坏记录不该让面板报错，
+ * 也不该让它显示一个不存在的检出）。
+ * @param raw - 文件里的 `worktrees` 段。
+ * @param platform - 可注入平台。
+ * @returns 归一化后的记录表。
+ */
+function normalizeWorktrees(raw: unknown, platform: NodeJS.Platform): Record<string, WorkspaceWorktreeRecord> {
+  const source = typeof raw === 'object' && raw !== null ? raw as Record<string, unknown> : {}
+  const worktrees: Record<string, WorkspaceWorktreeRecord> = {}
+  for (const [sessionId, value] of Object.entries(source)) {
+    if (typeof value !== 'object' || value === null) continue
+    const item = value as Record<string, unknown>
+    const path = typeof item['path'] === 'string' ? item['path'].trim() : ''
+    const branch = typeof item['branch'] === 'string' ? item['branch'].trim() : ''
+    const sourceDir = typeof item['source'] === 'string' ? item['source'].trim() : ''
+    if (sessionId === '' || !isAbsolutePath(path, platform) || !isAbsolutePath(sourceDir, platform)) continue
+    if (branch === '') continue
+    const createdAt = typeof item['createdAt'] === 'string' ? item['createdAt'] : ''
+    const extras: WorkspaceWorktreeExtra[] = []
+    for (const rawExtra of Array.isArray(item['extras']) ? item['extras'] : []) {
+      if (typeof rawExtra !== 'object' || rawExtra === null) continue
+      const extra = rawExtra as Record<string, unknown>
+      const extraPath = typeof extra['path'] === 'string' ? extra['path'].trim() : ''
+      const extraSource = typeof extra['source'] === 'string' ? extra['source'].trim() : ''
+      const extraBranch = typeof extra['branch'] === 'string' ? extra['branch'].trim() : ''
+      if (!isAbsolutePath(extraPath, platform) || !isAbsolutePath(extraSource, platform) || extraBranch === '') continue
+      extras.push({ path: extraPath, branch: extraBranch, source: extraSource })
+    }
+    worktrees[sessionId] = { path, branch, source: sourceDir, createdAt, extras }
+  }
+  return worktrees
 }
 
 /** 把一份配置写回状态：同 id 覆盖并保持原位，新配置追加到末尾。 */
