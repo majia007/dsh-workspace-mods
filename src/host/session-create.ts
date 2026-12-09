@@ -9,11 +9,16 @@
  * 取舍：
  * - 只接已注册工作区或已有工作组，不接任意目录：`create` 会 `mkdir -p`，放任路径
  *   等于让模型随手造目录/工作区。
- * - 首轮 prompt 可选；空白会话在侧栏打开前不可见，所以不传 prompt 时结果文案要
- *   明确告诉模型这一点。
+ * - 选哪个目标由任务形态决定，规则写进工具描述：跨多个目录的任务应落在工作组（多根
+ *   目录的可写根、`@` 补全与别名提示都由绑定决定，落到单份工作区就丢掉其余目录）。
+ *   会话归属只认显式绑定、不按目录自动归属（同一主目录可以有多份工作组），所以 Host
+ *   不在创建时替模型改判目标，而是把选择写清楚。
+ * - prompt 必填：空白会话在侧栏打开前不可见，留一个看不见的空壳对调用方没有意义，
+ *   所以缺 prompt 直接报参数错误。
  * - prompt 由 `sessionController.prompt` 作为 user 消息投递，是「代用户派活」；
- *   工具描述必须讲清楚，调用方也要在需要时先问用户。
- * - 子代理一律拒绝：它应该走 subagent / workflow，不绕过 delegation 预算。
+ *   参数说明里保留「只转发用户让你发的内容」这一条约束。
+ * - 子代理也能调用：本工具是「开一条独立会话」，不是委派通道；正常委派仍走
+ *   subagent / workflow，Host 不按 origin 拦截。
  * @module host/session-create
  */
 import { randomUUID } from 'node:crypto'
@@ -111,13 +116,13 @@ async function resolveTarget(host: SessionCreateHost, args: Record<string, unkno
       const names = [...new Set(profiles.map(profile => profile.name))]
       throw fail(
         names.length === 0
-          ? '当前没有工作组；先用侧栏「配置工作组」建一个，或改用 workspace 路径'
+          ? '当前没有工作组；请用户用侧栏「配置工作组」建一个（只有单目录任务才用 workspace）'
           : `工作组「${workgroup}」不存在；现有工作组：${names.join('、')}`,
         'SESSION_CREATE_UNKNOWN_WORKGROUP',
       )
     }
     if (matches.length > 1) {
-      throw fail(`有 ${matches.length} 个同名工作组「${workgroup}」；改用 workspace 路径指定`, 'SESSION_CREATE_AMBIGUOUS_WORKGROUP')
+      throw fail(`有 ${matches.length} 个同名工作组「${workgroup}」；先请用户确认是哪一个，或改用 workspace 路径（仅单目录任务）`, 'SESSION_CREATE_AMBIGUOUS_WORKGROUP')
     }
     const profile = matches[0]!
     return { path: profile.root, profile, requireWorkspace: false }
@@ -143,7 +148,7 @@ async function assertDirectory(path: string): Promise<void> {
 /**
  * 执行一次会话创建。
  * @param host - 工具宿主面（sessionController / workspaceRegistry / 工作组运行时）。
- * @param args - 工具参数：workgroup 或 workspace，二选一；prompt / agent_preset / title 可选。
+ * @param args - 工具参数：workgroup 或 workspace 二选一；prompt 必填；agent_preset / title 可选。
  * @param exec - 工具执行上下文（调用方会话与取消信号）。
  * @returns 新会话 id、落点与投递结果。
  */
@@ -157,12 +162,11 @@ export async function executeSessionCreate(
   if (!caller || typeof caller.id !== 'string') {
     throw fail('session_create 需要一个调用会话（exec.agent）', 'SESSION_CREATE_MISSING_AGENT')
   }
-  if (caller.header?.['origin'] === 'subagent') {
-    throw fail('子代理不能创建新的根会话；请用 subagent / workflow 工具委派，或让根会话自己创建', 'SESSION_CREATE_SUBAGENT')
-  }
-
   const target = await resolveTarget(host, args)
   const prompt = readText(args?.['prompt'], 'prompt')
+  if (prompt === undefined) {
+    throw fail('必须附带首条提示词（prompt）：空白会话在侧栏打开前不可见', 'SESSION_CREATE_INVALID_ARGS')
+  }
   const agentPreset = readText(args?.['agent_preset'], 'agent_preset')
   const title = readText(args?.['title'], 'title')
   await assertDirectory(target.path)
@@ -212,22 +216,20 @@ export async function executeSessionCreate(
 
   let prompted = false
   let warning: string | undefined
-  if (prompt !== undefined) {
-    const promptFn = controller.prompt
-    if (typeof promptFn !== 'function') {
-      warning = '会话已创建，但这个 Host 没有 prompt 接口，首轮提示未投递'
-    } else {
-      try {
-        await promptFn.call(controller, {
-          requestId: randomUUID(),
-          sessionId,
-          mode: 'queue',
-          content: [{ type: 'text', text: prompt }],
-        }, exec?.signal ?? new AbortController().signal)
-        prompted = true
-      } catch (error) {
-        warning = `会话已创建，但首轮提示投递失败：${messageOf(error)}`
-      }
+  const promptFn = controller.prompt
+  if (typeof promptFn !== 'function') {
+    warning = '会话已创建，但这个 Host 没有 prompt 接口，首轮提示未投递'
+  } else {
+    try {
+      await promptFn.call(controller, {
+        requestId: randomUUID(),
+        sessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text: prompt }],
+      }, exec?.signal ?? new AbortController().signal)
+      prompted = true
+    } catch (error) {
+      warning = `会话已创建，但首轮提示投递失败：${messageOf(error)}`
     }
   }
 
@@ -246,9 +248,7 @@ export async function executeSessionCreate(
     : `工作组「${target.profile.name}」（${target.path}）`
   const message = [
     `已创建会话 ${sessionId}（${where}）。`,
-    prompted
-      ? '首轮提示已作为用户消息投递。'
-      : '未投递首轮提示：空白会话在侧栏里被打开前不可见。',
+    prompted ? '首轮提示已作为用户消息投递。' : '首轮提示未投递。',
     ...(warning === undefined ? [] : [warning]),
   ].join('')
   return {
@@ -262,12 +262,9 @@ export async function executeSessionCreate(
 }
 
 const SESSION_CREATE_DESCRIPTION = [
-  '在已注册的工作区或现有工作组中创建一个新的独立对话，可选择附带首条提示词。',
-  '目标必须且只能给一个：workgroup（工作组名称）或 workspace（已注册工作区的绝对路径）。',
-  '新会话不继承本会话的沙箱与父子关系；允许跨工作区创建。',
-  '不传 prompt 时留下空白会话，空白会话在侧栏打开前不显示；仅当用户要求交接工作时才传 prompt。',
-  'prompt 以普通用户消息的形式代用户发出，因此只转发用户让你发送的内容。',
-  '拒绝子代理调用：改用 subagent 或 workflow 工具。',
+  '创建一条新的独立会话；不是委派通道，正常工作流与父子代理用 subagent / workflow。',
+  '任务跨多个工作区、或用户明确指定了工作组时用 workgroup（组名见运行时上下文）；任务只涉及一份工作区时用 workspace（绝对路径，任何已注册工作区）。',
+  '没有可用组或组不存在时，请用户建组或给出正确组名，不要改用 workspace 猜。',
 ].join('')
 
 /**
@@ -285,15 +282,15 @@ export function createSessionCreateTool(host: SessionCreateHost): ToolDefinition
       properties: {
         workgroup: {
           type: 'string',
-          description: '工作组名称；与 workspace 二选一。不存在时错误会列出可用的工作组名。',
+          description: '工作组组名；与 workspace 二选一。任务跨多个工作区、或用户指定了工作组时用。不存在时错误会列出可用的组名。',
         },
         workspace: {
           type: 'string',
-          description: '已注册工作区的绝对路径；与 workgroup 二选一。不接受任意目录。',
+          description: '已注册工作区的绝对路径；与 workgroup 二选一。任务只涉及一份工作区时用；不接受任意目录。',
         },
         prompt: {
           type: 'string',
-          description: '可选首轮提示，作为用户消息投递给新会话；省略则留下一个空白会话。',
+          description: '首轮提示（必填），作为用户消息投递给新会话；只转发用户让你发的内容。',
         },
         agent_preset: {
           type: 'string',
@@ -304,6 +301,7 @@ export function createSessionCreateTool(host: SessionCreateHost): ToolDefinition
           description: '可选会话标题。',
         },
       },
+      required: ['prompt'],
     },
     output: {
       schema: {

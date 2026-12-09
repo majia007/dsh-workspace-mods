@@ -76,9 +76,9 @@
 
 执行顺序与取舍：
 
-1. 调用方必须是根会话：`exec.agent.session.id` 缺失报 `SESSION_SEND_MISSING_AGENT`；
-   `header.origin === 'subagent'` 报 `SESSION_SEND_SUBAGENT`（子代理走 `subagent` /
-   `send_message`）。
+1. 调用方必须是一个会话：`exec.agent.session.id` 缺失报 `SESSION_SEND_MISSING_AGENT`。
+   **不按 `origin` 拦截**：子代理也能调用（这是独立会话之间的通信口，委派仍走
+   `subagent` / `send_message`）。
 2. 目标与正文校验：空 id / 空正文 / 非法 mode 报 `SESSION_SEND_INVALID_ARGS`；目标等于
    调用方报 `SESSION_SEND_SELF_TARGET`。
 3. 限流：`host.checkLimit(from, to)` 由 `src/host/send-limiter.ts` 的滑动窗口判定（配置来自
@@ -119,37 +119,49 @@
 
 | 参数 | 类型 | 说明 |
 |---|---|---|
-| `workgroup` | string，与 `workspace` 二选一 | 工作组名称；用它的主目录开会话并把会话绑定到该组 |
-| `workspace` | string，与 `workgroup` 二选一 | **已注册工作区**的绝对路径；不接受任意目录 |
-| `prompt` | string，可选 | 首轮提示，作为 user 消息投递给新会话 |
+| `workgroup` | string，与 `workspace` 二选一 | 工作组组名；任务跨多个工作区、或用户指定了工作组时用（新会话绑到该组） |
+| `workspace` | string，与 `workgroup` 二选一 | **已注册工作区**的绝对路径；任务只涉及一份工作区时用 |
+| `prompt` | string，**必填** | 首轮提示，作为 user 消息投递给新会话 |
 | `agent_preset` | string，可选 | agent 预设名；省略用宿主默认 |
 | `title` | string，可选 | 会话标题（`sessionTitle.rename`，失败只忽略） |
 
+**目标选择**：任务跨多个工作区、或用户明确指定了某个工作组时用 `workgroup`（传组名，见
+运行时上下文）；任务只涉及一份工作区时用 `workspace`（绝对路径，可以是任何一份已注册
+工作区）。没有可用组或组不存在时，描述要求请用户建组或给出正确组名，而不是改用
+`workspace` 猜。会话只有绑定到工作组才有组内多根目录的可写根、跨目录 `@` 补全与别名提示
+（见 `workgroups.md`）；归属只认显式绑定、不按目录自动归属（同一主目录可以有多份工作组），
+所以这条选择写在工具描述里，Host 不在创建时把 `workspace` 目标改判成某个工作组。
+
+工具描述只留 schema 表达不了的东西（用途边界、目标选择规则、组缺失时的处置）；参数
+形态、二选一、「prompt 必填」与它的用途写在 `parameters` 里，不在描述里重复。
+
 执行顺序与取舍：
 
-1. 拒绝子代理调用（`exec.agent.session.header.origin === 'subagent'`）：子代理应走
-   `subagent` / `workflow`，不能绕过 delegation 预算。
+1. 调用方必须是一个会话（`SESSION_CREATE_MISSING_AGENT`）；**不按 `origin` 拦截**，子代理
+   也能调用——这个工具是开独立会话用的，委派仍走 `subagent` / `workflow`。
 2. 目标解析：`workgroup` 与 `workspace` 必须且只能给一个；工作组按名称精确匹配，不存在时
-   错误里列出可用名字，同名多份时要求改用路径；`workspace` 必须是绝对路径且 `stat` 得到
+   错误里列出可用名字并请用户建组/给出正确组名，同名多份时要求先确认或改用路径（仅单目录
+   任务）；`workspace` 必须是绝对路径且 `stat` 得到
    目录。**不替模型 `mkdir`、不注册新工作区**——`sessionController.create` 自带的
    `mkdir -p` 不能被这里当成兜底。
-3. 工作区解析：`workspaceRegistry.resolveByPath(path)` 命中已注册工作区就传 `workspaceId`
+3. `prompt` 必填：缺或空白报 `SESSION_CREATE_INVALID_ARGS`。空白会话在侧栏打开前不可见，
+   所以不再接受「先建个空壳」的用法。
+4. 工作区解析：`workspaceRegistry.resolveByPath(path)` 命中已注册工作区就传 `workspaceId`
    （会话控制器会 `attachSession`）；工作组的主目录没有注册工作区时（工作区被删）退回
    `cwd` 建会话，绑定仍可写。`workspace` 目标要求必须命中已注册工作区。
-4. 建会话：`sessionController.create({ workspaceId | cwd, agentPreset? })`——与客户端
+5. 建会话：`sessionController.create({ workspaceId | cwd, agentPreset? })`——与客户端
    「新建会话」同一个宿主方法。group 目标在 create 之后调本插件运行时的
    `bind(sessionId, profileId)`；绑定失败时错误信息里带已创建的会话 id。
-5. 首轮投递：`sessionController.prompt({ requestId, sessionId, mode: 'queue', content: [
+6. 首轮投递：`sessionController.prompt({ requestId, sessionId, mode: 'queue', content: [
    { type: 'text', text }] }, signal)`；宿主会把 source 记成 user（`rpcId` 是本次
-   requestId）。**空白会话在侧栏被打开前不可见**，所以不传 prompt 时结果文案会明确说明；
-   投递失败不撤销会话，返回 `prompted: false` + `warning`。
-6. 返回 `{ session_id, workspace, workgroup?, prompted, warning?, message }`；`message` 是
+   requestId）。投递失败不撤销会话，返回 `prompted: false` + `warning`。
+7. 返回 `{ session_id, workspace, workgroup?, prompted, warning?, message }`；`message` 是
    给模型看的一行中文。
 
 边界：
 
 - `workspaceGroups` 仍只读；创建工具用的是同包内的 `runtime`，没有新增跨插件写契约。
-- 首轮 prompt 是「代用户派活」：工具描述已写明只应转发用户要求转发的内容；模型侧的确认
+- 首轮 prompt 是「代用户派活」：参数说明已写明只应转发用户要求转发的内容；模型侧的确认
   策略由调用方决定。
 - 目标工作区决定新会话的沙箱边界；调用方会话不会因此获得目标目录的写权限。
 - 失败语义：建会话失败 → `SESSION_CREATE_FAILED`；绑定失败 →
@@ -171,9 +183,9 @@
 - 单测：`tests/recall.test.mjs` 钉住参数校验、跨工作区可读、冷会话租约释放、预算保首行、
   cursor 透传、回退边界、取消与串会话拒绝；`tests/session-list.test.mjs` 钉住子代理/归档
   过滤、状态三态、排序分页与参数错误；`tests/session-send.test.mjs` 钉住来源头、mode
-  透传、自环/子代理/限流/服务缺失拒绝与 prompt 错误包装；`tests/session-create.test.mjs`
-  钉住目标准入、工作区/工作组两条创建路径、绑定、首轮投递与失败回执、子代理拒绝、
-  同名/未知工作组、目录校验。都用假 ctx，只证明调用时机与顺序。
+  透传、自环/限流/服务缺失拒绝与 prompt 错误包装；`tests/session-create.test.mjs`
+  钉住目标准入、工作区/工作组两条创建路径、绑定、首轮投递与失败回执、prompt 必填、
+  子代理放行、同名/未知工作组、目录校验。都用假 ctx，只证明调用时机与顺序。
 - `tests/host-apply.test.mjs` 钉住 `apply` 注册四个工具、卸载后注销（假 `tools.register`
   走 `tests/host-schema.mjs` 的 output schema 门禁）。
 - 真机核对（安装后）：
@@ -184,4 +196,9 @@
   - `session_send` 指定一个**空闲**的另一个会话发一条，确认对方变成新一轮、消息在对方
     界面显示为普通用户消息且首行带 `[来自会话 <id>]`；对运行中的会话用 `steer` 发一条，
     确认它在下一步边界被消费；把限流改成 10 秒 / 2 条后连发三条，第三条应被拒绝；
-  - 发给一个已结束的会话，确认它被恢复并开始新一轮（这是有意的行为，工具描述已写明）。
+  - 发给一个已结束的会话，确认它被恢复并开始新一轮（这是有意的行为，工具描述已写明）；
+  - `session_create`：在工作组绑定的会话里让模型建一个跨目录任务的新会话，确认它传的是
+    `workgroup`（当前组名）而不是某个 `workspace` 路径、指令里带 `prompt`，新会话行直接
+    出现在该组下、组内其余目录可写、`@` 能补全到副目录；漏传 `prompt` 的调用应被拒绝；
+  - 在子代理会话里调 `session_create` / `session_send` 各一次，确认都能成功（不再按
+    `origin` 拒绝）。

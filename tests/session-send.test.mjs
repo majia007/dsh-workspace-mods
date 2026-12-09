@@ -1,4 +1,4 @@
-// session_send：来源头、mode 透传、自环/子代理/限流/服务缺失的拒绝，以及 prompt 失败包装。
+// session_send：来源头、mode 透传、自环/限流/服务缺失的拒绝，以及 prompt 失败包装。
 // 假 ctx 只证明「在期望时机调了期望服务」，真正的投递语义（steer/queue 边界）以宿主实测为准。
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -65,13 +65,16 @@ test('拒绝发给自己', async () => {
   assert.equal(calls.length, 0)
 })
 
-test('拒绝子代理调用', async () => {
+test('子代理也能调用：不按 origin 拦截', async () => {
   const { calls, host } = makeHost()
-  await assert.rejects(
-    () => executeSessionSend(host, { session_id: 'target', text: 'hi' }, exec(caller({ header: { origin: 'subagent' } }))),
-    error => error.code === 'SESSION_SEND_SUBAGENT',
+  const result = await executeSessionSend(
+    host,
+    { session_id: 'target', text: 'hi' },
+    exec(caller({ header: { origin: 'subagent' } })),
   )
-  assert.equal(calls.length, 0)
+  assert.equal(result.accepted, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].request.content[0].text, '[来自会话 caller]\nhi')
 })
 
 test('限流拒绝时不再投递，错误说明窗口与上限', async () => {

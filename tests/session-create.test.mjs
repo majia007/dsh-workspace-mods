@@ -1,6 +1,6 @@
 /**
  * session_create 的单测：目标解析（工作组/已注册工作区）、绑定、首轮投递、
- * 失败回执与调用方限制。
+ * prompt 必填与失败回执。
  *
  * 假 ctx 只证明「在期望时机调了期望服务」；真实 sessionController / workspaceRegistry
  * 的形状以宿主 checkeout 为准，真机行为以安装后实测为准。
@@ -90,6 +90,15 @@ test('工具注册面通过宿主 output schema 门禁', () => {
   assert.equal(tool.isConcurrencySafe(), false)
 })
 
+test('工具说明写明用途与目标选择，prompt 在 schema 里必填', () => {
+  const { tool } = makeHost()
+  assert.match(tool.description, /独立会话/)
+  assert.match(tool.description, /不是委派通道/)
+  assert.match(tool.description, /workgroup/)
+  assert.match(tool.description, /workspace/)
+  assert.deepEqual(tool.parameters.required, ['prompt'])
+})
+
 test('按工作组创建：attach 工作区、写绑定、投递首轮、命名标题', async () => {
   await withWorkspace(async ({ workspace }) => {
     const { tool, calls } = makeHost({
@@ -116,12 +125,12 @@ test('按工作组创建：attach 工作区、写绑定、投递首轮、命名�
 test('按已注册工作区创建：不写工作组绑定', async () => {
   await withWorkspace(async ({ workspace }) => {
     const { tool, calls } = makeHost()
-    const result = await tool.execute({ workspace }, exec())
+    const result = await tool.execute({ workspace, prompt: '做一下' }, exec())
     assert.deepEqual(calls.create, [{ workspaceId: 'w1' }])
     assert.deepEqual(calls.binds, [])
     assert.equal(result.workgroup, undefined)
-    assert.equal(result.prompted, false)
-    assert.match(result.message, /空白会话在侧栏里被打开前不可见/)
+    assert.equal(result.prompted, true)
+    assert.match(result.message, /首轮提示已作为用户消息投递/)
   })
 })
 
@@ -129,7 +138,7 @@ test('未注册目录不是合法 workspace 目标', async () => {
   await withWorkspace(async ({ workspace }) => {
     const { tool, calls } = makeHost({ resolve: () => undefined })
     await assert.rejects(
-      tool.execute({ workspace }, exec()),
+      tool.execute({ workspace, prompt: '做一下' }, exec()),
       error => error.code === 'SESSION_CREATE_UNKNOWN_WORKSPACE',
     )
     assert.deepEqual(calls.create, [])
@@ -171,27 +180,38 @@ test('目标目录不存在时报错，不触达创建', async () => {
     profiles: [{ id: 'g1', name: '组一', root: 'D:/definitely-missing-dir' }],
   })
   await assert.rejects(
-    tool.execute({ workgroup: '组一' }, exec()),
+    tool.execute({ workgroup: '组一', prompt: '做一下' }, exec()),
     error => error.code === 'SESSION_CREATE_BAD_TARGET',
   )
   assert.deepEqual(calls.create, [])
 })
 
-test('子代理不能创建根会话', async () => {
-  const { tool, calls } = makeHost()
-  const child = { session: { id: 's-child', header: { origin: 'subagent' } } }
-  await assert.rejects(
-    tool.execute({ workspace: 'D:/w' }, exec(child)),
-    error => error.code === 'SESSION_CREATE_SUBAGENT',
-  )
-  assert.deepEqual(calls.create, [])
+test('缺少 prompt 直接拒绝，不创建会话', async () => {
+  await withWorkspace(async ({ workspace }) => {
+    const { tool, calls } = makeHost()
+    await assert.rejects(
+      tool.execute({ workspace }, exec()),
+      error => error.code === 'SESSION_CREATE_INVALID_ARGS' && /prompt/.test(error.message),
+    )
+    assert.deepEqual(calls.create, [])
+  })
+})
+
+test('子代理也能创建会话：不按 origin 拦截', async () => {
+  await withWorkspace(async ({ workspace }) => {
+    const { tool, calls } = makeHost()
+    const child = { session: { id: 's-child', header: { origin: 'subagent' } } }
+    const result = await tool.execute({ workspace, prompt: '跑一下' }, exec(child))
+    assert.deepEqual(calls.create, [{ workspaceId: 'w1' }])
+    assert.equal(result.session_id, 's-new')
+  })
 })
 
 test('精简组合没有 sessionController 时明确报错', async () => {
   await withWorkspace(async ({ workspace }) => {
     const { tool } = makeHost({ withController: false })
     await assert.rejects(
-      tool.execute({ workspace }, exec()),
+      tool.execute({ workspace, prompt: '做一下' }, exec()),
       error => error.code === 'SESSION_CREATE_UNAVAILABLE',
     )
   })
@@ -215,7 +235,7 @@ test('绑定失败把已创建的会话 id 带进错误', async () => {
       bindResult: { ok: false, error: '配置不存在' },
     })
     await assert.rejects(
-      tool.execute({ workgroup: '组一' }, exec()),
+      tool.execute({ workgroup: '组一', prompt: '做一下' }, exec()),
       error => error.code === 'SESSION_CREATE_BIND_FAILED' && /s-new/.test(error.message),
     )
   })
@@ -227,7 +247,7 @@ test('工作组根目录没有已注册工作区时退回 cwd 建会话', async 
       profiles: [{ id: 'g1', name: '组一', root: workspace }],
       resolve: () => undefined,
     })
-    const result = await tool.execute({ workgroup: '组一' }, exec())
+    const result = await tool.execute({ workgroup: '组一', prompt: '做一下' }, exec())
     assert.deepEqual(calls.create, [{ cwd: workspace }])
     assert.deepEqual(calls.binds, [{ sessionId: 's-new', profileId: 'g1' }])
     assert.equal(result.workgroup, '组一')
@@ -237,7 +257,7 @@ test('工作组根目录没有已注册工作区时退回 cwd 建会话', async 
 test('agent_preset 原样透传给会话创建', async () => {
   await withWorkspace(async ({ workspace }) => {
     const { tool, calls } = makeHost()
-    await tool.execute({ workspace, agent_preset: 'lean' }, exec())
+    await tool.execute({ workspace, agent_preset: 'lean', prompt: '做一下' }, exec())
     assert.deepEqual(calls.create, [{ workspaceId: 'w1', agentPreset: 'lean' }])
   })
 })
@@ -248,7 +268,7 @@ test('目标是文件而不是目录时拒绝', async () => {
     await writeFile(file, 'x')
     const { tool, calls } = makeHost()
     await assert.rejects(
-      tool.execute({ workspace: file }, exec()),
+      tool.execute({ workspace: file, prompt: '做一下' }, exec()),
       error => error.code === 'SESSION_CREATE_BAD_TARGET',
     )
     assert.deepEqual(calls.create, [])

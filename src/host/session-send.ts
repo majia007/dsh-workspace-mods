@@ -13,8 +13,9 @@
  * - 这不改变目标的沙箱与审批：消息按目标自己的策略执行，发送方不会获得对方的权限。
  * - 对冷会话调用会恢复 Agent 并唤醒它，等于把历史会话叫醒；工具描述必须写明这一点。
  * - 限流只防死循环（见 `send-limiter.ts`），不是配额；协作完成后双方应停止互发。
- * - 拒绝子代理调用与自发自收；目标若是子代理会话，`prompt` 会以 `session/agent-busy`
- *   拒绝，原样透传。
+ * - 只拒绝自发自收；子代理也能调用（独立会话之间的通信口，委派仍走 subagent /
+ *   send_message）。目标若是子代理会话，`prompt` 会以 `session/agent-busy` 拒绝，
+ *   原样透传。
  * @module host/session-send
  */
 import { randomUUID } from 'node:crypto'
@@ -85,10 +86,6 @@ export async function executeSessionSend(
   if (callerId === undefined) {
     throw fail('session_send 需要一个调用会话（exec.agent）', 'SESSION_SEND_MISSING_AGENT')
   }
-  if (caller?.header?.['origin'] === 'subagent') {
-    throw fail('子代理不能向主会话发送会话消息；请用 subagent / send_message', 'SESSION_SEND_SUBAGENT')
-  }
-
   const target = readText(args?.['session_id'], 'session_id')
   if (target === undefined) throw fail('session_id 不能为空', 'SESSION_SEND_INVALID_ARGS')
   if (target === callerId) throw fail('不能把消息发给自己；换一个目标会话', 'SESSION_SEND_SELF_TARGET')
@@ -141,12 +138,12 @@ export async function executeSessionSend(
 }
 
 const SESSION_SEND_DESCRIPTION = [
-  '向另一个已存在的主会话发送一条消息，用于主会话之间直接协同。',
+  '向另一个已存在的主会话发送一条消息，用于会话之间的直接协同。',
   '目标可以是运行中、空闲或已结束的会话：对已结束的会话发送会恢复并唤醒它，照常开始新一轮。',
   'mode=steer（默认）在对方的下一个步骤边界插入，空闲时直接唤醒；mode=queue 排到对方的下一轮。steer 不会中断正在执行的工具。',
   '消息以用户消息形式投递，正文首行会带 [来自会话 <id>]；需要回信时把消息发回那个 id。',
   '协作完成或对方已明确结束就停止互发，不要为礼貌来回回复；同一对会话短时间内互发过多会被拒绝。',
-  '不能发给自己；子代理不能使用本工具（改用 subagent / send_message）。',
+  '不能发给自己；子代理也能调用，委派仍走 subagent 或 send_message。',
 ].join('')
 
 /**
