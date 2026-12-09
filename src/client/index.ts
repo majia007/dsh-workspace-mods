@@ -412,11 +412,21 @@ export function apply(ctx: Context): void {
     },
     WorktreeHeroButton as never,
   ))
-  // 组合包详情页的「侧栏与协作」分区（侧栏显示 + 会话间消息）。key 是包名本身，
+  // 组合包详情页的「侧栏与协作」分区（侧栏显示 + 会话间消息 + Git 工作树）。key 是包名本身，
   // 不是行 id：宿主按账本里的包名决定详情页画不画这一块；表单自己读写插件配置
   // （见 config/ConfigSection）。
   ctx.slots.inject('plugins.bundle.config' as never, () => ctx.slots.register(
     { name: 'plugins.bundle.config', key: PACKAGE_NAME } as never,
+    ConfigSection as never,
+  ))
+  // 行配置页（插件页里组件行的「配置」控件）：与组合包详情页共用同一张表单，只是不加卡片
+  // （宿主页面自带版式）。key 是 `<包名>#<行 id>`，与 package.json / cordis.patch.yml 对齐。
+  ctx.slots.inject('plugins.row.config' as never, () => ctx.slots.register(
+    {
+      name: 'plugins.row.config',
+      key: `${PACKAGE_NAME}#workspace-mods`,
+      inject: () => ({ variant: 'row' }),
+    } as never,
     ConfigSection as never,
   ))
   ctx.effect(() => persistSidebarWidth(ctx), 'workspace-sidebar: sidebar width')

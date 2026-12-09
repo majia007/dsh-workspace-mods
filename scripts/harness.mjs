@@ -123,13 +123,17 @@ assert.deepEqual(injectedSlots, [
   'conversation.session.header.utilities',
   'conversation.hero.options',
   'plugins.bundle.config',
+  'plugins.row.config',
   'contextMenu.icon',
   'conversation.hero.options',
-], '会话行菜单（归属 + worktree）、会话顶部 worktree 标记、组合包详情页配置、菜单图标与 hero 入口必须挂到宿主槽位')
+], '会话行菜单（归属 + worktree）、会话顶部 worktree 标记、组合包详情页/行配置页、菜单图标与 hero 入口必须挂到宿主槽位')
 const configRegistration = slotRegistrations.find(item => item.options?.name === 'plugins.bundle.config' && item.options?.key !== undefined)
 assert.ok(configRegistration, '详情页配置分区必须按包名注册')
 assert.equal(configRegistration.options.key, '@jia-tools/dsh-workspace-mods', '详情页配置的 key 是包名，不是行 id')
 assert.equal(typeof configRegistration.component, 'function', '详情页配置分区必须有组件')
+const rowConfigRegistration = slotRegistrations.find(item => item.options?.name === 'plugins.row.config')
+assert.ok(rowConfigRegistration, '行配置页必须按 <包名>#<行 id> 注册')
+assert.equal(rowConfigRegistration.options.key, '@jia-tools/dsh-workspace-mods#workspace-mods', '行配置页 key 是包名加行 id')
 assert.deepEqual(injectedServices, ['sessions', 'uiWorkspace,workspaces'], '分叉继承与新会话继承等服务出现后再装(服务缺失时静默跳过)')
 assert.deepEqual(menuContributions.map(item => [item.id, item.target, item.order]), [
   ['workspace-sidebar:archive-workspace', 'workspace', 200],

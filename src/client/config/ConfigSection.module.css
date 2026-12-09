@@ -11,6 +11,13 @@
   background: var(--dsw-alias-bg-layer-2, transparent);
 }
 
+/* 行配置页沿用宿主页面版式：不加卡片边框与内距，只保留纵向间距。 */
+.configSectionRow {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 .configTitle {
   margin: 0;
   color: var(--dsw-alias-label-primary);
@@ -56,6 +63,11 @@
   font-size: var(--dsws-fs-14, 14px);
   line-height: calc(22px + var(--dsws-font-boost, 0px));
   outline: none;
+}
+
+/* 目录类字段比数字字段长：单独给一档宽度，别撑破详情页卡片。 */
+.configInputWide {
+  width: min(240px, 100%);
 }
 
 .configInput:focus {
