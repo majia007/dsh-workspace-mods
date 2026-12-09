@@ -122,14 +122,18 @@ import { IconArchiveOutlineRegular, IconEditOutlineRegular } from '@deepseek-ai/
 import { Component, createElement, type FC } from 'react'
 import { WorkspaceBrowser } from './rows/WorkspaceBrowser.tsx'
 import { SessionMenuEntry } from './profiles/SessionMenuEntry.tsx'
+import { WorktreeMenuEntry } from './profiles/WorktreeMenuEntry.tsx'
+import { WorktreeHeaderChip, WorktreeHeroButton } from './profiles/WorktreeChip.tsx'
 import { HeroWorkgroupChip } from './profiles/HeroWorkgroupChip.tsx'
 import { ConfigSection } from './config/ConfigSection.tsx'
 import { openArchive } from './archive/ui.ts'
 import { claimProfileSession, releaseProfileSession } from './profiles/claims.ts'
 import { createForkInheritance, installForkInheritance } from './profiles/fork-inherit.ts'
+import { runWorktreeAction } from './profiles/api.ts'
+import { installPendingPromptTrigger } from './profiles/worktree-pending.ts'
 import { installStartInheritance, readMainSelectionSessionId } from './profiles/start-inherit.ts'
 import { samePath } from './profiles/paths.ts'
-import { bindProfileSession, ensureProfilesLoaded, openProfiles, profileRootOf, sessionProfileOf } from './profiles/ui.ts'
+import { bindProfileSession, ensureProfilesLoaded, openProfiles, profileRootOf, refreshProfilesQuietly, sessionProfileOf } from './profiles/ui.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import type { OpenWorkspace } from './contract/slots.ts'
 
@@ -266,6 +270,26 @@ export function apply(ctx: Context): void {
       note: (message, error) => { console.warn(`[workspace-sidebar] ${message}:`, error) },
     })
     sctx.effect(() => installForkInheritance(service, inherit), 'workspace-sidebar: 分叉继承归属')
+    // 新会话的 worktree 意图在页面内存里：发送第一条消息前先创建检出、切好 cwd，
+    // 再放行 prompt。挂在 retain 返回的共享 session face 上（composer 直接调 prompt）。
+    sctx.effect(() => installPendingPromptTrigger(service, {
+      create: async (sessionId, pending) => {
+        try {
+          await runWorktreeAction({
+            action: 'worktree',
+            op: 'create',
+            sessionId,
+            sources: pending.sources,
+            ...pending.name === undefined ? {} : { name: pending.name },
+          })
+          void refreshProfilesQuietly()
+          return null
+        } catch (error) {
+          return (error as Error).message || String(error)
+        }
+      },
+      note: (message, error) => { console.warn(`[workspace-sidebar] ${message}:`, error) },
+    }), 'workspace-sidebar: 待创建 worktree')
   })
   // 新会话继承工作组归属：宿主的「新会话」入口（左上角按钮、侧栏头部按钮、
   // `session.new` 快捷键）都调 `uiWorkspace.startSession`，无显式工作区时它落到
@@ -360,6 +384,33 @@ export function apply(ctx: Context): void {
   ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register(
     { name: 'sidebar.workspaces.session.menu.item', id: 'workspace-sidebar:multi-root', order: 400 },
     SessionMenuEntry as never,
+  ))
+  // 会话行菜单的 worktree 入口：与「设置工作组归属…」并列，打开同一个对话框。
+  ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register(
+    { name: 'sidebar.workspaces.session.menu.item', id: 'workspace-sidebar:worktree', order: 410 },
+    WorktreeMenuEntry as never,
+  ))
+  // 会话顶部（右对齐状态区）的 worktree 标记：有检出才渲染。utilities 的 owner props
+  // 没有会话 id，session 作用域槽位的渲染器会把 binding.key 作为位置参数传给 inject；
+  // 拿不到时退回主视图选择键（只读），与 start-inherit 同一份解析。
+  ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register(
+    {
+      name: 'conversation.session.header.utilities',
+      id: 'workspace-sidebar:worktree',
+      order: 40,
+      inject: (sessionId: unknown) => ({ sessionId: sessionIdFrom(sessionId) ?? readMainSelectionSessionId() ?? null }),
+    },
+    WorktreeHeaderChip as never,
+  ))
+  // 新会话 hero 行的 worktree 入口：与工作组 chip 同一槽位，order 取只读状态标记段的下一档。
+  ctx.slots.inject('conversation.hero.options', () => ctx.slots.register(
+    {
+      name: 'conversation.hero.options',
+      id: 'workspace-sidebar:worktree',
+      order: 12,
+      inject: (sessionId: unknown) => ({ sessionId: sessionIdFrom(sessionId) }),
+    },
+    WorktreeHeroButton as never,
   ))
   // 组合包详情页的「侧栏与协作」分区（侧栏显示 + 会话间消息）。key 是包名本身，
   // 不是行 id：宿主按账本里的包名决定详情页画不画这一块；表单自己读写插件配置

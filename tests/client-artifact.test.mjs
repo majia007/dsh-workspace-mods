@@ -55,7 +55,7 @@ test('client bundle exports the plugin entry face', () => {
   assert.match(bundle, /exports\.inject = inject;/)
 })
 
-test('injects the eight stylesheets through the CSS-modules injector', () => {
+test('injects the ten stylesheets through the CSS-modules injector', () => {
   // Each *.module.css ships as an injector module registering into the ordered
   // registry (CSS_SHEET_ORDER in build/preset.mjs); the flush injects one
   // data-plugin-css tagged <style> per sheet, tag = package/basename.
@@ -66,7 +66,9 @@ test('injects the eight stylesheets through the CSS-modules injector', () => {
     'rows/WorkspaceBrowser.module.css',
     'archive/ArchiveDialog.module.css',
     'profiles/HeroWorkgroupChip.module.css',
+    'profiles/WorktreeChip.module.css',
     'profiles/ProfilesDialog.module.css',
+    'profiles/WorktreeDialog.module.css',
     'config/ConfigSection.module.css',
   ]) {
     assert.ok(bundle.includes(`"${sheet}"`), `the ${sheet} sheet must be in the registry order`)
@@ -113,7 +115,7 @@ test('class-map keys are sorted so two builds emit identical bytes', () => {
   // build (three builds, three hashes, observed). build/preset.mjs sorts the
   // key set; this guards the reproducibility fix on the artifact.
   const maps = [...bundle.matchAll(/var (\w+)_module_css_default = \{([\s\S]*?)\n\t+\};/g)]
-  assert.equal(maps.length, 7, 'tokens 无类名；类名表按有类名的七张表计数')
+  assert.equal(maps.length, 9, 'tokens 无类名；类名表按有类名的九张表计数')
   for (const [, name, body] of maps) {
     const keys = [...body.matchAll(/^\s*"([^"]+)":/gm)].map(match => match[1])
     assert.ok(keys.length > 0, `${name} must carry class keys`)

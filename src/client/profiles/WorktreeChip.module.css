@@ -1,0 +1,50 @@
+/* worktree 的入口 chip（会话顶部标记 / hero 按钮）。
+   局部类名一律带 `worktree` 前缀：类名映射是 `dsws-[local]`，跨文件的裸名（chip、chipLabel…）
+   会坍缩成同一个全局选择器（见 AGENTS.md 的样式约定）。
+   几何对齐宿主「工作区 / 模式」chip：28 高、8px 内边距、radius-sm、13/20。可点，所以
+   底色用宿主通用交互填充；已建检出时额外用描边区分状态。 */
+.worktreeChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: min(100%, 260px);
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0.5px solid transparent;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.worktreeChip:hover {
+  border-color: var(--dsw-alias-border-l4);
+}
+
+.worktreeChip.worktreeChipActive {
+  border-color: var(--dsw-alias-border-l4);
+}
+
+.worktreeChipIcon {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.worktreeChipLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worktreeChipAlias {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsws-fs-12, 12px);
+  font-weight: 400;
+}

@@ -1,0 +1,226 @@
+/* Git 工作树对话框。
+   局部类名一律带 `worktree` 前缀：类名映射是 `dsws-[local]`，跨文件的裸名会坍缩成同一
+   个全局选择器（见 AGENTS.md 的样式约定）。颜色只取宿主 token，字号走四档变量。 */
+.worktreeRoot {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+
+/* 宿主 Modal 卡片固定 min(380px, 100%)；源目录要同时显示别名、路径、分支与仓库根，
+   加宽到 680px。双类名提高特异性，不依赖插件样式表与宿主样式表的注入先后。 */
+.worktreeModal.worktreeModal {
+  width: min(680px, calc(100vw - 48px));
+}
+
+.worktreeCurrent {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.worktreeCurrentTitle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
+}
+
+.worktreeCurrentPath {
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+}
+
+.worktreeList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.worktreeRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  user-select: none;
+}
+
+.worktreeRow:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.worktreeRow:focus-visible {
+  outline: 1px solid var(--dsw-alias-label-secondary);
+  outline-offset: -1px;
+}
+
+/* 选中态只用底色，不加左侧色条：整行列出多条时色条比勾选更抢眼，也容易看起来像
+   「当前」标记。 */
+.worktreeRow.worktreeRowSelected {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+/* 组目录下发现的独立仓库：缩进 + 角标，表明它随父检出一并建出、不单独勾选。
+   只作展示，行高收到最小（父行要放下勾选框与状态标签，子行没有）。 */
+.worktreeRow.worktreeRowChild {
+  padding: 3px 8px 3px 30px;
+  cursor: default;
+}
+
+.worktreeRow.worktreeRowChild:hover {
+  background: transparent;
+}
+
+.worktreeSubTag {
+  display: inline-block;
+  min-width: 14px;
+  margin-right: 4px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--dsw-alias-bg-layer-3);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsws-fs-11, 11px);
+  line-height: 14px;
+  text-align: center;
+}
+
+.worktreeRow.worktreeRowDisabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.worktreeRow.worktreeRowDisabled:hover {
+  background: transparent;
+}
+
+/* 多选时的勾选框：自绘，避免依赖宿主表单控件的尺寸与配色。 */
+.worktreeCheck {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border: 1px solid var(--dsw-alias-border-l4);
+  border-radius: 4px;
+  line-height: 14px;
+  text-align: center;
+  color: var(--dsw-alias-bg-layer-2);
+  font-size: 11px;
+}
+
+.worktreeCheck.worktreeCheckOn {
+  border-color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-label-primary);
+}
+
+.worktreeRowMain {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.worktreeRowAlias {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
+}
+
+/* 分支行：分支名 + 复制按钮，仓库根只在 title 里。 */
+.worktreeMeta {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.worktreeBranch {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+  cursor: help;
+}
+
+/* 复制分支名：跟分支名同一行的小图标按钮，不抢行高。 */
+.worktreeCopy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsws-fs-11, 11px);
+  cursor: pointer;
+}
+
+.worktreeCopy:hover {
+  background: var(--dsw-alias-bg-layer-3);
+  color: var(--dsw-alias-label-primary);
+}
+
+.worktreeRowTag {
+  flex: none;
+  margin-top: 2px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsws-fs-12, 12px);
+}
+
+.worktreeError {
+  padding: 8px 10px;
+  border: 0.5px solid var(--dsw-alias-state-error-primary);
+  border-radius: var(--dsw-radius-md);
+  color: var(--dsw-alias-state-error-primary);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+}
+
+.worktreeHint {
+  margin: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+}
+
+.worktreeNameInput {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsws-fs-14, 14px);
+  font-family: inherit;
+}
+
+.worktreeNameInput::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}

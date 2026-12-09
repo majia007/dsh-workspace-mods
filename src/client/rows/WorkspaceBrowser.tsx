@@ -45,6 +45,7 @@ import { ProjectRowItem, SearchResultItem, SessionNodeItem, StackedFoldersIcon }
 import { FLAT_SESSION_ORDER_KEY, type SessionGroupBy } from '../stores.ts'
 import { WorkspacePickFlow } from '../WorkspacePicker.tsx'
 import { ProfilesDialog } from '../profiles/ProfilesDialog.tsx'
+import { WorktreeDialog } from '../profiles/WorktreeDialog.tsx'
 import { ensureProfilesLoaded, openProfiles, bindProfileSession, refreshProfilesQuietly, useProfilesUi } from '../profiles/ui.ts'
 import { ArchiveDialog } from '../archive/ArchiveDialog.tsx'
 import { unionSessionIds, type ArchiveCandidate } from '../archive/select.ts'
@@ -2294,6 +2295,8 @@ export function WorkspaceBrowser({
       />
       {/* 快速归档：同样常驻挂载；候选会话由浏览区的快照现算，与行上显示的时间同一口径。 */}
       <ArchiveDialog sessionsOf={archiveSessionsOf} />
+      {/* Git 工作树：入口在会话行菜单、新会话 hero 与会话顶部；对话框同样常驻挂载。 */}
+      <WorktreeDialog />
     </div>
   )
 }
