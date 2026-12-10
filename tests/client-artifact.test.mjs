@@ -196,6 +196,32 @@ test('keeps the abort acknowledgements under the plugin storage key', () => {
   assert.match(bundle, /localStorage/)
 })
 
+test('the group clear-notifications copy ships from the plugin dictionary', () => {
+  // 「已读」文本按钮的按钮字、悬停与读屏文案:上游 workspace 字典没有这些键。
+  assert.match(bundle, /row\.markGroupRead["']?\s*:\s*["']已读["']/, 'zh button text must ship in the plugin dictionary')
+  assert.ok(bundle.includes('一键清除本组通知'), 'zh hint copy must ship in the plugin dictionary')
+  assert.ok(bundle.includes('Read: clear notifications in'), 'en aria copy must ship in the plugin dictionary')
+  // WCAG 2.5.3 Label in Name:可访问名必须包含可见文字,否则读屏念出来的和看到的对不上。
+  assert.match(bundle, /row\.markGroupRead\.aria["']?\s*:\s*["']已读：一键清除本组通知/, 'zh aria name must start with the visible label')
+  assert.ok(bundle.includes('markReadButton'), 'the hollow badge-shaped button class must ship')
+  assert.ok(!/\bt\(\s*["']row\.markGroupRead/.test(bundle), 'must not read the key through the upstream workspace seat')
+})
+
+test('keeps the completion acknowledgements under the plugin storage key', () => {
+  assert.match(bundle, /SEEN_COMPLETIONS_KEY = "dsh-workspace-sidebar:seen-completions"/)
+})
+
+test('persisting an acknowledgement never runs inside a state updater', () => {
+  // 两份已读表都在事件回调里同步算表、写盘、再提交:setState 的更新器按纯函数对待,
+  // StrictMode 下会调两次、也可能被延后,写盘放进去会重复落盘或晚于点击。
+  for (const write of [/writeSeenAborts\(/, /writeSeenCompletions\(/]) {
+    const updaters = bundle.match(/set(?:Seen|SeenCompletions)\(\s*(?:previous|prev)\s*=>\s*\{[^}]*\}\s*\)/g) ?? []
+    for (const updater of updaters) assert.ok(!write.test(updater), `${write} must not run inside ${updater}`)
+  }
+  assert.match(bundle, /const next = ackCompletions\(seenRef\.current, entries\)/)
+  assert.match(bundle, /const next = ackAborts\(seenRef\.current, entries\)/)
+})
+
 test('carries no ask-choice polling surface', () => {
   // ask-choice 已归档：侧栏只读宿主投影，不再轮询另一个插件的路由。
   assert.ok(!bundle.includes('__DSH_BOOT__'), 'no page-runtime roster read')

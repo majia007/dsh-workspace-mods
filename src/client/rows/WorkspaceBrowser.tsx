@@ -33,7 +33,7 @@ import { workspaceDisplayTitle } from '../vendor/default-workspace.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type { WorkspaceBrowserProps } from '../contract/slots.ts'
-import type { ArchivedFilter, GroupNode, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
+import type { ArchivedFilter, GroupNode, GroupStatusSummary, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
 import {
   deriveFlat, deriveGroups, deriveSearchResults, frozenRankLookup, newestGroupRecency, orderByRecency,
   orderGroupsByRecency, owningGroupKeyWithProfiles, owningParentFolder, pinCurrentBlank, profileGroupKey,
@@ -57,6 +57,8 @@ import type { WorkspaceProfileView } from '../profiles/api.ts'
 import { collectDraftSessionIds, DRAFT_POLL_MS, sameIdSet } from '../drafts.ts'
 import type { SeenAbortsRecord } from '../aborts.ts'
 import { ackAbort, ackAborts, readSeenAborts, writeSeenAborts } from '../aborts.ts'
+import type { SeenCompletions } from '../completions.ts'
+import { ackCompletions, readSeenCompletions, writeSeenCompletions } from '../completions.ts'
 import css from './WorkspaceBrowser.module.css'
 import { DEFAULT_DISPLAY, visibleSessionRows, type DisplayConfig } from '../../display.ts'
 
@@ -148,21 +150,33 @@ type RunningStates = ReadonlyMap<string, { readonly running: boolean | undefined
  * @param list - 会话列表快照(异常事实来自每行的投影值)。
  * @param statuses - 每个会话的 UI 状态(运行中的会话没有异常标记)。
  * @param currentId - 主视图会话;它一被打开就算已读。
- * @returns 已读的异常:会话 id → 已读回合号。
+ * @returns 已读的异常:会话 id → 已读回合号,外加批量记已读的入口(组行一键已读用)。
  */
 function useSeenAborts(
   list: SessionListState,
   statuses: RunningStates,
   currentId: SessionId | undefined,
-): ReadonlyMap<string, number> {
+): { readonly seen: ReadonlyMap<string, number>; readonly ackMany: (entries: Iterable<readonly [string, number]>) => void } {
   const initial = useRef<SeenAbortsRecord | null>(null)
   if (initial.current === null) initial.current = readSeenAborts()
   const [seen, setSeen] = useState<ReadonlyMap<string, number>>(initial.current.seen)
   const fresh = useRef(initial.current.fresh)
+  /** 最新已读表的即时值:事件回调里读它,不拿渲染闭包里可能过期的快照。 */
+  const seenRef = useRef(seen)
+  seenRef.current = seen
   const commit = useCallback((next: ReadonlyMap<string, number>): void => {
     writeSeenAborts(next)
     setSeen(next)
   }, [])
+  /**
+   * 组行一键已读:批量记已读并落盘(在点击事件里调,不是渲染期)。先同步算出下一份表
+   * 再写盘与提交——不把写盘放进 setState 的更新器:更新器按纯函数对待,StrictMode 下
+   * 会调两次、也可能被延后执行。
+   */
+  const ackMany = useCallback((entries: Iterable<readonly [string, number]>): void => {
+    const next = ackAborts(seenRef.current, entries)
+    if (next !== seenRef.current) commit(next)
+  }, [commit])
   useEffect(() => {
     if (!fresh.current || list.phase !== 'ready') return
     fresh.current = false
@@ -191,7 +205,26 @@ function useSeenAborts(
     const next = ackAbort(seen, currentId, abort.turn)
     if (next !== seen) commit(next)
   }, [commit, currentId, list, seen, statuses])
-  return seen
+  return { seen, ackMany }
+}
+
+/**
+ * 已完成通知的本机已读状态(见 completions.ts)。没有「打开即已读」的自动规则:
+ * 宿主在会话成为主视图时自己清 completionUnread,这里只响应组行的一键已读。
+ * @returns 已读行时间表与批量记已读的入口。
+ */
+function useSeenCompletions(): readonly [SeenCompletions, (entries: Iterable<readonly [string, number]>) => void] {
+  const [seen, setSeen] = useState<SeenCompletions>(() => readSeenCompletions())
+  const seenRef = useRef(seen)
+  seenRef.current = seen
+  const ackMany = useCallback((entries: Iterable<readonly [string, number]>): void => {
+    // 与 useSeenAborts 的 ackMany 同形:同步算表、写盘、再提交(写盘不进更新器)。
+    const next = ackCompletions(seenRef.current, entries)
+    if (next === seenRef.current) return
+    writeSeenCompletions(next)
+    setSeen(next)
+  }, [])
+  return [seen, ackMany] as const
 }
 
 /**
@@ -577,6 +610,8 @@ type SessionTreeProps = Pick<
   groupOrder?: readonly string[] | undefined
   /** 在工作组的主目录里新建会话。 */
   onCreateInProfile: (profileId: string) => void
+  /** 组行一键清除通知:把该组全部未读完成与异常中止记为已读(本机记录)。 */
+  onMarkGroupRead: (summary: GroupStatusSummary) => void
 }
 
 /** The list-empty placeholder — a glyph over the text; the archived-only view names its filter and offers the way back. */
@@ -604,7 +639,7 @@ function SessionTree({
   renderSlot, renderFactorySlot, useContextMenuTarget, useContextMenu,
   insertWorkspaceBefore,
   nestWorkspaces, groupExpansion, setGroupExpanded,
-  setSessionOrder, home, t, tFilter, profiles, groupOrder, onCreateInProfile,
+  setSessionOrder, home, t, tFilter, profiles, groupOrder, onCreateInProfile, onMarkGroupRead,
   revealSessionId, onSessionRevealed, shortcuts, display,
 }: SessionTreeProps) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
@@ -666,6 +701,16 @@ function SessionTree({
     }, profiles, groupOrder),
     [groupOrder, list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds, profiles],
   )
+  /**
+   * 各组最新汇总的即时值:一键已读点击时现查,不用渲染闭包里那一刻的条目。
+   * 条目带行时间,派生与点击之间若有新事件推进了它,旧条目记下的已读会立刻过期。
+   */
+  const groupsRef = useRef(groups)
+  groupsRef.current = groups
+  const markReadOf = useCallback((groupKey: string): void => {
+    const latest = groupsRef.current.find(candidate => candidate.key === groupKey)
+    if (latest !== undefined) onMarkGroupRead(latest.status)
+  }, [onMarkGroupRead])
   useEffect(() => {
     for (let key = revealGroup; key !== undefined; key = parents.get(key)) {
       if (groupExpansion[key] === false || (key === revealGroup && groupExpansion[key] !== true)) {
@@ -894,6 +939,7 @@ function SessionTree({
             if (group.profileId !== undefined) onCreateInProfile(group.profileId)
             else if (group.workspaceId !== undefined) startSession(group.workspaceId)
           }}
+          onMarkRead={() => markReadOf(group.key)}
           drag={workspaceDragProps}
           profile={profile === undefined ? undefined : {
             name: profile.name,
@@ -1147,6 +1193,7 @@ function SearchResults({
   t,
   tFilter,
   seenAborts,
+  seenCompletions,
   profileNames,
 }: Pick<WorkspaceBrowserProps, 'useSessions' | 'useSessionStatus' | 'open' | 't' | 'usePanelInfo' | 'useSessionAccess'> & {
   workspaces: readonly WorkspaceView[]
@@ -1162,6 +1209,8 @@ function SearchResults({
   tFilter: NonNullable<WorkspaceBrowserProps['tFilter']>
   /** 已读的异常中止（浏览器本地记录）。 */
   seenAborts: ReadonlyMap<string, number>
+  /** 已读的已完成通知（浏览器本地记录）。 */
+  seenCompletions: ReadonlyMap<string, number>
   /** 被工作组绑定的会话 → 工作组名（归属列的显示与查询都认它）。 */
   profileNames: ReadonlyMap<SessionId, string>
 }) {
@@ -1183,8 +1232,9 @@ function SearchResults({
       resultLimit,
       seenAborts,
       profileNames,
+      seenCompletions,
     ),
-    [list, workspaces, query, archivedSessionIds, archivedFilter, statuses, currentRemote, resultLimit, seenAborts, profileNames],
+    [list, workspaces, query, archivedSessionIds, archivedFilter, statuses, currentRemote, resultLimit, seenAborts, profileNames, seenCompletions],
   )
   const pending = currentRemote.status === 'loading'
   const currentId = panelActive
@@ -1445,7 +1495,13 @@ export function WorkspaceBrowser({
   const leaveArchivedOnly = (): void => { actions.setArchivedFilter('default') }
   const workspaceReady = workspacePhase === 'ready' && workspaceStreamState !== 'loading'
   // 已读的异常中止:打开(成为主视图)即已读,首次运行则把历史遗留的失败全部基线掉。
-  const seenAborts = useSeenAborts(list, statuses, mainSessionId)
+  const { seen: seenAborts, ackMany: ackSeenAborts } = useSeenAborts(list, statuses, mainSessionId)
+  const [seenCompletions, ackSeenCompletions] = useSeenCompletions()
+  // 组行「一键清除通知」:两份本机已读记录一起记;待答不是通知,不在其中。
+  const markGroupRead = useCallback((summary: GroupStatusSummary): void => {
+    if (summary.completedEntries.length > 0) ackSeenCompletions(summary.completedEntries)
+    if (summary.abortedEntries.length > 0) ackSeenAborts(summary.abortedEntries)
+  }, [ackSeenAborts, ackSeenCompletions])
   const currentBlank = mainSessionId !== undefined && list.byId[mainSessionId]?.blank === true
     ? mainSessionId
     : undefined
@@ -1498,8 +1554,8 @@ export function WorkspaceBrowser({
     [archivedSessionIds, pinnedSessionIds],
   )
   const rowState = useMemo<SessionRowState>(
-    () => ({ ...orderState, archivedFilter, seenAborts }),
-    [orderState, archivedFilter, seenAborts],
+    () => ({ ...orderState, archivedFilter, seenAborts, seenCompletions }),
+    [orderState, archivedFilter, seenAborts, seenCompletions],
   )
   const flatMemberIds = useMemo(() => sessionMemberIds(list), [list])
   // 「最近更新」排序会随每次会话活动推进而重排:后台任务持续提交事件时,正在瞄准的行
@@ -2213,6 +2269,7 @@ export function WorkspaceBrowser({
               t={t}
               tFilter={tFilter}
               seenAborts={seenAborts}
+              seenCompletions={seenCompletions}
               profileNames={profileNameBySession}
             />
           )
@@ -2279,6 +2336,7 @@ export function WorkspaceBrowser({
                 t={t}
                 tFilter={tFilter}
                 onCreateInProfile={startProfileById}
+                onMarkGroupRead={markGroupRead}
               />
             ))}
       </div>

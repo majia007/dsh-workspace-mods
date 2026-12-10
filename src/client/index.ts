@@ -109,6 +109,18 @@
  *    group restores them; rows with live work, an owed answer, a draft, the
  *    current/revealed Session, or an unread ending are never hidden by the age
  *    cutoff. Defaults keep upstream behaviour (5 rows, no age cutoff).
+ * 16. A group header carrying unread notifications (finished-unopened or
+ *    abnormally ended members) leads its row actions with a text button
+ *    (badge-shaped, hollow: grey border and text, filling on hover) that
+ *    appears with the row's other hover actions: one click clears every such
+ *    member of the group at once — abnormal endings join the browser-local
+ *    seen record of item 7, completions get a parallel record keyed by the
+ *    row timestamp, so the next completion of an acknowledged Session shows
+ *    again. Awaiting-user members are not notifications and stay untouched.
+ *    The Host reading state is never written; like item 7, this is a
+ *    this-browser acknowledgement only. The click reads the group's latest
+ *    derived summary, so an entry whose row time advanced between the last
+ *    render and the click is acknowledged at its current time.
  *
  * Safety net: the swapped component renders inside an error boundary whose
  * fallback is the original upstream component, so a crash in the fork shows the
@@ -175,6 +187,9 @@ const FILTER_EN = {
   'filter.noMatch': 'No matching workspaces or sessions',
   'header.collapseAll': 'Collapse all workspaces and workgroups',
   'row.draft': 'Draft',
+  'row.markGroupRead': 'Read',
+  'row.markGroupRead.hint': 'Clear notifications',
+  'row.markGroupRead.aria': 'Read: clear notifications in {name}',
   'row.workgroupMenu.aria': 'Workgroup actions: {name}',
   'menu.editWorkgroup': 'Edit workgroup…',
   'menu.archive': 'Quick archive…',
@@ -192,6 +207,9 @@ const FILTER_ZH = {
   'filter.noMatch': '没有匹配的工作区或会话',
   'header.collapseAll': '折叠所有工作区与工作组',
   'row.draft': '草稿',
+  'row.markGroupRead': '已读',
+  'row.markGroupRead.hint': '一键清除本组通知',
+  'row.markGroupRead.aria': '已读：一键清除本组通知（{name}）',
   'row.workgroupMenu.aria': '工作组操作：{name}',
   'menu.editWorkgroup': '编辑工作组…',
   'menu.archive': '快速归档…',

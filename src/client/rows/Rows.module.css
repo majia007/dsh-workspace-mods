@@ -599,6 +599,47 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 组行「已读」文本按钮(fork 新增):与计数徽标同形状(18px 胶囊),但空心——
+ * 灰边框 + 灰字不跟实心红/黄徽标抢注意力(且只在行悬停时随行操作出现);悬停填底并加深描边与文字,
+ * 让「可以点」只在指针在场时确认。 */
+.markReadButton {
+  flex: none;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  corner-shape: round;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-label-tertiary) 55%, transparent);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+  font-weight: 600;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .markReadButton:hover {
+    border-color: var(--dsw-alias-label-tertiary);
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.markReadButton:focus-visible {
+  outline: 1px solid var(--dsw-alias-label-primary);
+  outline-offset: 1px;
+}
+
+.markReadButton:active {
+  border-color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-primary);
+}
+
 /* 后台活动标记(fork 新增):主会话已停而其子代理仍在跑时,行首格用方框终端
  * 轮廓(lucide square-terminal 造型自绘,currentColor 灰阶)代替「进行中」
  * 转圈——spinner 表达「本会话回合在跑」,这个图标表达「有后台任务在跑」。

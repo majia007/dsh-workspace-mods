@@ -228,6 +228,8 @@ type ProjectRowItemProps = {
   containsCurrentDescendant?: boolean
   onToggle: () => void
   onCreate: () => void
+  /** 组行「已读」按钮回调（无参）；缺省时不渲染按钮（没有已读记录可写的组合）。 */
+  onMarkRead?: (() => void) | undefined
   /** Present only for real Workspace rows in the grouped view. */
   drag?: WorkspaceRowDragProps | undefined
   /** 该目录解析到的多根工作区配置；没有配置的目录为 undefined。 */
@@ -303,7 +305,7 @@ function WorkspaceProjectRow({ workspaceId, ...props }: ProjectRowItemProps & { 
 }
 
 function ProjectRow({
-  group, containsCurrentDescendant = false, onToggle, onCreate, drag: offeredDrag, home, newShortcut, t, tFilter, access,
+  group, containsCurrentDescendant = false, onToggle, onCreate, onMarkRead, drag: offeredDrag, home, newShortcut, t, tFilter, access,
   profile, renderFactorySlot, useContextMenuTarget, useContextMenu,
 }: ProjectRowItemProps & { access: ProjectRowAccess }) {
   const { getTriggerProps } = useContextMenu()
@@ -397,6 +399,20 @@ function ProjectRow({
         <span className={css.completedBadge} role="status" title={t('status.completed')}>{summary.completed}</span>
       )}
       <span className={css.rowActions}>
+        {/* 组行「已读」文本按钮：与计数徽标同款胶囊但空心（灰边灰字），排在行操作
+            最前、随 rowActions 一起悬停显隐（与「...」、新建会话同组同待遇）。 */}
+        {(summary.completed > 0 || summary.aborted > 0) && onMarkRead !== undefined && (
+          <Tooltip label={tFilter('row.markGroupRead.hint')} side="bottom" align="end" delayMs={500} portal>
+            <button
+              type="button"
+              className={css.markReadButton}
+              aria-label={tFilter('row.markGroupRead.aria', { name: label })}
+              onClick={(e) => { e.stopPropagation(); onMarkRead() }}
+            >
+              {tFilter('row.markGroupRead')}
+            </button>
+          </Tooltip>
+        )}
         {workspaceMenuTarget !== undefined && (
           renderFactorySlot('contextMenu.button', {
             target: { kind: 'workspace', value: { ...workspaceMenuTarget, displayTitle: label } },

@@ -262,7 +262,7 @@ test('the derived row carries its running registrations and the group counts the
     new Map(),
     { expandedGroups: ['w1'] },
   )
-  assert.deepEqual(running.status, { running: 1, backgroundRunning: 0, waiting: 0, completed: 0, aborted: 0 })
+  assert.deepEqual(running.status, { running: 1, backgroundRunning: 0, waiting: 0, completed: 0, aborted: 0, completedEntries: [], abortedEntries: [] })
 })
 
 test('the reader ignores values that are not the projection shape', () => {

@@ -146,6 +146,13 @@ export interface GroupStatusSummary {
   completed: number
   /** Members whose last turn ended abnormally and that the user has not opened since. */
   aborted: number
+  /**
+   * 未读完成的成员条目：[会话 id, 行时间]，组行一键已读照它记已读。
+   * 含同时异常中止的成员（计数上它只进 aborted，一键已读要把两边一起清）。
+   */
+  completedEntries: readonly (readonly [SessionId, number])[]
+  /** 异常中止的成员条目：[会话 id, 回合号]，组行一键已读照它记已读。 */
+  abortedEntries: readonly (readonly [SessionId, number])[]
 }
 
 /** One workspace group section: header row facts + visible top-level session rows. */
@@ -274,6 +281,26 @@ function unreadAbort(
   if (abort === undefined) return undefined
   const acknowledged = seen?.get(sessionId)
   return acknowledged !== undefined && acknowledged >= abort.turn ? undefined : abort
+}
+
+/**
+ * 只留下用户还没确认的完成通知：已读行时间不小于本次行时间即算看过。
+ * 行时间随新活动推进，所以同一会话下次跑完时通知会重新亮起。
+ * @param unread - 宿主口径的未读完成（status.completionUnread）。
+ * @param seen - acknowledged row timestamps by Session id.
+ * @param sessionId - the row's Session id.
+ * @param updatedAt - 本次行时间（sessionUpdatedAt）。
+ * @returns 是否仍算未读完成。
+ */
+function unreadCompleted(
+  unread: boolean,
+  seen: ReadonlyMap<string, number> | undefined,
+  sessionId: SessionId,
+  updatedAt: number,
+): boolean {
+  if (!unread) return false
+  const acknowledged = seen?.get(sessionId)
+  return acknowledged === undefined || acknowledged < updatedAt
 }
 
 /**
@@ -499,6 +526,11 @@ export interface SessionRowState {
    * 缺省视为没有任何已读记录，所有异常都算未读。
    */
   seenAborts?: ReadonlyMap<string, number>
+  /**
+   * 已读的已完成通知：会话 id → 已读时的行时间（浏览器本地记录，见 completions.ts）。
+   * 已读行时间不小于本次行时间即算看过；缺省视为没有任何已读记录，全部未读。
+   */
+  seenCompletions?: ReadonlyMap<string, number>
 }
 
 /**
@@ -643,11 +675,14 @@ function sessionNode(
   pinned: ReadonlySet<SessionId>,
   archived: ReadonlySet<SessionId>,
   seenAborts: ReadonlyMap<string, number> | undefined,
+  seenCompletions: ReadonlyMap<string, number> | undefined,
 ): SessionNode {
   const status = statuses.get(s.id)
   const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind)
   const running = status?.running ?? s.running
   const abort = unreadAbort(sessionAbortOf(s, running), seenAborts, s.id)
+  const updatedAt = sessionUpdatedAt(s)
+  const completed = unreadCompleted(status?.completionUnread === true, seenCompletions, s.id, updatedAt)
   const runningJobs = runningJobCount(s.projectionValues?.[ACTIVITY_PROJECTION_KEY])
   return {
     id: s.id,
@@ -656,10 +691,10 @@ function sessionNode(
     running,
     runningSubagentCount: runningChildCount(list, s.id, statuses),
     runningJobCount: runningJobs,
-    completed: status?.completionUnread === true,
+    completed,
     pinned: !archived.has(s.id) && pinned.has(s.id),
     archived: archived.has(s.id),
-    updatedAt: sessionUpdatedAt(s),
+    updatedAt,
     ...(s.cwd === undefined || s.cwd === '' ? {} : { cwd: s.cwd }),
     ...(pendingInteraction === undefined ? {} : { pendingInteraction }),
     ...(abort === undefined ? {} : { abort }),
@@ -675,7 +710,9 @@ function sessionNode(
 export function groupStatusSummary(
   members: readonly SessionNode[],
 ): GroupStatusSummary {
-  const summary: GroupStatusSummary = { running: 0, backgroundRunning: 0, waiting: 0, completed: 0, aborted: 0 }
+  const summary = { running: 0, backgroundRunning: 0, waiting: 0, completed: 0, aborted: 0 }
+  const completedEntries: (readonly [SessionId, number])[] = []
+  const abortedEntries: (readonly [SessionId, number])[] = []
   for (const member of members) {
     if (member.archived) continue
     // 主会话状态优先:自身回合在跑计入 running;自身已停时,子代理或后台任务
@@ -684,10 +721,15 @@ export function groupStatusSummary(
     else if (member.runningSubagentCount > 0 || member.runningJobCount > 0) summary.backgroundRunning += 1
     if (member.pendingInteraction !== undefined) summary.waiting += 1
     // 异常中止在行上顶替「完成未读」,汇总同口径:同一成员不会同时进两个计数。
-    if (member.abort !== undefined) summary.aborted += 1
-    else if (member.completed) summary.completed += 1
+    // 条目是给组行一键已读的:两类各记各的,同一成员两边都进、两个计数只进一边,
+    // 否则同时有失败与未读完成的成员只清掉红边、绿边还亮着。
+    if (member.abort !== undefined) {
+      summary.aborted += 1
+      abortedEntries.push([member.id, member.abort.turn])
+    } else if (member.completed) summary.completed += 1
+    if (member.completed) completedEntries.push([member.id, member.updatedAt])
   }
-  return summary
+  return { ...summary, completedEntries, abortedEntries }
 }
 
 /**
@@ -750,7 +792,7 @@ export function deriveGroups(
     const key = profileGroupKey(profile.id)
     const expanded = expandedGroups.has(key)
     const nodes = sectionMembers(members, pinned, archived)
-      .map(session => sessionNode(session, list, statuses, pinned, archived, rowState.seenAborts))
+      .map(session => sessionNode(session, list, statuses, pinned, archived, rowState.seenAborts, rowState.seenCompletions))
     groups.push({
       key,
       workspaceId: undefined,
@@ -770,7 +812,7 @@ export function deriveGroups(
     // Every member is projected, not only the rendered rows: a folded group
     // still has to report what its rows would show.
     const members = sectionMembers(g.sessions, pinned, archived)
-      .map(session => sessionNode(session, list, statuses, pinned, archived, rowState.seenAborts))
+      .map(session => sessionNode(session, list, statuses, pinned, archived, rowState.seenAborts, rowState.seenCompletions))
     groups.push({
       key: g.key,
       workspaceId: g.workspaceId,
@@ -846,7 +888,7 @@ export function deriveFlat(
       : []
   })
   return sectionMembers(members, pinned, archived)
-    .map(session => sessionNode(session, list, statuses, pinned, archived, rowState.seenAborts))
+    .map(session => sessionNode(session, list, statuses, pinned, archived, rowState.seenAborts, rowState.seenCompletions))
 }
 
 /**
@@ -862,6 +904,7 @@ export function deriveFlat(
  * @param content - ranked Host content-search page.
  * @param limit - protocol-owned maximum merged row count.
  * @param seenAborts - 已读的异常中止（浏览器本地记录）；缺省视为全部未读。
+ * @param seenCompletions - 已读的已完成通知（浏览器本地记录）；缺省视为全部未读。
  * @param profileNames - 被工作组绑定的会话 → 工作组名：行上显示的归属就是它，搜索也认它。
  * @returns bounded deduplicated flat rows and a refine-query hint bit.
  */
@@ -876,6 +919,7 @@ export function deriveSearchResults(
   limit: number,
   seenAborts?: ReadonlyMap<string, number>,
   profileNames?: ReadonlyMap<SessionId, string>,
+  seenCompletions?: ReadonlyMap<string, number>,
 ): SearchResultSet {
   const q = query.trim().toLowerCase()
   if (q === '') return { items: [], hasMore: false }
@@ -943,7 +987,7 @@ export function deriveSearchResults(
         ...(pendingInteraction === undefined
           ? {}
           : { pendingInteraction }),
-        completed: status?.completionUnread === true,
+        completed: unreadCompleted(status?.completionUnread === true, seenCompletions, summary.id, sessionUpdatedAt(summary)),
         ...(abort === undefined ? {} : { abort }),
         archived: archived.has(summary.id),
         ...match === undefined ? {} : { snippet: match.snippet },
