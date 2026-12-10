@@ -65,10 +65,12 @@
   },
   "scripts": {
     "build": "node build/build.mjs",
+    "build:verbose": "node build/build.mjs --verbose",
     "prepack": "node build/build.mjs",
     "prepare": "node build/build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node scripts/harness.mjs && node --test --test-force-exit \"tests/**/*.test.mjs\"",
+    "test": "node scripts/harness.mjs && node --test --test-force-exit --test-reporter=./scripts/test-reporter-quiet.mjs \"tests/**/*.test.mjs\"",
+    "test:verbose": "node scripts/harness.mjs && node --test --test-force-exit \"tests/**/*.test.mjs\"",
     "session": "node scripts/read-session.mjs",
     "upstream:check": "node scripts/upstream-check.mjs"
   },

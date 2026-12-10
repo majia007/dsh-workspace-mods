@@ -18,7 +18,7 @@
 
 ## 共享基础设施（vendored 副本）
 
-四份**生成文件**（全仓一份规范源，同步渲染后随包提交；勿手改——同步会覆盖，门禁会失败）：
+五份**生成文件**（全仓一份规范源，同步渲染后随包提交；勿手改——同步会覆盖，门禁会失败）：
 
 | 文件 | 作用 |
 |---|---|
@@ -26,6 +26,7 @@
 | `src/host/connection-fence.ts` | connection 信任栅栏（路由的 `guard()` 包一层 `fenceRequest`，回退 403） |
 | `src/client/tokens.module.css` | 共享字号变量块，按 `dsws-` 前缀生成（`CSS_SHEET_ORDER` 首位） |
 | `tests/host-schema.mjs` | 宿主 `tools.register` 的 **output schema** 方言镜像（测试侧门禁）；本包的五个工具（`session_recall` / `session_list` / `session_send` / `session_worktree` / `session_create`）用它做注册门禁 |
+| `scripts/test-reporter-quiet.mjs` | 安静版 test reporter（`pnpm test` 默认挂它，只打失败明细 + 一行汇总） |
 
 `tests/shared-vendored.test.mjs` 是配套门禁：头行 `@<sha256>` = 正文（LF 归一）内容哈希；CSS 里禁止 `--dsh-plugin-*` 与裸 `--fs-*` / `--font-boost`；`lib/client.js` 里只允许带 `dsws-` 前缀的名字。门禁读 `lib/` 产物，`pnpm test` 前先 `pnpm build`。
 
@@ -38,6 +39,8 @@ node --check lib/index.js && node --check lib/client.js
 pnpm test             # tests/**（client-artifact 读 lib/，其余直接 import src/*.ts；改 src 后仍先 build）
 node scripts/harness.mjs   # 离线激活：物化 browser factory 并调用 apply（桩只证明模块求值与 apply 的同步部分）
 ```
+
+输出收敛：`pnpm build`（tsdown `--logLevel warn`，干净构建零输出、警告与错误照常）与 `pnpm test`（安静 reporter，只打失败明细 + 一行汇总）默认安静；完整日志用 `pnpm run build:verbose` / `pnpm run test:verbose`。
 
 真机：`pnpm build` 后约 1s client HMR 自动重挂 entry（不要刷新页面），再看侧栏；渲染层行为按「真机核对」人工核对。
 
