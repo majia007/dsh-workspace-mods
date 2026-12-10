@@ -4,7 +4,7 @@
 // 假 service 只证明「调用顺序与合并结果」；宿主那份索引的真实行为以真机为准。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createReferenceCompletion } from '../src/host/reference-completion.ts'
@@ -30,9 +30,23 @@ async function eventually(run, done) {
   return run()
 }
 
+/**
+ * 每个用例一份固定的临时根目录（进程号 + 序号），不用 `mkdtemp` 的随机名：裸片段的模糊
+ * 匹配会扫整条绝对路径，随机名里凑巧出现子序列时（如 `after` 命中路径里的 a/f/t/e/r）
+ * 会让无关的目录行偶发混进结果，同一个用例时绿时红；固定名让这类命中变成确定的。
+ */
+let caseIndex = 0
+
+async function makeBase() {
+  caseIndex += 1
+  const base = join(tmpdir(), `dshws-ref-${process.pid}-${caseIndex}`)
+  await rm(base, { recursive: true, force: true })
+  return base
+}
+
 /** 临时根目录：`<base>/app`（会话工作目录）与 `<base>/api`（组里的附加目录）。 */
 async function makeTree() {
-  const base = await mkdtemp(join(tmpdir(), 'dshws-ref-'))
+  const base = await makeBase()
   const app = join(base, 'app')
   const api = join(base, 'api')
   await mkdir(join(app, 'src'), { recursive: true })
@@ -299,7 +313,7 @@ test('扫描不重复收录会话工作目录里的文件（工作目录在组�
 })
 
 test('候选数不超过上限', async () => {
-  const base = await mkdtemp(join(tmpdir(), 'dshws-ref-'))
+  const base = await makeBase()
   const root = join(base, 'many')
   await mkdir(root, { recursive: true })
   for (let index = 0; index < 30; index += 1) await writeFile(join(root, `file-${String(index).padStart(2, '0')}.ts`), 'x')
@@ -377,7 +391,7 @@ test('合并后统一截取到 20 条：宿主行优先保留', async () => {
 })
 
 test('空查询按根目录均分配额：第一个大目录不会吃满第一屏', async () => {
-  const base = await mkdtemp(join(tmpdir(), 'dshws-ref-'))
+  const base = await makeBase()
   const first = join(base, 'first')
   const second = join(base, 'second')
   await mkdir(first, { recursive: true })
