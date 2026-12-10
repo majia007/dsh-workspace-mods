@@ -25,7 +25,7 @@ export function samePath(left: string, right: string): boolean {
 }
 
 /**
- * 工作组目录集合是否包含这条路径（与 Host 的 `profileContainsDirectory` 同口径）。
+ * 工作组的目录集合是否包含这条路径（与 Host 的 `profileContainsDirectory` 同口径）。
  *
  * 覆盖三种用途：会话模式下的候选筛选、绑定按钮是否出现、侧栏是否把会话画进组行。
  * @param profile - 工作组的目录集合（主目录 + 附加目录）。

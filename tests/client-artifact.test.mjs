@@ -90,7 +90,7 @@ test('class names keep the dsws- prefix of the pre-migration compiler', () => {
   // 异常中止的红色计数徽标与后台图标上的红点角标。
   assert.match(bundle, /"abortedBadge": "dsws-abortedBadge"/)
   assert.match(bundle, /"backgroundGlyphAbortBadge": "dsws-backgroundGlyphAbortBadge"/)
-  // 多根目录配置对话框（类名带 profiles 前缀，避免与 fork 的同名宿主类互相覆盖）。
+  // 工作组配置对话框（类名带 profiles 前缀，避免与 fork 的同名宿主类互相覆盖）。
   assert.match(bundle, /"profilesDirAlias": "dsws-profilesDirAlias"/)
   assert.match(bundle, /"profilesMainBadge": "dsws-profilesMainBadge"/)
   // 快速归档弹窗（同样是带 archive 前缀的域类名）。

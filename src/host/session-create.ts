@@ -10,8 +10,8 @@
  * - 只接已注册工作区或已有工作组，不接任意目录：`create` 会 `mkdir -p`，放任路径
  *   等于让模型随手造目录/工作区。
  * - 选哪个目标由任务形态决定，规则写在两个目标参数的说明里（描述不重复参数，见
- *   `docs/session-tools.md`「工具定义描述规范」）：跨多个目录的任务应落在工作组（多根
- *   目录的可写根、`@` 补全与别名提示都由绑定决定，落到单份工作区就丢掉其余目录）。
+ *   `docs/session-tools.md`「工具定义描述规范」）：跨多个目录的任务应落在工作组（各目录
+ *   作为可写根、`@` 补全与别名提示都由绑定决定，落到单份工作区就丢掉其余目录）。
  *   会话归属只认显式绑定、不按目录自动归属（同一主目录可以有多份工作组），所以 Host
  *   不在创建时替模型改判目标，而是把选择写清楚。
  * - prompt 必填：空白会话在侧栏打开前不可见，留一个看不见的空壳对调用方没有意义，
@@ -295,7 +295,7 @@ export async function executeSessionCreate(
 
   const where = target.profile === undefined
     ? `工作区 ${target.path}`
-    : `工作组「${target.profile.name}」（${target.path}）`
+    : `工作组「${target.profile.name}」的主目录 ${target.path}`
   const warning = notes.length === 0 ? undefined : notes.join('')
   const message = [
     `已创建会话 ${sessionId}（${where}）。`,
@@ -316,10 +316,10 @@ export async function executeSessionCreate(
 }
 
 // 描述只留 schema 表达不了的东西（规范见 docs/session-tools.md「工具定义描述规范」）：
-// 目标选择规则归 workgroup / workspace 两个参数，必填与可选由 required 表达，组名的纠错从报错里就能读到。
+// 目标选择规则归 workgroup / workspace 两个参数，必填与可选由 required 表达，工作组名的纠错从报错里就能读到。
 const SESSION_CREATE_DESCRIPTION = [
   '创建一条新的独立会话。不是委派通道：正常工作流与父子代理用 subagent / workflow。',
-  '没有可用的 workgroup 或组名不存在时，请用户建组或给出正确组名，不要改用 workspace 猜。',
+  '没有可用的 workgroup、或工作组名不存在时，请用户建工作组或给出正确的工作组名，不要改用 workspace 猜。',
 ].join('')
 
 /**
@@ -337,11 +337,11 @@ export function createSessionCreateTool(host: SessionCreateHost): ToolDefinition
       properties: {
         workgroup: {
           type: 'string',
-          description: '工作组组名（运行时上下文里有），与 workspace 二选一。任务跨多个工作区、或用户指定了工作组时用。',
+          description: '工作组名（运行时上下文里「工作组」后面的名字），与 workspace 二选一。任务跨多个工作区、或用户指定了工作组时用。',
         },
         workspace: {
           type: 'string',
-          description: '已注册工作区的绝对路径，与 workgroup 二选一。任务只涉及一份工作区时用。',
+          description: '已注册工作区的绝对路径（别填工作组名），与 workgroup 二选一。任务只涉及一份工作区时用。',
         },
         worktree: {
           type: 'object',

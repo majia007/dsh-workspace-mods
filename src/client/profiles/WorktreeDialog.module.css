@@ -76,7 +76,7 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-/* 组目录下发现的独立仓库：缩进 + 角标，表明它随父检出一并建出、不单独勾选。
+/* 工作组的目录下发现的独立仓库：缩进 + 角标，表明它随父检出一并建出、不单独勾选。
    只作展示，行高收到最小（父行要放下勾选框与状态标签，子行没有）。 */
 .worktreeRow.worktreeRowChild {
   padding: 3px 8px 3px 30px;

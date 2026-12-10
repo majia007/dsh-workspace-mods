@@ -241,7 +241,7 @@ test('绑定失败把已创建的会话 id 带进错误', async () => {
   })
 })
 
-test('工作组根目录没有已注册工作区时退回 cwd 建会话', async () => {
+test('工作组主目录没有已注册工作区时退回 cwd 建会话', async () => {
   await withWorkspace(async ({ workspace }) => {
     const { tool, calls } = makeHost({
       profiles: [{ id: 'g1', name: '组一', root: workspace }],

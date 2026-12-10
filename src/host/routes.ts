@@ -1,5 +1,5 @@
 /**
- * 多根工作区配置的 HTTP 路由（Host 侧）。
+ * 工作组配置的 HTTP 路由（Host 侧）。
  *
  * 宿主 webServer 对直接 `register` 的路由不做任何认证，所以每个 handler 先过
  * `ctx.connection` 的 `requestRejection`（宿主缺该服务时回退回环 Host 校验）；
@@ -218,7 +218,7 @@ export function createRoutes(
           return
         }
         case 'worktree-info': {
-          // 对话框打开时读一次：每条组目录是否 Git 仓库、会话当前在哪。独立动作而不是
+          // 对话框打开时读一次：工作组的每条目录是否 Git 仓库、会话当前在哪。独立动作而不是
           // 塞进快照——它只为一个会话算，探测要 stat 目录树。
           const sessionId = typeof payload['sessionId'] === 'string' ? payload['sessionId'] : ''
           if (sessionId === '') {

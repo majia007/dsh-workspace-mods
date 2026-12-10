@@ -1,5 +1,5 @@
 /**
- * 多根工作区（工作组）配置对话框。
+ * 工作组配置对话框。
  *
  * 配置的真源在 Host：这里只渲染 `useProfilesUi()` 的快照，所有变更经
  * `runProfileMutation()` 落到 `$DSH_HOME/workspace-sidebar.json`，面板不乐观更新

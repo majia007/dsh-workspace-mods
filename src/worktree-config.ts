@@ -23,7 +23,7 @@ export const DEFAULT_WORKTREE: WorktreeConfig = { directory: '.worktrees', depth
 /** 深度下限（0 = 只建选中仓库本身）。 */
 export const WORKTREE_DEPTH_MIN = 0
 
-/** 深度上限：再深就该把那层目录单独登记成组目录了。 */
+/** 深度上限：再深就该把那层目录单独登记进工作组了。 */
 export const WORKTREE_DEPTH_MAX = 6
 
 /**

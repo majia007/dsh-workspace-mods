@@ -1,4 +1,4 @@
-/* 多根工作区配置对话框。
+/* 工作组配置对话框。
    局部类名一律带 `profiles` 前缀：类名映射是 `dsws-[local]`，`root`/`list`/`empty`/
    `rowActions` 这类裸名会与 fork 里同名的宿主类坍缩成同一个全局选择器，而本文件在
    `CSS_SHEET_ORDER` 里排在最后、会反过来覆盖侧栏布局（曾经把浏览区的 gap 与 min-width

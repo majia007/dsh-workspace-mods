@@ -7,10 +7,10 @@
  * 同步等子进程会把所有会话的流式输出一起卡住（多仓库目录探测一次要起几十个 `git`）。
  *
  * **多选**：工作组可能跨多个仓库，一次给多条目录各建一个同分支的检出。会话 cwd 只能有
- * 一个，所以第一个（组主目录优先）是「主检出」，其余是「附加检出」：登记为可写根、并进
+ * 一个，所以第一个（主目录优先）是「主检出」，其余是「附加检出」：登记为可写根、并进
  * `@` 补全。同一仓库的多条目录只建一条检出（一个分支同时只能被一个工作树检出）。
  *
- * **子仓库自动跟随**：组目录是仓库时，它下面最多 N 层（插件配置，默认 3）的独立仓库
+ * **子仓库自动跟随**：工作组的目录是仓库时，它下面最多 N 层（插件配置，默认 3）的独立仓库
  * （多仓库项目，如 `dsh-plugins` 下每个插件各是一个 git）不单独勾选，随父检出一并建出，
  * 并直接检出到父检出里的同一相对路径——目录名与层级结构都和源树一致。不用 junction：
  * 链接跨卷、权限、已存在同名目录都会失败，直接检出没有这个失败面。
@@ -35,7 +35,7 @@
  * 并在上下文留一行提示，要再进就重新 `session_worktree`（会先清悬空登记再重建）；会话
  * 归档时 {@link worktreeReclaim} 只删干净、没人引用的检出，分支保留。
  *
- * **隔离边界**：worktree 隔离的是分支与检出，不是沙箱。绑定工作组时组目录本来就会被
+ * **隔离边界**：worktree 隔离的是分支与检出，不是沙箱。绑定工作组时工作组的目录本来就会被
  * 登记为可写根，源仓库不会因为会话迁进 worktree 而失去写权限。
  * @module host/worktree
  */
@@ -112,7 +112,7 @@ export interface WorktreeHost {
 
 /** 一次迁移请求：源目录、分支/检出名、基准。 */
 export interface WorktreeIntoRequest {
-  /** 可用目录的绝对路径（绑定工作组的组目录，或未绑定时的工作区目录）；省略时按当前目录推断。 */
+  /** 可用目录的绝对路径（绑定工作组时取工作组的目录，未绑定时取工作区目录）；省略时按当前目录推断。 */
   readonly source?: string
   /** 新分支名，也是检出目录名；省略由本插件生成。 */
   readonly name?: string
@@ -122,7 +122,7 @@ export interface WorktreeIntoRequest {
 
 /** 多选迁移请求。 */
 export interface WorktreeManyRequest {
-  /** 选中的源目录（至少一条）；顺序不影响主检出——组主目录优先。 */
+  /** 选中的源目录（至少一条）；顺序不影响主检出——主目录优先。 */
   readonly sources: readonly string[]
   readonly name?: string
   readonly from?: string
@@ -138,7 +138,7 @@ export interface WorktreeIntoResult {
   readonly baseCommit: string
   /** 源仓库根（worktree 的父检出）。 */
   readonly repositoryRoot: string
-  /** 实际使用的源目录（组目录里与 repositoryRoot 对应的那一条）。 */
+  /** 实际使用的源目录（工作组的目录里与 repositoryRoot 对应的那一条）。 */
   readonly source: string
 }
 
@@ -513,7 +513,7 @@ export async function resolveWorktreeTarget(
 }
 
 /**
- * 该会话可用的源目录：绑定工作组时是组目录；未绑定时退回会话所属工作区（再退当前目录）。
+ * 该会话可用的源目录：绑定工作组时是工作组的目录；未绑定时退回会话所属工作区（再退当前目录）。
  *
  * 未绑定的会话也能建检出：对话框按工作区把那条目录列成「可建」，创建侧必须接受同一条
  * 目录，两边口径一致这条路才走得通。
@@ -552,7 +552,7 @@ async function defaultSources(host: WorktreeHost, sessionId: string, cwd: string
 
 /**
  * 校验一次建检出请求的源目录（还没有任何 git 写动作）：必须落在候选目录里，同一仓库只留
- * 一条，不同仓库的父子目录不能同时选，组主目录优先排前。
+ * 一条，不同仓库的父子目录不能同时选，主目录优先排前。
  * @param host - 宿主面。
  * @param sessionId - 目标会话。
  * @param cwd - 会话当前目录。
@@ -580,7 +580,7 @@ async function pickSources(
     }
     if (!sources.some(existing => samePath(existing, match))) sources.push(match)
   }
-  // 组主目录优先，保证会话落在工作组的主仓库检出里。
+  // 主目录优先，保证会话落在工作组的主仓库检出里。
   sources.sort((left, right) => {
     const leftRoot = rootPath !== undefined && samePath(left, rootPath) ? 0 : 1
     const rightRoot = rootPath !== undefined && samePath(right, rootPath) ? 0 : 1
@@ -632,7 +632,7 @@ async function prepareWorktree(
 /**
  * 为校验好的源目录各建一个同分支检出，并把会话迁进主检出。
  *
- * 主检出 = 组主目录那条（不在选中里时取第一条成功项）。其余登记为附加检出；每条检出
+ * 主检出 = 主目录那条（不在选中里时取第一条成功项）。其余登记为附加检出；每条检出
  * 建成后按源树相对路径补齐它下面的独立仓库（子仓库不单独选、跟着父检出一并建）。
  * 部分失败不抛：已建成功的写进记录并随结果带回 `failures`；主检出失败才抛。
  * @param host - 宿主面。
@@ -759,7 +759,7 @@ export async function worktreeIntoManyTarget(
  * 给一条已建检出补齐它下面的独立仓库：检出直接落在父检出里的同一相对路径
  * （目录名与层级都和源树一致），分支名跟着父检出——已有就检出、没有就从子仓库自己的
  * HEAD 新建（`from` 是父仓库的基准，在子仓库里没有意义）。递归层数取插件配置。
- * @param source - 组目录（源树）。
+ * @param source - 工作组的目录（源树）。
  * @param checkoutPath - 父仓库的检出目录。
  * @param branch - 父检出的分支名。
  * @param skip - 已经单独建过检出的源目录（不重复建，同一个分支不能检出两次）。
@@ -1001,7 +1001,7 @@ export async function worktreeExit(
 
 /** 对话框里一条源目录的状态。 */
 export interface WorktreeDirInfo {
-  /** 组目录别名；未绑定工作组、退回会话工作区时为 null。 */
+  /** 这条目录在工作组里的别名；未绑定工作组、退回会话工作区时为 null。 */
   readonly alias: string | null
   readonly path: string
   /** 该目录在 Git 仓库里（子目录里有独立仓库不算，那种目录不能作为父检出）。 */
@@ -1012,9 +1012,9 @@ export interface WorktreeDirInfo {
   readonly branch: string | null
   /** 会话现在就在这条目录下（或 worktree 记录里的源目录是它）。 */
   readonly current: boolean
-  /** `group` = 工作组/工作区里登记的目录；`child` = 组目录下发现的独立仓库。 */
+  /** `group` = 工作组/工作区里登记的目录；`child` = 工作组的目录下发现的独立仓库。 */
   readonly kind: 'group' | 'child'
-  /** 子仓库的父组目录；`group` 行为 null。 */
+  /** 子仓库所属的上级目录（工作组的目录之一）；`group` 行为 null。 */
   readonly parent: string | null
 }
 
@@ -1042,18 +1042,18 @@ function dirIsCurrent(cwd: string | undefined, path: string, record: WorkspaceWo
 interface DescendantRepo {
   readonly name: string
   readonly path: string
-  /** 相对组目录的路径段（检出时直接 join 到父检出下）。 */
+  /** 相对工作组的目录的路径段（检出时直接 join 到父检出下）。 */
   readonly relative: readonly string[]
-  /** 距组目录的层数（直接子目录 = 1）。 */
+  /** 距工作组的目录的层数（直接子目录 = 1）。 */
   readonly depth: number
   /** 最近一层父目录的绝对路径。 */
   readonly parentPath: string
 }
 
 /**
- * 递归发现组目录下的独立仓库（多仓库项目：组目录是父仓库，子项目各自独立）。
+ * 递归发现工作组的某条目录下的独立仓库（多仓库项目：那条目录是父仓库，子项目各自独立）。
  * 只看目录项：符号链接与 junction 不算目录，天然不会绕成环。
- * @param parent - 组目录。
+ * @param parent - 工作组的目录。
  * @param exclude - 已列出的路径键（不重复）。
  * @param depth - 最大层数（0 表示不找子仓库）。
  * @returns 独立仓库列表（浅层在前，最多 40 条）。
@@ -1096,7 +1096,7 @@ function descendantRepos(parent: string, exclude: ReadonlySet<string>, depth: nu
  * 这里只补最少的事实：在检出里给分支与源仓库（路径已经在 `working-directory:current` 里）；
  * 不在检出里但工作区有池时说明那是 worktree 目录、编辑与查询绕开它。切换动作本身只写在
  * 工具说明里，不重复进上下文。
- * @param host - 宿主面（记录、组目录、池目录）。
+ * @param host - 宿主面（记录、工作组的目录、池目录）。
  * @param session - 当前会话。
  * @returns 一行注入文本；在检出里时不再追加池说明。
  */
@@ -1107,7 +1107,7 @@ export function renderWorktreeContext(host: WorktreeHost, session: SessionLike):
     const extras = record.extras.length === 0 ? '' : `；另有 ${record.extras.length} 个仓库检出`
     return `worktree：分支 ${record.branch}（源 ${record.source}，共享 .git${extras}）`
   }
-  // 找池的目录与建检出同一份口径：组目录，未绑定时是会话所属工作区（再退当前目录）。
+  // 找池的目录与建检出同一份口径：工作组的目录，未绑定时是会话所属工作区（再退当前目录）。
   const fallback = sessionId === '' ? undefined : workspacePathOf(host, sessionId) ?? host.cwdOf(session)
   const bases = host.groupDirsOf(sessionId) ?? (fallback === undefined ? [] : [fallback])
   const pool = host.worktreeDirectoryOf()
@@ -1122,7 +1122,7 @@ export function renderWorktreeContext(host: WorktreeHost, session: SessionLike):
  * 读对话框要展示的状态。未绑定工作组的会话退回它所属工作区（或当前目录）一条，
  * 这样「工作区」与「工作组」两种形态共用同一个对话框。
  *
- * 组目录本身是仓库时，还会递归列出它下面的独立仓库（多仓库项目：`dsh-plugins` 下每个
+ * 工作组的目录本身是仓库时，还会递归列出它下面的独立仓库（多仓库项目：`dsh-plugins` 下每个
  * 插件各是一个 git，层数取插件配置）。它们只作展示、不单独勾选——建检出时会随父检出一并
  * 建出，列出来是为了让用户看清哪些仓库会跟着一起检出。
  * @param host - 宿主面。
@@ -1170,7 +1170,7 @@ export async function worktreeInfo(host: WorktreeHost, sessionId: string): Promi
       })
     }
   }
-  // 组目录下递归找独立仓库（深度取插件配置）：父检出里那些位置本来就是空的，只有
+  // 工作组的目录下递归找独立仓库（深度取插件配置）：父检出里那些位置本来就是空的，只有
   // 把它们列出来才能一起建。
   const seen = new Set(dirs.map(dir => normalizeKey(dir.path)))
   const children: DescendantRepo[] = []

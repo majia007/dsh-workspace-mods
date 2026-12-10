@@ -1,5 +1,5 @@
 // Host 装配的最小面：apply 不抛、装了 `@` 补全的包装（服务缺失时也不抛）、
-// 配置里已绑定的会话拿得到组目录候选、会话创建与工具结果只标记索引陈旧、卸载时还原宿主方法。
+// 配置里已绑定的会话拿得到工作组的目录候选、会话创建与工具结果只标记索引陈旧、卸载时还原宿主方法。
 // 假 ctx 只证明「在期望时机取了期望服务」；宿主里 cordis 的真实注入时序以真机为准。
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -64,7 +64,7 @@ async function makeHome() {
   return { home, app, api }
 }
 
-test('apply 包装 fileReferences.list：已绑定的会话拿得到组目录候选，卸载后还原', async () => {
+test('apply 包装 fileReferences.list：已绑定的会话拿得到工作组的目录候选，卸载后还原', async () => {
   const { home, app, api } = await makeHome()
   const previous = process.env['DSH_HOME']
   process.env['DSH_HOME'] = home
@@ -83,7 +83,7 @@ test('apply 包装 fileReferences.list：已绑定的会话拿得到组目录候
       { path: join(api, 'src', 'useAuth.ts').replaceAll('\\', '/'), kind: 'file' },
     ])
 
-    // 未绑定的会话不掺组目录
+    // 未绑定的会话不掺工作组的目录
     const unbound = await service.list({ session: { id: 's2', header: { cwd: app } } }, '', new AbortController().signal)
     assert.deepEqual(unbound, [{ path: 'src/main.ts', kind: 'file' }])
 
@@ -130,7 +130,7 @@ test('apply 包装 fileReferences.list：已绑定的会话拿得到组目录候
   }
 })
 
-test('apply 接线：触碰副根文件后，pre-step 把补充指令折进本步批次（reject 不消费）', async () => {
+test('apply 接线：触碰附加目录文件后，pre-step 把补充指令折进本步批次（reject 不消费）', async () => {
   const { home, app, api } = await makeHome()
   const previous = process.env['DSH_HOME']
   process.env['DSH_HOME'] = home

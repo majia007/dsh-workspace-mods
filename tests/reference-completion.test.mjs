@@ -81,7 +81,7 @@ function profile(root, extras = []) {
   return { id: 'p1', name: '一号', root, rootAlias: 'app', extras }
 }
 
-test('未归属工作组时原样返回宿主结果，不碰组目录', async () => {
+test('未归属工作组时原样返回宿主结果，不碰工作组的目录', async () => {
   const { app } = await makeTree()
   const official = [{ path: 'src/main.ts', kind: 'file' }]
   const notes = []
@@ -100,7 +100,7 @@ test('未归属工作组时原样返回宿主结果，不碰组目录', async ()
   }
 })
 
-test('空查询：宿主行在前，组目录第一层以绝对路径跟在后面', async () => {
+test('空查询：宿主行在前，工作组的目录第一层以绝对路径跟在后面', async () => {
   const { app, api } = await makeTree()
   const completion = createReferenceCompletion({ scopeFor: () => ({ cwd: app, roots: [api] }), note: () => {} })
   const service = makeService(async () => [{ path: 'src', kind: 'directory' }])
@@ -116,7 +116,7 @@ test('空查询：宿主行在前，组目录第一层以绝对路径跟在后�
   }
 })
 
-test('裸片段模糊匹配组目录里的深层文件（隐藏路径要用户主动点开才出现）', async () => {
+test('裸片段模糊匹配工作组的目录里的深层文件（隐藏路径要用户主动点开才出现）', async () => {
   const { app, api } = await makeTree()
   const completion = createReferenceCompletion({ scopeFor: () => ({ cwd: app, roots: [api] }), note: () => {} })
   const service = makeService(async () => [])
@@ -159,7 +159,7 @@ test('绝对路径查询：列该目录，越界目录不返回', async () => {
   }
 })
 
-test('相对目录查询（带 `/`）只交给宿主，不掺组目录', async () => {
+test('相对目录查询（带 `/`）只交给宿主，不掺工作组的目录', async () => {
   const { app, api } = await makeTree()
   const notes = []
   const completion = createReferenceCompletion({ scopeFor: () => ({ cwd: app, roots: [api] }), note: (...args) => notes.push(args) })
@@ -175,7 +175,7 @@ test('相对目录查询（带 `/`）只交给宿主，不掺组目录', async (
   }
 })
 
-test('组目录这一侧抛错时宿主结果照常返回，并记一条诊断', async () => {
+test('工作组的目录这一侧抛错时宿主结果照常返回，并记一条诊断', async () => {
   const { app } = await makeTree()
   const notes = []
   const completion = createReferenceCompletion({
@@ -195,7 +195,7 @@ test('组目录这一侧抛错时宿主结果照常返回，并记一条诊断',
   }
 })
 
-test('宿主这一侧抛错时组目录结果照常返回，并记一条诊断', async () => {
+test('宿主这一侧抛错时工作组的目录结果照常返回，并记一条诊断', async () => {
   const { app, api } = await makeTree()
   const notes = []
   const completion = createReferenceCompletion({ scopeFor: () => ({ cwd: app, roots: [api] }), note: (...args) => notes.push(args) })
@@ -296,13 +296,13 @@ test('同一补全范围的多个会话共享一棵索引：第二个会话不�
   }
 })
 
-test('扫描不重复收录会话工作目录里的文件（工作目录在组目录之内时）', async () => {
+test('扫描不重复收录会话工作目录里的文件（工作目录在工作组的目录之内时）', async () => {
   const { base, app, api } = await makeTree()
   const completion = createReferenceCompletion({ scopeFor: () => ({ cwd: app, roots: [base] }), note: () => {} })
   const service = makeService(async () => [])
   const restore = completion.install(service)
   try {
-    // 组目录是工作目录的父目录：工作目录那一支归宿主索引，这一侧不再收录。
+    // 工作组的目录是工作目录的父目录：工作目录那一支归宿主索引，这一侧不再收录。
     const rows = await service.list({ session: { id: 's1' } }, 'main', new AbortController().signal)
     assert.equal(rows.some(row => row.path.startsWith(slash(app))), false, '工作目录子树不该出现')
     const siblings = await service.list({ session: { id: 's1' } }, 'auth', new AbortController().signal)
@@ -383,14 +383,14 @@ test('合并后统一截取到 20 条：宿主行优先保留', async () => {
   try {
     const rows = await service.list({ session: { id: 's1' } }, 'f', new AbortController().signal)
     assert.equal(rows.length, REFERENCE_MAX_RESULTS)
-    assert.deepEqual(rows, official, '截取从合并后的头部开始，宿主行不被组目录挤掉')
+    assert.deepEqual(rows, official, '截取从合并后的头部开始，宿主行不被工作组的目录挤掉')
   } finally {
     restore()
     await rm(base, { recursive: true, force: true })
   }
 })
 
-test('空查询按根目录均分配额：第一个大目录不会吃满第一屏', async () => {
+test('空查询按目录均分配额：第一个大目录不会吃满第一屏', async () => {
   const base = await makeBase()
   const first = join(base, 'first')
   const second = join(base, 'second')

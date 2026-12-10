@@ -41,7 +41,7 @@ function CopyGlyph(): ReactElement {
 }
 
 /**
- * 一条源目录行：组目录可选（多选时带自绘勾选框），子仓库随父检出一并建、只作展示。
+ * 一条源目录行：工作组的目录可选（多选时带自绘勾选框），子仓库随父检出一并建、只作展示。
  *
  * 分支名独占一行、旁边一个复制按钮（批量建同名检出时直接用），仓库根退到分支名的
  * `title` 里——路径与别名会把行撑成三行，实际只需要「这是哪个仓库、在哪个分支」。
@@ -134,7 +134,7 @@ export function WorktreeDialog(): ReactElement | null {
     setSelected(new Set(pending.sources))
     setName(pending.name ?? '')
   }, [ui.open, pending])
-  // 打开或数据到达时给一个默认选中：第一条「可建且不在当前」的组目录（子仓库不可选）。
+  // 打开或数据到达时给一个默认选中：第一条「可建且不在当前」的目录（子仓库不可选）。
   useEffect(() => {
     if (!ui.open || ui.info === null) return
     setSelected((previous) => {

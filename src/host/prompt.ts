@@ -1,5 +1,5 @@
 /**
- * 多根工作区配置的模型侧文本（Host 侧）。
+ * 工作组配置的模型侧文本（Host 侧）。
  *
  * 注入点为运行时上下文（`systemPrompt.context`），与 `working-directory:current`
  * 同层：它进的是每个请求的 user 角色快照，不改进系统提示前缀，所以改配置不会
@@ -49,16 +49,15 @@ export function renderProfileContext(profile: WorkspaceProfile, cwd?: string): s
     { alias: profile.rootAlias, path: profile.root },
     ...profile.extras.map(extra => ({ alias: extra.alias, path: extra.path })),
   ]
-  // 单目录组也会走到这里（会话 cd 到组外）：不能写成「多个根目录」。
-  const header = dirs.length > 1
-    ? `工作区「${profile.name}」包含多个根目录`
-    : `工作区「${profile.name}」的根目录`
+  // 标题固定叫「工作组」：叫「工作区」会与宿主的单目录工作区同名（模型会把工作组名填进
+  // session_create 的 workspace）；不写目录数量，单目录的工作组（会话 cd 到工作组外）也成立。
+  const header = `工作组「${profile.name}」的目录`
   const lines = [
     cwd === undefined ? `${header}：` : `${header}（当前工作目录：${cwd}）：`,
     ...dirs.map(dir => {
       const current = cwd !== undefined && sameDirectory(dir.path, cwd)
       // worktree 会话的 cwd 落在源仓库之下：标出「在其下」，避免模型以为自己不在任何
-      // 组目录里（worktree 检出不在目录表上，只标相等会漏掉这一层归属）。
+      // 工作组的目录里（worktree 检出不在目录表上，只标相等会漏掉这一层归属）。
       const below = !current && cwd !== undefined && insideDirectory(cwd, dir.path)
       const mark = current ? '（当前工作目录）' : below ? '（当前工作目录在其下）' : ''
       return `- ${dir.alias} → ${dir.path}${mark}`

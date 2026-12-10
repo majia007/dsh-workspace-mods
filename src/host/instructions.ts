@@ -1,5 +1,5 @@
 /**
- * 工作组副目录的工作区指令补充（Host 侧）。
+ * 工作组附加目录的工作区指令补充（Host 侧）。
  *
  * 宿主的 `agent-instructions` 把「项目指令链」定义成**从项目根到会话工作目录**的祖先链，
  * 触碰发现也只在工作目录的后代里展开（`descendantDirsBetween` 对 `..` 直接返回空）。
@@ -8,13 +8,13 @@
  *
  * 本模块补这一块，规则按工作组的语义扩展、不碰宿主：
  *
- * - **只在触碰时发现**：不预载。`read`/`write`/`edit` 第一次碰到某个副根下的文件，
- *   才扫「该副根自己的项目根 → 触碰目录」这条链（项目根各自找 `.git`，且不越出该副根）。
+ * - **只在触碰时发现**：不预载。`read`/`write`/`edit` 第一次碰到某个附加目录下的文件，
+ *   才扫「该附加目录自己的项目根 → 触碰目录」这条链（项目根各自找 `.git`，且不越出该附加目录）。
  * - **交给宿主的边界不重复**：与工作目录有包含关系的目录（工作目录本身、其祖先、其后代）
  *   一律跳过——宿主的项目链已经覆盖，重复注入会让同一份文件出现两次。
  * - **预算复用宿主配置**：每次注入前从 loader 读 `@deepseek-ai/dsh-agent-instructions`
- *   行的 `maxBytes`/`maxSourceBytes`；读不到就不做任何预算裁剪。预算按**每个副根本次下发的
- *   那一段**计（渲染后的整条消息），所以副根之间不会互相挤占；取舍与宿主同一套——先从最
+ *   行的 `maxBytes`/`maxSourceBytes`；读不到就不做任何预算裁剪。预算按**每个附加目录本次下发的
+ *   那一段**计（渲染后的整条消息），所以附加目录之间不会互相挤占；取舍与宿主同一套——先从最
  *   宽泛的开始整份省略，只剩最具体的一份仍放不下才截断它。
  * - **只下发变化**：内容没变的文件不重发；比较口径是去掉首尾空白后的指纹，纯排版改动不产生
  *   「已更新」。被预算省略的不进记账，下次触碰放得下时补发；预算标记只在裁剪结果变化时补发。
@@ -25,7 +25,7 @@
  *   没有行内截断），且那次读取仍在可见面里时，同一份内容不再重复下发。只读了一段、行被截断、
  *   读完之后文件又改过都不算——判据取自 `read` 落在 `tool/result` 事件 `meta` 里的结构化窗口。
  *   此项没有配置项，始终生效。
- * - **完整路径**：副根不在会话工作目录的投影根下，相对路径没有稳定含义，所以显示
+ * - **完整路径**：附加目录不在会话工作目录的投影根下，相对路径没有稳定含义，所以显示
  *   与 scope 都用绝对路径（工作组的提示段本来也要求跨目录用绝对路径）。
  *
  * 注入走 `agent/pre-step`（折进本步的批次，下一步立刻可见），消息是普通带来源的
@@ -100,7 +100,7 @@ export interface InstructionSupplementOptions {
   budget?(): InstructionBudget
 }
 
-/** 一次触碰：副根（用户授权的范围）与被触碰文件所在目录。 */
+/** 一次触碰：附加目录（用户授权的范围）与被触碰文件所在目录。 */
 interface PendingTouch {
   readonly root: string
   readonly dir: string
@@ -125,11 +125,11 @@ interface SeenFile {
 /** 一个会话的补充状态。 */
 interface SessionState {
   pending: PendingTouch[]
-  /** 已发现过的目录，按副根（规范化键）分组。 */
+  /** 已发现过的目录，按附加目录（规范化键）分组。 */
   dirs: Map<string, Set<string>>
   /** 已下发（进过模型上下文）文件的绝对路径 → 内容摘要；被预算省略的不在这里。 */
   seen: Map<string, SeenFile>
-  /** 每个副根（规范化键）最近一次下发的预算标记；没有需要告知的裁剪时没有条目。 */
+  /** 每个附加目录（规范化键）最近一次下发的预算标记；没有需要告知的裁剪时没有条目。 */
   markers: Map<string, string>
 }
 
@@ -142,7 +142,7 @@ export interface ComposedSupplement {
 
 /** 对外面。 */
 export interface InstructionSupplement {
-  /** 记录一次文件触碰；不在任何副根里、或与工作目录有包含关系时忽略。 */
+  /** 记录一次文件触碰；不在任何附加目录里、或与工作目录有包含关系时忽略。 */
   touch(agent: InstructionAgentLike, rawPath: string): void
   /** 结算该会话的待处理触碰；没有待处理时返回 `undefined`。 */
   compose(agent: InstructionAgentLike, signal?: AbortSignal): Promise<ComposedSupplement | undefined>
@@ -181,13 +181,13 @@ async function exists(path: string): Promise<boolean> {
 }
 
 /**
- * 在副根内找该目录所属的项目根：从触碰目录向上找第一个含 `.git` 的目录。
+ * 在附加目录内找该目录所属的项目根：从触碰目录向上找第一个含 `.git` 的目录。
  *
- * 不越出副根：副根可能是某个仓库的子目录，越过它就会把用户没授权的祖先目录
+ * 不越出附加目录：附加目录可能是某个仓库的子目录，越过它就会把用户没授权的祖先目录
  * 拉进指令链（`AGENTS.md` 是模型可见输入，范围只由用户显式绑定的目录决定）。
  * @param dir - 触碰文件所在目录（必须位于 `root` 内）。
- * @param root - 用户授权的副根。
- * @returns 该项目根；副根内没有 `.git` 时用副根本身。
+ * @param root - 用户授权的附加目录。
+ * @returns 该项目根；附加目录内没有 `.git` 时用附加目录本身。
  */
 async function projectRootWithin(dir: string, root: string): Promise<string> {
   let current = resolve(dir)
@@ -264,7 +264,7 @@ function frameText(body: string): string {
 /**
  * 渲染一个文件的正文段（首次发现的完整段）。
  * @param file - 已读文件。
- * @param root - 该文件所属的副根（说明段用）。
+ * @param root - 该文件所属的附加目录（说明段用）。
  * @returns 段文本。
  */
 function sectionText(file: LoadedFile, root: string): string {
@@ -278,7 +278,7 @@ function sectionText(file: LoadedFile, root: string): string {
   ].join('\n')
 }
 
-/** 一个副根本次下发的正文：预算标记（若有）与各文件段，段间空一行。 */
+/** 一个附加目录本次下发的正文：预算标记（若有）与各文件段，段间空一行。 */
 function rootBatchText(kept: readonly LoadedFile[], root: string, marker: string): string {
   return [marker, ...kept.map(file => sectionText(file, root))].filter(block => block !== '').join('\n\n')
 }
@@ -298,7 +298,7 @@ interface BudgetResult {
 }
 
 /**
- * 按字节预算裁剪一个副根**本次要下发**的文件，取舍与宿主同一套：
+ * 按字节预算裁剪一个附加目录**本次要下发**的文件，取舍与宿主同一套：
  *
  * 1. 全部放得下就全发；
  * 2. 否则从最宽泛的开始逐份整份省略，直到余下的放得下——宁可不发宽泛的，也不留半份；
@@ -308,7 +308,7 @@ interface BudgetResult {
  * 预算按渲染后的整条消息计（外壳、标记、段头都算），所以结果一定不超过 `maxBytes`。
  * 被省略的文件不进记账（见 `compose`），之后的触碰放得下时会补发。
  * @param files - 本次要下发的文件，从宽泛到具体。
- * @param root - 文件所属的副根（段头说明用）。
+ * @param root - 文件所属的附加目录（段头说明用）。
  * @param maxBytes - 预算；`undefined` 表示不裁剪。
  * @returns 实际保留的文件与预算诊断。
  */
@@ -365,7 +365,7 @@ function budgetMarker(
 /**
  * 扫描一条链上所有存在的指令文件。
  * @param chain - 从项目根到叶子目录。
- * @param root - 该链所属的副根。
+ * @param root - 该链所属的附加目录。
  * @param maxSourceBytes - 单文件读取上限；`undefined` 表示不限制。
  * @returns 文件，从宽泛到具体。
  */
@@ -526,7 +526,7 @@ export function createInstructionSupplement(options: InstructionSupplementOption
   }
 
   /**
-   * 该会话可补充的副根：目录集合里与工作目录**没有**包含关系的那几条，保持配置顺序。
+   * 该会话可补充的附加目录：目录集合里与工作目录**没有**包含关系的那几条，保持配置顺序。
    * 与工作目录有包含关系的一端由宿主的项目链负责，重复处理会让同一文件出现两次。
    */
   const supplementRoots = (session: InstructionSessionLike, cwd: string): string[] => {
@@ -614,7 +614,7 @@ export function createInstructionSupplement(options: InstructionSupplementOption
     const nextSeen = new Map<string, SeenFile>()
     const nextMarkers = new Map(state.markers)
     for (const key of [...nextMarkers.keys()]) {
-      // 配置里已经不含的副根，它的标记记账一并丢掉。
+      // 配置里已经不含的附加目录，它的标记记账一并丢掉。
       if (!knownRoots.has(key)) nextMarkers.delete(key)
     }
 

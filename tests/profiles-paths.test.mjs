@@ -17,7 +17,7 @@ test('路径比较：POSIX 大小写敏感，反斜杠是普通字符', () => {
   assert.equal(samePath('/work/a\\b', '/work/a\\B'), false)
 })
 
-test('工作组目录集合的包含判定只看相等，不看子目录', () => {
+test('工作组的目录集合的包含判定只看相等，不看子目录', () => {
   const profile = {
     root: 'D:\\work\\alpha',
     extras: [{ alias: 'harness', path: 'D:\\ide\\harness' }],

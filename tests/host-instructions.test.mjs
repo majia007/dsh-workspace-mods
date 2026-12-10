@@ -1,4 +1,4 @@
-// 工作组副目录的 AGENTS.md 补充：首次触碰才发现、与工作目录有包含关系的目录跳过、
+// 工作组附加目录的 AGENTS.md 补充：首次触碰才发现、与工作目录有包含关系的目录跳过、
 // 预算复用宿主 agent-instructions 行的配置（读不到不裁剪；按本次下发的整条消息计、
 // 只随裁剪结果变化下发一次）、内容变化/删除出通知、压缩后按可见性补发、比较忽略首尾空白、
 // 模型完整读过同一份内容时不再注入（压缩掉读取证据后照常注入）。
@@ -85,7 +85,7 @@ function readEvent(path, text, { offset = 1, lines, totalLines, isError = false 
   }
 }
 
-test('首次触碰副根文件时，从该副根自己的项目根发现整条链', async () => {
+test('首次触碰附加目录文件时，从该附加目录自己的项目根发现整条链', async () => {
   const home = await mkdtemp(join(tmpdir(), 'dshws-instr-'))
   try {
     const work = join(home, 'work')
@@ -246,7 +246,7 @@ test('比较口径忽略首尾空白：只改排版不重发，改内容才出 U
   }
 })
 
-test('模型已完整读过副根的 AGENTS.md：同一份内容不再注入', async () => {
+test('模型已完整读过附加目录的 AGENTS.md：同一份内容不再注入', async () => {
   const { home, work, extra } = await flatFixture('规则')
   try {
     const target = join(extra, 'a.ts')
@@ -348,7 +348,7 @@ test('与工作目录有包含关系的目录交给宿主：不记录也不注�
   }
 })
 
-/** 两层副根：`extra/AGENTS.md` 与 `extra/src/AGENTS.md` 各 400 字节，`src` 下有一个源文件。 */
+/** 两层附加目录：`extra/AGENTS.md` 与 `extra/src/AGENTS.md` 各 400 字节，`src` 下有一个源文件。 */
 async function budgetFixture() {
   const home = await mkdtemp(join(tmpdir(), 'dshws-instr-'))
   const work = join(home, 'work')
@@ -362,7 +362,7 @@ async function budgetFixture() {
   return { home, work, extra }
 }
 
-/** 单层副根：只有 `extra/AGENTS.md`（内容由调用方给）与 `extra/a.ts`。 */
+/** 单层附加目录：只有 `extra/AGENTS.md`（内容由调用方给）与 `extra/a.ts`。 */
 async function flatFixture(content) {
   const home = await mkdtemp(join(tmpdir(), 'dshws-instr-'))
   const work = join(home, 'work')
@@ -569,14 +569,14 @@ test('相对路径按会话工作目录解析；非触碰工具与坏参数被�
 
     const instructions = supplement({ cwd: work, dirs: [work, extra], budget: {} })
     const agent = { session: session('s1', work) }
-    // 相对路径按会话工作目录解析：`../extra/a.ts` 解析到副根里，命中。
+    // 相对路径按会话工作目录解析：`../extra/a.ts` 解析到附加目录里，命中。
     instructions.touch(agent, join('..', 'extra', 'a.ts'))
     const composed = await instructions.compose(agent)
-    assert.ok(composed.message, '相对路径解析后落在副根里应命中')
+    assert.ok(composed.message, '相对路径解析后落在附加目录里应命中')
     assert.match(textOf(composed.message), /规则/)
     composed.commit()
 
-    // `a.ts` 解析成工作目录里的文件，不属于任何副根。
+    // `a.ts` 解析成工作目录里的文件，不属于任何附加目录。
     instructions.touch(agent, 'a.ts')
     assert.equal(await instructions.compose(agent), undefined)
 

@@ -1,8 +1,8 @@
 /**
- * 多根工作区配置的 Host 运行时：把配置解析成「本会话该用哪份」、把配置里的目录
+ * 工作组配置的 Host 运行时：把配置解析成「本会话该用哪份」、把配置里的目录
  * 注册成会话级可写根，并在配置变化或工作目录变化后刷新两者。
  *
- * **目录集合对称**：绑定时只要求工作组目录集合包含会话所属工作区（`profiles.ts`
+ * **目录集合对称**：绑定时只要求工作组的目录集合包含会话所属工作区（`profiles.ts`
  * 的 `profileContainsDirectory`），所以会话的工作区可以是主目录，也可以是任意附加
  * 目录。可写根因此登记「除会话当前工作目录之外的每一条目录」，不再只登记 extras
  * ——否则命中的是附加目录时，主目录既不是工作目录、也没登记，`workspace-write`
@@ -255,7 +255,7 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
   }
 
   /**
-   * 该会话 worktree 记录里的附加检出目录（多选时其余仓库的检出）。它们既不是组目录、
+   * 该会话 worktree 记录里的附加检出目录（多选时其余仓库的检出）。它们既不是工作组的目录、
    * 也不是会话 cwd，所以要单独并进可写根与 `@` 补全。
    */
   const worktreeExtrasOf = (sessionId: string | undefined): string[] => {
@@ -371,7 +371,7 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
       if (profile === undefined) return ''
       const cwd = cwdOf(session)
       const text = renderProfileContext(profile, cwd)
-      // 多选建出的附加检出不在组目录表里：单独列一行，否则模型只看到主仓库的检出，
+      // 多选建出的附加检出不在工作组的目录表里：单独列一行，否则模型只看到主仓库的检出，
       // 跨仓库改动会写回源目录。
       const record = store.state.worktrees?.[sessionIdOf(session) ?? '']
       if (record === undefined || record.extras.length === 0) return text

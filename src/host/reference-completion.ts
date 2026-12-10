@@ -5,7 +5,7 @@
  * （`docs/subsystems/session-reference.md` 的 `ctx.fileReferences`）只有 `list`，
  * 没有「加根」的入口；同名服务也不能由第二个插件重新 provide（cordis 对已注册的
  * 服务直接抛 `service "…" has been registered at …`）。所以这里**包装**现有服务实例的
- * `list`：先跑宿主自己的结果，再并上组目录的候选，任一侧失败只丢那一侧。
+ * `list`：先跑宿主自己的结果，再并上工作组的目录的候选，任一侧失败只丢那一侧。
  *
  * 服务实例经 `ctx.get` 拿到的是 cordis 的 traceable proxy（每次访问新建一个，`ctx`
  * 与拦截元数据由它转发），所以方法必须落到 proxy 背后的真实实例上，否则下一次
@@ -13,7 +13,7 @@
  * `symbols.original`，见 checkout `vendor/cordis/src/utils.ts`）。还原时只在我们的包装
  * 仍然在位时写回，避免把别人（或宿主的下一版）盖上去的方法抹掉。
  *
- * 失败隔离不是防御性洁癖：`@` 补全是每敲一个字符跑一次的路径，组目录被删、权限不足、
+ * 失败隔离不是防御性洁癖：`@` 补全是每敲一个字符跑一次的路径，工作组的目录被删、权限不足、
  * 盘符掉线都可能发生，不能让工作目录内的补全跟着一起消失。
  *
  * 索引按补全范围缓存（绑定同一工作组的多个会话共享一棵），作废只标记：旧值继续应答、
@@ -79,7 +79,7 @@ interface SettledIndex {
  * 一个补全范围的索引缓存：已结算条目 + 一次共享重建。
  *
  * 与宿主 `WorkspaceFileSearch` 同一取舍：作废只加计数、不丢旧值，下一次查询先用旧值
- * 应答、重建放后台。没有 TTL：外部程序改的组目录要等同一补全范围内任一会话的
+ * 应答、重建放后台。没有 TTL：工作组里由外部程序改动的目录要等同一补全范围内任一会话的
  * `tool/result`，或会话创建/恢复的标记才可见，与宿主对非本会话改动的处理一致。
  */
 interface ScopeIndex {
@@ -175,7 +175,7 @@ export function createReferenceCompletion(options: ReferenceCompletionOptions): 
     return Promise.resolve(settled.entries)
   }
 
-  /** 组目录这一侧：空查询列第一层，绝对路径查询列该目录，带 `/` 的相对查询交给宿主，其余模糊搜。 */
+  /** 工作组的目录这一侧：空查询列第一层，绝对路径查询列该目录，带 `/` 的相对查询交给宿主，其余模糊搜。 */
   const extraCandidates = async (
     agent: ReferenceAgentLike | undefined,
     query: string,
@@ -241,9 +241,9 @@ export function createReferenceCompletion(options: ReferenceCompletionOptions): 
 }
 
 /**
- * 补全范围的缓存键：工作目录 + 组目录集合，按平台归一大小写与分隔符。
+ * 补全范围的缓存键：工作目录 + 工作组的目录集合，按平台归一大小写与分隔符。
  *
- * 键只看范围、不看会话：绑定同一个工作组的多个会话共享同一棵索引——组目录通常很大，
+ * 键只看范围、不看会话：绑定同一个工作组的多个会话共享同一棵索引——工作组的目录通常很大，
  * 每个会话各扫一遍纯属浪费。Windows 下同一目录的两种写法不该算两棵树。
  * @param scope - 一次补全的范围。
  * @returns 稳定键。
@@ -321,9 +321,9 @@ function asCandidates(value: unknown): readonly ReferenceCandidate[] {
 }
 
 /**
- * 合并两批候选：宿主自己的在前（相对路径最好用），组目录的在后，按路径去重后统一截取。
+ * 合并两批候选：宿主自己的在前（相对路径最好用），工作组的目录候选在后，按路径去重后统一截取。
  *
- * 两批各自有配额，合并后不截会出一份 40 条的菜单；没有并入组目录候选时原样返回
+ * 两批各自有配额，合并后不截会出一份 40 条的菜单；没有并入工作组的目录候选时原样返回
  * 宿主结果——未归属工作组的会话（以及纯工作目录查询）与安装前完全一致，宿主配置的
  * `maxResults` 也照旧生效。
  */

@@ -1,4 +1,4 @@
-// 多根工作区运行时的行为：绑定判据（组目录包含会话工作区）、已归属拒绝改绑（失效绑定可直接覆盖）、
+// 工作组运行时的行为：绑定判据（工作组的目录包含会话工作区）、已归属拒绝改绑（失效绑定可直接覆盖）、
 // 工作区不可解析时信任绑定、目录集合对称（会话工作区是附加目录时主目录也登记）、
 // 提示的别名表覆盖组里每条目录并标出当前工作目录、保存冲突先报后确认解绑。
 // 归属不依赖会话创建事件（`sessions.create` 会复用空白会话，那条路径没有 `agent/created`）。
@@ -236,7 +236,7 @@ test('绑定判据：目录集合必须包含会话工作区，且已归属的�
   })
   const runtime = createProfileRuntime(ctx, store, () => {})
 
-  // 工作区不在该组目录里：拒绝（未归属的会话）
+  // 工作区不在该组的目录里：拒绝（未归属的会话）
   const mismatch = runtime.bind('s9', 'p2')
   assert.equal(mismatch.ok, false)
   assert.match(mismatch.error, /不在这份工作组的目录里/)
@@ -324,7 +324,7 @@ test('提示文本的别名表覆盖每条目录、只标注当前工作目录�
   assert.match(fromRoot, /提到不在当前工作目录下的目录时/)
 })
 
-test('单目录组不写成「包含多个根目录」', () => {
+test('单目录的工作组也写成「工作组…的目录」', () => {
   const ctx = makeCtx({ workspaces: [{ path: 'D:\\work\\alpha', sessionIds: ['s1'] }] })
   const store = makeStore({
     version: 2,
@@ -334,12 +334,12 @@ test('单目录组不写成「包含多个根目录」', () => {
   const runtime = createProfileRuntime(ctx, store, () => {})
 
   const text = runtime.contextFor(session('s1', 'D:\\elsewhere'))
-  assert.match(text, /工作区「单目录」的根目录（当前工作目录：D:\\elsewhere）/)
+  assert.match(text, /工作组「单目录」的目录（当前工作目录：D:\\elsewhere）/)
   assert.match(text, /- alpha → D:\\work\\alpha/)
   assert.match(text, /提到不在当前工作目录下的目录时/)
 })
 
-test('单目录组且工作目录就是该目录：别名照常告知，不下发解析纪律', () => {
+test('单目录的工作组且工作目录就是该目录：别名照常告知，不下发解析纪律', () => {
   const ctx = makeCtx({ workspaces: [{ path: 'D:\\work\\alpha', sessionIds: ['s1'] }] })
   const store = makeStore({
     version: 2,

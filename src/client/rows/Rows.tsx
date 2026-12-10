@@ -232,7 +232,7 @@ type ProjectRowItemProps = {
   onMarkRead?: (() => void) | undefined
   /** Present only for real Workspace rows in the grouped view. */
   drag?: WorkspaceRowDragProps | undefined
-  /** 该目录解析到的多根工作区配置；没有配置的目录为 undefined。 */
+  /** 该目录解析到的工作组配置；没有配置的目录为 undefined。 */
   profile?: ProjectRowProfile | undefined
   /** Host account home; POSIX home-rooted hover paths display as `~`. */
   home?: string | undefined

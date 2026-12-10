@@ -1,5 +1,5 @@
 /**
- * 多根工作区配置（Host 侧纯逻辑）。
+ * 工作组配置（Host 侧纯逻辑）。
  *
  * 一份配置（界面上叫「工作组」）= 自定名称 + 一组目录，每个目录都有别名，其中一个是
  * 主目录（「从工作组新建会话」的落地目录）。名称与目录名脱钩：同一主目录可以有多份
@@ -27,7 +27,7 @@ export interface WorkspaceExtra {
   readonly path: string
 }
 
-/** 一份多根工作区配置。 */
+/** 一份工作组配置。 */
 export interface WorkspaceProfile {
   /** 稳定 id，与路径和名称都无关（改名、移动目录都不换 id）。 */
   readonly id: string

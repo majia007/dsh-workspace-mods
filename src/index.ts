@@ -85,7 +85,7 @@ export function apply(ctx: Context): void {
   store.load()
   const runtime = createProfileRuntime(ctx, store, note)
 
-  // 副目录的工作区指令：宿主的项目指令链以会话工作目录为界，工作组里与工作目录无包含
+  // 附加目录的工作区指令：宿主的项目指令链以会话工作目录为界，工作组里与工作目录无包含
   // 关系的目录不在界内，由这里在首次触碰时补充（规则与预算口径见 host/instructions.ts）。
   const instructions = createInstructionSupplement({
     directoriesFor: session => {
@@ -97,7 +97,7 @@ export function apply(ctx: Context): void {
     budget: () => readHostInstructionBudget(ctx),
   })
 
-  // 对外只读服务：会话绑定的工作组目录集合 + 变更通知。消费方（把组目录并进
+  // 对外只读服务：会话绑定的工作组的目录集合 + 变更通知。消费方（把工作组的目录并进
   // command/skill 收集面的插件）按需 `ctx.inject` 等它出现；服务缺失时各自退化为
   // 只扫会话工作目录。只交解析结果，不暴露存取——绑定规则仍只有本插件一份。
   ctx.provide('workspaceGroups', runtime.groups())
@@ -253,7 +253,7 @@ export function apply(ctx: Context): void {
       const session = (context.agent as AgentLike | undefined)?.session
       if (session === undefined || session === null) return ''
       const target = session as SessionLike
-      // 工作组别名表之外再补一行 worktree 状态：别名表按组目录渲染，看不出会话其实在各检出里。
+      // 工作组别名表之外再补一行 worktree 状态：别名表按工作组的目录渲染，看不出会话其实在各检出里。
       const parts = [runtime.contextFor(target), renderWorktreeContext(worktreeHost, target)]
       const sessionId = typeof target.id === 'string' ? target.id : ''
       const notice = sessionId === '' ? undefined : missingNotices.get(sessionId)

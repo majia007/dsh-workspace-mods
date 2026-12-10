@@ -1,5 +1,5 @@
 /**
- * 多根工作区配置的磁盘存取（Host 侧）。
+ * 工作组配置的磁盘存取（Host 侧）。
  *
  * 状态落在 `$DSH_HOME/workspace-sidebar.json`（`DSH_HOME` 未设置时用 `~/.dsh`），
  * 与侧栏的浏览器存储键无关：后者只存视图状态，配置必须让 Host 在装配时读到。

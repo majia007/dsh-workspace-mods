@@ -136,11 +136,11 @@ async function runWorktreeMutation(body: Record<string, unknown>): Promise<strin
 }
 
 /**
- * 为选中的源目录各建一个同分支检出并迁移会话（主检出 = 组主目录优先）。
+ * 为选中的源目录各建一个同分支检出并迁移会话（主检出优先取主目录）。
  *
  * `defer` 时只把意图记进页面内存（不发请求）：发送第一条消息前由
  * `installPendingPromptTrigger` 调创建路由，再把 cwd 交回本轮请求。
- * @param sources - 组目录绝对路径（至少一条）。
+ * @param sources - 工作组的目录绝对路径（至少一条）。
  * @param name - 统一分支名；空串表示由宿主生成。
  * @param options - `defer` 表示只记录意图，发送第一条消息前才创建。
  * @returns 失败原文（成功为 null）。

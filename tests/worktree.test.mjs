@@ -59,7 +59,7 @@ async function withRoot(prefix, run) {
 
 /**
  * 假宿主：workingDirectory / agents / sessionController / workspaceRegistry 按最小面桩出。
- * @param options.dirs - 绑定工作组的组目录；undefined 表示未绑定（退回工作区注册表，再退当前目录）。
+ * @param options.dirs - 绑定工作组时的目录集合；undefined 表示未绑定（退回工作区注册表，再退当前目录）。
  * @param options.cwd - 会话当前工作目录。
  * @param options.registry - 宿主工作区注册表（会话所属工作区）。
  * @param options.status - 会话 Agent 的状态。
@@ -426,7 +426,7 @@ test('worktreeInfo：未绑定工作组时退回会话工作区一条', async ()
   })
 })
 
-test('worktreeInfo：组目录下的独立仓库按配置深度递归列出（默认 3 层）', async () => {
+test('worktreeInfo：工作组的目录下的独立仓库按配置深度递归列出（默认 3 层）', async () => {
   await withRoot('dshwm-wt-child-info-', async (root) => {
     const parent = join(root, 'parent')
     const pkg = join(parent, 'pkg-a')
@@ -544,7 +544,7 @@ test('同一仓库的多条目录只建一条检出：留会话当前所在的�
     const web = join(repo, 'packages', 'web')
     await mkdir(web, { recursive: true })
     initRepo(repo)
-    // 组主目录和它的子目录各登记了一个别名：同在一个仓库里，一个分支只能检出一次。
+    // 主目录和它的子目录各登记了一个别名：同在一个仓库里，一个分支只能检出一次。
     const { host } = makeHost({ cwd: web, dirs: [repo, web] })
     const picked = await worktreeIntoMany(host, SESSION_ID, { sources: [repo, web], name: 'dev' }, exec())
     assert.deepEqual(picked.failures, [])
@@ -552,7 +552,7 @@ test('同一仓库的多条目录只建一条检出：留会话当前所在的�
     assert.equal(sameDir(picked.primary.source, web), true, '迁回源目录时回到会话出发的那条')
     assert.equal(sameDir(picked.primary.path, join(repo, POOL, 'dev')), true)
 
-    // 省略 source（组里每个仓库各一条）同样只有一条；会话不在任何一条上时留组主目录。
+    // 省略 source（组里每个仓库各一条）同样只有一条；会话不在任何一条上时留主目录。
     const { host: byDefault } = makeHost({ cwd: root, dirs: [repo, web] })
     const result = await worktreeIntoMany(byDefault, SESSION_ID, { sources: [], name: 'dev' })
     assert.equal(sameDir(result.primary.source, repo), true)

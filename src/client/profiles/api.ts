@@ -1,5 +1,5 @@
 /**
- * 多根工作区配置的浏览器端数据面。
+ * 工作组配置的浏览器端数据面。
  *
  * 配置的真源在 Host（`$DSH_HOME/workspace-sidebar.json`），这里只做 HTTP 调用的封装：
  * GET 读快照、POST 写一次变更并拿回最新快照。错误统一抛 `Error(message)`，由对话框
@@ -53,7 +53,7 @@ export interface WorktreeRecordView {
 
 /** 对话框里一条源目录的状态。 */
 export interface WorktreeDirView {
-  /** 组目录别名；未绑定工作组时为 null。 */
+  /** 这条目录在工作组里的别名；未绑定工作组时为 null。 */
   readonly alias: string | null
   readonly path: string
   /** 该目录在 Git 仓库里（子目录里有独立仓库不算）。 */
@@ -64,9 +64,9 @@ export interface WorktreeDirView {
   readonly branch: string | null
   /** 会话现在就在这条目录下。 */
   readonly current: boolean
-  /** `group` = 工作组/工作区里登记的目录；`child` = 组目录下发现的独立仓库。 */
+  /** `group` = 工作组/工作区里登记的目录；`child` = 工作组的目录下发现的独立仓库。 */
   readonly kind: 'group' | 'child'
-  /** 子仓库的父组目录；`group` 行为 null。 */
+  /** 子仓库所属的上级目录（工作组的目录之一）；`group` 行为 null。 */
   readonly parent: string | null
 }
 
@@ -206,7 +206,7 @@ export async function mutateProfiles(body: Record<string, unknown>): Promise<Pro
 }
 
 /**
- * 读一个会话的 worktree 对话框数据（组目录可建性、当前记录、实际池目录）。
+ * 读一个会话的 worktree 对话框数据（工作组的目录可建性、当前记录、实际池目录）。
  * @param sessionId - 目标会话。
  * @returns 对话框数据。
  */

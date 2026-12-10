@@ -75,7 +75,7 @@ export function createSessionWorktreeTool(host: WorktreeHost): ToolDefinition<Se
         },
         source: {
           type: 'string',
-          description: '可用目录的绝对路径（绑定工作组的组目录，或未绑定时的工作区目录）；省略时取该会话全部可用的 Git 仓库目录（工作组里每个仓库各一条，子仓库随父检出自动跟随）。',
+          description: '可用目录的绝对路径（绑定工作组时取工作组的目录，未绑定时取工作区目录）；省略时取该会话全部可用的 Git 仓库目录（工作组里每个仓库各一条，子仓库随父检出自动跟随）。',
         },
         name: {
           type: 'string',

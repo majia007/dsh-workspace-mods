@@ -1,4 +1,4 @@
-// 多根工作区配置的纯逻辑：路径包含与同目录判定、会话解析（只认显式绑定）、输入校验、
+// 工作组配置的纯逻辑：路径包含与同目录判定、会话解析（只认显式绑定）、输入校验、
 // 状态归一化（含 v1 迁移）与增删改。直读 src（Node 类型擦除），不依赖构建产物。
 import test from 'node:test'
 import assert from 'node:assert/strict'
