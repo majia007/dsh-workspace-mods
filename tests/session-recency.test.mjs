@@ -1,5 +1,5 @@
 // Session recency, abnormal endings, and running background tasks: the Host
-// folds the newest committed event time, how the last turn ended, and which
+// folds the newest conversation-activity event time, how the last turn ended, and which
 // registrations have not settled into the `workspaceSidebarActivity`
 // projection; the sidebar shows/sorts by the first, draws the red abort mark
 // from the second, and the background glyph from the third. All halves are pure
@@ -46,7 +46,7 @@ function abortRow(id, projection, over = {}) {
   return row(id, { projectionValues: { [ACTIVITY_PROJECTION_KEY]: projection }, ...over })
 }
 
-test('the host fold keeps the newest committed event time', () => {
+test('the host fold keeps the newest activity event time', () => {
   let state = activityProjectionDefinition.init(undefined, 0)
   assert.deepEqual(state, { lastEventAt: null, failure: null, openTurn: null, runningJobs: [] })
   state = foldActivity(state, { type: 'user/message', time: 100 })
@@ -69,7 +69,7 @@ test('a resume marker does not count as activity', () => {
   assert.equal(foldActivity(state, { type: 'session/end-seed', time: 300 }), state)
   assert.equal(foldActivity(state, { type: 'session/end-seed', time: 200 }), state)
   assert.deepEqual(state, { lastEventAt: 250, failure: null, openTurn: null, runningJobs: [] })
-  assert.equal(activityProjectionDefinition.stateVersion, 5)
+  assert.equal(activityProjectionDefinition.stateVersion, 7)
 })
 
 test('an inbox splice is bookkeeping, not activity', () => {
@@ -93,6 +93,43 @@ test('an inbox splice is bookkeeping, not activity', () => {
     }),
     state,
   )
+})
+
+test('a settings switch is bookkeeping, not activity', () => {
+  // 头部设置开关只改下一回合的配置:不发消息切换模型(每一击一条 model/selection)、
+  // 权限预设、沙箱模式等都往日志写一事件,按事件时间计会把行时间刷成切换时刻。
+  const state = { lastEventAt: 250, failure: null, openTurn: null, runningJobs: [] }
+  const settings = [
+    'model/selection',
+    'agent-preset/selected',
+    'permission/preset',
+    'sandbox/mode',
+    'approval/policy',
+    'plan/mode',
+    'team/mode',
+    'session/title',
+    'subagent/model-selection-policy',
+    'goal/change',
+    'schedule/change',
+    'workspace-root/change',
+    'working-directory/change',
+  ]
+  for (const type of settings) {
+    assert.equal(foldActivity(state, { type, time: 900 }), state, type)
+  }
+})
+
+test('only turn-execution events advance recency (whitelist)', () => {
+  // 白名单翻转后,未分类与杂散簿记默认不推进:反馈编辑、工作区快照、遥测回执、
+  // 宿主以后新增的未知类型都不算活动;漏判新活动类型的代价只是行时间不跟进。
+  const state = { lastEventAt: 250, failure: null, openTurn: null, runningJobs: [] }
+  for (const type of ['feedback/message-delete', 'workspace/changes', 'session-log-deepseek/delivery-accepted', 'future/unknown-type']) {
+    assert.equal(foldActivity(state, { type, time: 900 }), state, type)
+  }
+  // 发送与开始响应都在名单内:回合打开即落 step/start 与 user/message,不等回复。
+  assert.equal(foldActivity(state, { type: 'step/start', time: 900 }).lastEventAt, 900)
+  assert.equal(foldActivity(state, { type: 'user/message', time: 900 }).lastEventAt, 900)
+  assert.equal(foldActivity(state, { type: 'tool/result', time: 900 }).lastEventAt, 900)
 })
 
 test('a fork seed marker drops the inherited turn facts', () => {

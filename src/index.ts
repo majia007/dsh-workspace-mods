@@ -3,8 +3,8 @@
  *
  * Five jobs:
  *
- * 1. The recency projection: the newest committed-event time per Session, which
- *    the Client cannot derive. The Host's own list `updatedAt` is the latest
+ * 1. The recency projection: the newest conversation-activity time per Session,
+ *    which the Client cannot derive. The Host's own list `updatedAt` is the latest
  *    user prompt (the turn start), so a Session working through a long turn
  *    looks stale. The value rides the existing list summary blocks and the live
  *    control stream, so the sidebar reads it from the list snapshot it already

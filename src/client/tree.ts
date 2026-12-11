@@ -236,8 +236,8 @@ export function workspaceLabel(cwd: string | undefined): string {
 /**
  * Recency the sidebar shows and sorts by. The Host `updatedAt` is the latest
  * user prompt — the turn start — so a long multi-step turn would read stale;
- * the `workspaceSidebarActivity` projection carries the newest committed-event
- * time instead, and wins whenever it is newer. Rows without the projection
+ * the `workspaceSidebarActivity` projection carries the newest conversation-activity
+ * event time instead, and wins whenever it is newer. Rows without the projection
  * value (Host half not loaded, cold Session without a cached checkpoint) keep
  * the Host time.
  * @param summary - one list row.

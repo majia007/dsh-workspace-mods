@@ -1,6 +1,6 @@
 /**
  * Shared face of the `workspaceSidebarActivity` Session projection: the Host
- * half folds the newest committed-event time, how the last turn ended, and
+ * half folds the newest conversation-activity time, how the last turn ended, and
  * which background jobs are still registered; the sidebar reads all three back
  * per row.
  *
@@ -37,7 +37,7 @@ export interface TurnAbort {
 
 /** One Session's activity facts as the Host publishes them. */
 export interface ActivityProjection {
-  /** Time of the newest committed Session event (epoch ms), or null before the first one. */
+  /** Time of the newest conversation-activity event (epoch ms) — a sent user message, a step starting, a tool call, a reply. Null before the first one. */
   readonly lastEventAt: number | null
   /** 最近一轮异常中止的事实;正常结束、仍在进行、从未运行都是 null。 */
   readonly failure: TurnAbort | null
@@ -100,9 +100,9 @@ export function abortOf(value: unknown): TurnAbort | null {
 }
 
 /**
- * The last committed-event time only; rows that need nothing else use it.
+ * The newest conversation-activity time only; rows that need nothing else use it.
  * @param value - projection value read from a list row or the control stream.
- * @returns the last committed event time, or null when the value is absent or malformed.
+ * @returns the newest conversation-activity event time, or null when the value is absent or malformed.
  */
 export function lastEventAt(value: unknown): number | null {
   return activityOf(value).lastEventAt

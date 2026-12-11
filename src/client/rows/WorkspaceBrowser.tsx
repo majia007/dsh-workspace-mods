@@ -1680,7 +1680,7 @@ export function WorkspaceBrowser({
   const orderedWorkspaceGroups = useMemo(() => {
     if (groupBy !== 'workspace' || orderBy !== 'updated') return orderedWorkspaces
     const newestOf = (workspace: { readonly sessionIds: readonly SessionId[] }): number =>
-      // Same recency the row shows (newest committed event), not the turn start;
+      // Same recency the row shows (newest activity event), not the turn start;
       // a frozen snapshot keeps the Workspace order still under the pointer.
       newestGroupRecency(workspace.sessionIds, list.byId, countsInWorkspace, rankOf)
     return [...orderedWorkspaces].sort((a, b) => newestOf(b) - newestOf(a))

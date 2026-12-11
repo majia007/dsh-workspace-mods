@@ -1,7 +1,7 @@
 /**
  * `workspaceSidebarActivity` projection definition (Host half).
  *
- * The fold is deliberately trivial — newest committed event time, how the last
+ * The fold is deliberately trivial — newest conversation-activity time, how the last
  * turn ended, and whether a turn is still open — so one state object per
  * Session answers "when did this Session last do anything, and did its last
  * turn finish normally". Recency is folded by `max` rather than last-wins: a
@@ -43,10 +43,62 @@ export interface FoldedSessionEvent {
 }
 
 /**
- * 纯簿记事件:只改日志里的排队状态,不代表会话做了任何事,因此不推进行时间。
- * 黑名单制——未列出的事件(含宿主以后新增的类型)仍按纯活动计。
+ * 会推进活动时间的事件:turn 执行面事件——用户发送、每步开始响应、工具执行与
+ * 回复落盘,以及回合内的压缩/重试/审批/命令等。判据是事件在 turn 执行路径上写入。
+ * 白名单制(此前为黑名单,已翻转):未列入的事件不推进行时间——设置切换(模型/
+ * 预设/权限/沙箱/审批策略/计划与团队模式/标题/子代理模型策略/目标/定时)、队列
+ * 记账(`agent/inbox/spliced`)、目录恢复补记、反馈编辑、遥测回执都只改配置或簿记。
+ * 黑名单的教训:宿主每新增一类设置事件就漏一类(实测:不发消息连点切换模型,
+ * 每击一条 `model/selection`,行时间被刷成「刚刚」)。白名单下新类型默认不推进,
+ * 漏判的代价只是行时间不跟进,不再误亮成最新活动。
  */
-const NON_ACTIVITY_EVENT_TYPES: ReadonlySet<string> = new Set(['agent/inbox/spliced'])
+const ACTIVITY_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'user/message',
+  'assistant/message',
+  'assistant/attempt',
+  'developer/message',
+  'system/message',
+  'turn/start',
+  'turn/end',
+  'step/start',
+  'step/end',
+  'tool/call',
+  'tool/result',
+  'tool/ptc-dispatch',
+  'tool/ptc-dispatch-start',
+  'tool-workflow/agent-start',
+  'tool-workflow/agent-end',
+  'tool-workflow/run-start',
+  'tool-workflow/run-end',
+  'todo/write',
+  'job/registered',
+  'job/settled',
+  'compaction/start',
+  'compaction/end',
+  'compaction/summary',
+  'compaction/prune',
+  'llm/retry',
+  'llm/retry-started',
+  'hook/invoked',
+  'hook/result',
+  'approval/asked',
+  'approval/decided',
+  'command/run',
+  'command/done',
+  'request/header',
+  'request/context',
+  'image/offload',
+  'deliverables/presented',
+  'web/deepseek-search-llm-request',
+  'session/title-llm-request',
+  'action-cards/decision',
+  'subagent/catalog',
+  'subagent/descriptor',
+  'team/message/delivered',
+  'team/message/queued',
+  'team/task',
+  'team/member',
+])
 
 /** 进程生命周期边界:既不算活动,还要清掉上一进程留下的回合事实与任务登记。 */
 const LIFECYCLE_BOUNDARY_EVENT_TYPES: ReadonlySet<string> = new Set(['session/end-seed'])
@@ -58,12 +110,6 @@ const LIFECYCLE_BOUNDARY_EVENT_TYPES: ReadonlySet<string> = new Set(['session/en
  * @returns the same reference while nothing changed, else an advanced state.
  */
 export function foldActivity(state: ActivityProjection, event: FoldedSessionEvent): ActivityProjection {
-  // `agent/inbox/spliced` 只是「输入排进了 inbox」:用户排队消息与插件投递的通知都写它,
-  // 而会话本身还没做任何事。别的插件重载时会往整组会话注入一条告知(实测:
-  // `dsh-skill-mcp-command-manager` 在 `workspaceGroups` 服务重建时注入命令锚定通知),
-  // 按事件时间计会让这些行的时间同时刷成「刚刚」。真实活动由 turn/step/tool/user
-  // 消息记录;用户发消息那一刻宿主 `updatedAt` 已经更新,不靠这条。
-  if (NON_ACTIVITY_EVENT_TYPES.has(event.type)) return state
   const data = recordOf(event.data)
   if (LIFECYCLE_BOUNDARY_EVENT_TYPES.has(event.type)) {
     // 簿记事件不计入活动:`session/end-seed` 是宿主冷恢复存量会话时补写的种子边界
@@ -83,6 +129,10 @@ export function foldActivity(state: ActivityProjection, event: FoldedSessionEven
       ...(clearAbort ? { failure: null, openTurn: null } : {}),
     }
   }
+  // 只有回合执行面事件推进活动时间(见 ACTIVITY_EVENT_TYPES):设置切换、队列记账
+  // (如 agent/inbox/spliced)、目录恢复补记、遥测回执等只改配置或簿记,不推进。
+  // 用户发送在 turn 打开时即落 user/message,开始响应有 step/start,都在名单内。
+  if (!ACTIVITY_EVENT_TYPES.has(event.type)) return state
   const lastEventAt = advancedTime(state.lastEventAt, event.time)
   // 后台任务登记/结算:集合即「登记了、还没结算」。宿主给每次 shell 调用都登记一个
   // job(前台调用的进程同样在册,等待超时后还会被提升成后台任务),所以集合非空
@@ -194,7 +244,11 @@ export const activityProjectionDefinition = {
   // 里根本没有这个字段。
   // v5 把 `agent/inbox/spliced` 排除出活动判定:旧 checkpoint 的 lastEventAt 可能已经被
   // 它抬到「通知投递时刻」,只有整份重折才能洗掉这个虚高值。
-  stateVersion: 5,
+  // v6 把设置切换与目录恢复补记一并排除:旧 checkpoint 的 lastEventAt 可能已经被
+  // 「切换模型时刻」抬高,只有整份重折才能洗掉这个虚高值。
+  // v7 翻转为白名单:只有回合执行面事件推进时间,未分类事件默认不推进;旧 checkpoint
+  // 里设置类与杂散簿记事件抬高的值靠整份重折洗掉。
+  stateVersion: 7,
 }
 
 /** Advance recency only when the event is genuinely newer (fork/replay must not rewind). */
