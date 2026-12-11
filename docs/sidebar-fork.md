@@ -51,11 +51,12 @@
 
 - **为什么用投影而不是新 RPC/事件**：投影值随现有的 list 摘要块（`projections.values`，含冷会话的缓存块）和全局 control 帧到达客户端，`session-controller` 客户端把它并进 `summary.projectionValues` 与 `list.projectionsBySession`；侧栏本来就在订阅 `list`，无需新增鉴权面与请求。
 - **折叠口径**：`foldActivity` 取 `max(state, event.time)`，不是「后到者覆盖」——fork/重放的尾部不得把时间往回调；未更新的状态必须返回同一引用（框架按 `Object.is` 抑制发布）。
-- **簿记事件不算活动**：`foldActivity` 按 `event.type` 黑名单跳过两类只改日志簿记、不代表会话做事的事件（未列出的事件——含宿主以后新增的类型——仍按活动计）：
+- **活动事件白名单**：`foldActivity` 只让 turn 执行面事件推进 `lastEventAt`——用户发送（`user/message`，发送即计：空闲发送时回合立即打开，`step/start` 甚至先于它落盘）、开始响应（`step/start`）、回复（`assistant/message`）、工具调用与结果、turn/step 边界、job 登记/结算、compaction、llm 重试、hook、审批、请求头、todo、图片下放、子代理/团队消息、产物呈现等回合内事件。判据是写入点在不在 turn 执行路径上；名单外的一切（设置切换、队列记账、目录恢复补记、反馈编辑、遥测回执、宿主以后新增的未分类类型）默认不推进。此前为黑名单（v5 只堵队列记账、v6 堵设置切换），宿主每新增一类类型就漏一类；翻白名单后漏判的代价只是行时间不跟进，不再误亮。以下是被挡在名单外的主要事件与各自的实测触发：
   - `session/end-seed`（宿主冷恢复存量会话时 Session 构造器补写的种子边界标记，fork 子会话是 `inherited: true` 拼写）：宿主批量冷恢复会给存量会话补写它，若按事件时间计，无关会话的行时间会同时被推到恢复时刻、整排「刚刚」。fork 的 `inherited: true` 标记还负责清掉继承来的中止事实与上一进程的任务登记（见「异常中止的红色标记」「后台任务」）。
   - `agent/inbox/spliced`（待处理输入排进/移出 inbox）：用户排队消息与插件投递的告知都写它，而会话还没做任何事。典型触发是 `dsh-skill-mcp-command-manager` 在 `workspaceGroups` 服务重建（关停/启用本插件）时给每个绑定会话注入一条「命令命名已按工作组重新锚定」——按事件时间计，工作组里已聊过的会话行时间会在插件重载后同时刷成「刚刚」。真实活动由 turn/step/tool/user 消息记；用户发消息那一刻宿主 `updatedAt` 已经更新，排队的告知要等会话真的开始处理才有活动。
+  - 设置与恢复补记（`model/selection`、`agent-preset/selected`、`permission/preset`、`sandbox/mode`、`approval/policy`、`plan/mode`、`team/mode`、`session/title`、`subagent/model-selection-policy`、`goal/change`、`schedule/change`、`workspace-root/change`、`working-directory/change`）：只改下一回合的配置（或冷恢复时补记当前目录），用户没发消息、会话也没跑回合。实测触发：用户在聊完的会话上不发消息连点切换模型（每一击写一条 `model/selection`，`agent.model.select` 即 `session.append`），行时间被刷成「刚刚」并排到列表最前，与真有新消息的行混在一起无从分辨。目录真实切换仍会推进时间——宿主 `commit` 在 `workspace-root/change` 之后还会写一条 `working-directory` 来源的 user 消息，那条照常计数；被排除的只是冷恢复 `ensure` 的补记与切换本身。
 
-  fold 语义变更时按投影契约升 `stateVersion`，让口径不符的持久化 checkpoint 失效重折。`agent/inbox/spliced` 这一版（v5）同理：旧 checkpoint 的 `lastEventAt` 可能已被通知投递时刻抬高，只有整份重折才能洗掉。
+  fold 语义变更时按投影契约升 `stateVersion`，让口径不符的持久化 checkpoint 失效重折。`agent/inbox/spliced` 这一版（v5）同理：旧 checkpoint 的 `lastEventAt` 可能已被通知投递时刻抬高，只有整份重折才能洗掉。v6（设置类事件入黑名单）同理：旧 checkpoint 可能已被「切换模型时刻」抬高，整份重折后回落到最后一条真实事件。v7（翻白名单）同理：旧 checkpoint 里被设置类与杂散簿记事件抬高的值一并洗掉。
 - **schema 取舍**：宿主投影框架对两个 schema 只调用 `parse`（`packages/session/session-projection/src/index.ts` 的所有调用点都只调 `.parse`），所以本包**不引 zod**：`src/host/activity.ts` 自带最小校验（校验失败时 `stateSchema` 会让缓存行被丢弃、`viewSchema` 会让这次发布失败）。升级 DSH 后复核这条「只消费 parse」的断言。
 - **回退**：Host 半边没装载、值缺失或畸形 → `sessionUpdatedAt` 直接用 `updatedAt`，行不会消失也不会报错。
 
@@ -210,6 +211,7 @@
 - 滚动归属（已实测）：`.dsws-root` 的行内 `max-height` 是量出来的可用高度（例：871px），宿主导航滚区 `.scrollArea` 的 `scrollHeight === clientHeight`（强行写 `scrollTop` 会被夹回 0），`[data-sidebar-list-area]` 的 `overflow-y` 恒为 `auto`，`scrollTop` 可停在任意位置且回顶不重置。
 - 空白会话已钉标题（待真机核对）：插件在空白会话上钉标题后，占位行标题文本应为该标题而不是「新会话」，行上仍没有时间与操作条（`blank` 位未变）。`dsh-skill-mcp-command-manager` 现在会补一对空 turn，触发命令后会话不再空白，不能用它验这条；宿主内置命令不钉标题，行仍显示「新会话」。
 - 行时间不计 inbox 排队（待真机核对）：在绑定了工作组、已聊过的会话上，用 `set_plugin` 把本插件关→开（`application: applied`），侧栏行的相对时间不得变成「刚刚」。`dsh-skill-mcp-command-manager` 会在这时往会话里注入一条「命令命名已按工作组重新锚定」——日志尾部出现 `agent/inbox/spliced`（`data.inserted[0].source.kind === 'smcm-command-anchors'`），投影跳过该事件。宿主侧升到 v5 后旧 checkpoint 失效：重载后热会话按新口径重折，冷会话在被读到前回退 `updatedAt`（宿主最后一次人类 prompt 时间，不是此刻）。
+- 行时间不计设置切换（待真机核对）：打开一个聊完的旧会话，不发消息切换模型、权限预设或沙箱模式，行时间与排序不得变，更不得刷成「刚刚」。重载本插件 Host 行（`set_plugin` 关→开，`application: applied`）后旧 checkpoint 按 v7 重折，行时间应回落到最后一条真实事件（如 `turn/end`）的时刻；连点切换几次再看，行时间仍停在该时刻；在该会话发送一条消息，行时间应立即变（不等回复落盘）。
 - 组行「已读」按钮（待真机核对）：有未读完成/异常中止徽标的组行，徽标右侧出现「已读」文本按钮（空心灰边胶囊，悬停填底并加深；`aria-label` 以可见文字「已读」开头（后接「一键清除本组通知」），只在行悬停或菜单打开时出现，和「...」、新建会话同组）；点一次两类徽标同时消失、组内会话行的绿点/红点同步消失，`dsh-workspace-sidebar:seen-completions` 出现该组会话条目、异常中止同时进 `dsh-workspace-sidebar:seen-aborts`；只有待答徽标时没有这枚按钮；该会话再跑完一轮，徽标按新行时间重现。
 - 工作组行的「...」菜单与快速归档（待真机核对）：工作组行右侧与工作区行同款的省略号按钮，菜单含「编辑工作组…」「快速归档…」；右键该行打开同一个菜单。归档弹窗与判定口径的核对步骤见 `quick-archive.md`「真机核对」。
 - 空项目过滤（待真机核对）：勾上视图选项 →「隐藏空项目」后，没有可见会话的工作区/工作组行从树里消失（`.dsws-root` 里 `.dsws-groupSection` 数量下降），菜单里该行右侧出现勾；在筛选框输入这个项目的名字（或它唯一的归档会话名），该行以同一形态重新出现（按名字命中时整行带出，不再被过滤）；清空筛选后它又消失。`localStorage['dsh-workspace-sidebar:hide-empty-projects']` 为 `'1'`，重载后仍保持；取消勾选时该键被删除。

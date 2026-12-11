@@ -174,6 +174,11 @@ client bundle 里 `require` 能拿到什么由三层决定（核对来源：宿�
 > 根因：`execFileSync` 在事件循环上同步等子进程；多仓库目录每条要跑两个 `git`，Windows 上起一个进程就要几十毫秒，十个子仓库的对话框实测同步阻塞约 1.7 秒。
 > 正解：`host/worktree.ts` 的 git 调用全部走异步 `execFile`，对话框的目录探测按 8 路并发；新增 git 调用不要用 `*Sync` 版本。
 
+> ⚠️ **设置切换会把侧栏行时间刷成「刚刚」**
+> 症状：没发消息，只在会话头部切换模型（或权限预设/沙箱等设置），侧栏行时间跳成此刻并排到最前。
+> 根因：宿主每次设置切换都往会话日志追加一条事件（`model/selection` 等），`workspaceSidebarActivity` 投影的簿记黑名单未列入时按事件时间推进 `lastEventAt`，客户端取它与宿主 `updatedAt` 的较大值。
+> 正解：翻转为白名单——只有回合执行面事件推进时间（名单与理由见 `docs/sidebar-fork.md`「会话时间」节），未分类的新事件默认不推进；`stateVersion` 升版洗掉旧 checkpoint 的虚高值。验证：`tests/session-recency.test.mjs` 的 settings/whitelist 用例 + 真机锚点「行时间不计设置切换」。
+
 ## 全局文件（模块之外）
 
 | 文件 | 职责 |
