@@ -24,6 +24,8 @@ import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { WorkspaceExtraView, WorkspaceProfileView } from './api.ts'
 import { clearEditRequest, closeProfiles, runProfileMutation, useProfilesUi } from './ui.ts'
 import { profileContainsPath, samePath } from './paths.ts'
+import type { FilterSelectOption } from '../ui/filter-select.ts'
+import { FilterSelect } from '../ui/FilterSelect.tsx'
 import css from './ProfilesDialog.module.css'
 
 /**
@@ -60,7 +62,6 @@ const cls = {
   field: css.profilesField,
   label: css.profilesLabel,
   input: css.profilesInput,
-  select: css.profilesSelect,
   dirs: css.profilesDirs,
   dirsHead: css.profilesDirsHead,
   dirRow: css.profilesDirRow,
@@ -142,12 +143,13 @@ function aliasOfPath(path: string): string {
 }
 
 /**
- * 目录下拉框：选项只有侧栏已有的工作区。
+ * 目录选择器：选项只有侧栏已有的工作区，可以按关键词筛（带筛选的公共下拉
+ * `client/ui/FilterSelect`）。
  *
- * 当前值不在选项里时原样保留并标注——下拉不该把已经配好的目录静默清掉（工作区被删、
- * 或旧配置是手输的路径都会走到这里）。
+ * 当前值不在可选项里时原样保留并标注——下拉不该把已经配好的目录静默清掉（工作区被删、
+ * 或旧配置是手输的路径都会走到这里）。这一行不可选，只负责说清「现在是什么」。
  * @param props - 当前值、可选目录、无障碍标签、要排除的已用目录、附加类名与变更回调。
- * @returns select 元素。
+ * @returns 带筛选的下拉。
  */
 function DirectorySelect({ value, workspaces, label, exclude, onChange, className }: {
   value: string
@@ -157,24 +159,32 @@ function DirectorySelect({ value, workspaces, label, exclude, onChange, classNam
   onChange: (path: string) => void
   className?: string
 }) {
-  const options = workspaces.filter(workspace => !exclude.some(path => samePath(path, workspace.path)))
+  const used = (path: string): boolean => exclude.some(other => samePath(other, path))
   const known = workspaces.some(workspace => samePath(workspace.path, value))
+  const options: FilterSelectOption[] = workspaces
+    .filter(workspace => !used(workspace.path))
+    .map(workspace => ({ value: workspace.path, label: choiceLabel(workspace), title: workspace.path }))
   // 当前值可能被 exclude 掉（同一目录不能在两组里重复）或整个不在工作区列表里，两种都要有
-  // 落点，否则受控 select 会退化成空白项而用户以为值丢了。
-  const missing = value !== '' && !options.some(workspace => samePath(workspace.path, value))
+  // 落点，否则受控控件会退化成空白占位而用户以为值丢了。
+  if (value !== '' && !options.some(option => samePath(option.value, value))) {
+    options.unshift({
+      value,
+      label: known ? value : `${value}（不在工作区列表中）`,
+      title: value,
+      disabled: true,
+    })
+  }
   return (
-    <select
-      className={className === undefined ? `${cls.input} ${cls.select}` : `${cls.input} ${cls.select} ${className}`}
+    <FilterSelect
       value={value}
-      aria-label={label}
-      onChange={event => { onChange(event.target.value) }}
-    >
-      <option value="">{workspaces.length === 0 ? '还没有工作区目录' : '选择工作区目录…'}</option>
-      {missing && <option value={value}>{known ? value : `${value}（不在工作区列表中）`}</option>}
-      {options.map(workspace => (
-        <option key={workspace.path} value={workspace.path}>{choiceLabel(workspace)}</option>
-      ))}
-    </select>
+      options={options}
+      label={label}
+      placeholder={workspaces.length === 0 ? '还没有工作区目录' : '选择工作区目录…'}
+      searchLabel="筛选工作区目录"
+      emptyLabel="没有匹配的工作区目录"
+      className={className}
+      onChange={onChange}
+    />
   )
 }
 

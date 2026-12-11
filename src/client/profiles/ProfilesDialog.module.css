@@ -215,23 +215,8 @@
   box-shadow: 0 0 0 var(--dsw-focus-ring-width) color-mix(in srgb, var(--dsw-alias-state-business-primary) 30%, transparent);
 }
 
-/* 目录下拉沿用输入框皮肤（两个类一起用）。`min-width: 0` 让 flex 行里的长路径不撑破
-   行宽——select 的固有最小宽度由最长 option 决定，不压就会顶出去。原生箭头在右侧，
-   补右内边距让选中的路径不贴箭头。 */
-.profilesSelect {
-  min-width: 0;
-  padding-right: 24px;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-
-/* 选项列表由系统绘制，不写底色时深色主题会拿到浅色系统列表。 */
-.profilesSelect > option {
-  color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-bg-layer-3);
-}
-
-/* 目录行里的下拉占掉别名与右侧动作用剩的宽度。 */
+/* 目录行里的下拉占掉别名与右侧动作用剩的宽度。控件本身是公共组件
+   `ui/FilterSelect`（触发器宽度交给它自己的根元素，这里只给 flex 占位）。 */
 .profilesDirPath {
   flex: 1 1 0;
   width: auto;

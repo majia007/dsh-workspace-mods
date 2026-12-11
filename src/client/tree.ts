@@ -835,6 +835,27 @@ export function deriveGroups(
 }
 
 /**
+ * 空项目过滤：只留下画得出至少一行会话的项目组（工作区或工作组）。
+ *
+ * 「没任务」按调用方的行可见性判据算——归档过滤藏起来的会话、子代理会话、非当前空白
+ * 会话，以及被工作组认领的会话（行已经画在工作组那一行下面）都算这个项目里画不出行。
+ * 所以装上过滤后整个项目消失，与它本来就只是个空标题是同一件事，不必再区分「真的没有
+ * 会话」与「有会话但一行都画不出」。
+ *
+ * 名称筛选期间不要调用它：筛选是即时查询，空项目仍要按自己的名字被搜到（调用方只在
+ * 筛选框为空时应用）。
+ * @param groups - 已按当前顺序排好的项目组，只读 `sessionIds`，其余字段原样保留。
+ * @param draws - 该会话在这个项目里是否画得出行。
+ * @returns 有可见行的项目组，保持调用方给的先后；全部为空时是空数组（调用方落到空态）。
+ */
+export function dropEmptyProjectGroups<G extends { readonly sessionIds: readonly SessionId[] }>(
+  groups: readonly G[],
+  draws: (id: SessionId) => boolean,
+): readonly G[] {
+  return groups.filter(group => group.sessionIds.some(id => draws(id)))
+}
+
+/**
  * Select complete flat-list membership, independently of archive visibility.
  * @param list - sessions list snapshot.
  * @returns known ordinary Session ids, including archives and only the current blank.

@@ -55,7 +55,7 @@ test('client bundle exports the plugin entry face', () => {
   assert.match(bundle, /exports\.inject = inject;/)
 })
 
-test('injects the ten stylesheets through the CSS-modules injector', () => {
+test('injects the eleven stylesheets through the CSS-modules injector', () => {
   // Each *.module.css ships as an injector module registering into the ordered
   // registry (CSS_SHEET_ORDER in build/preset.mjs); the flush injects one
   // data-plugin-css tagged <style> per sheet, tag = package/basename.
@@ -65,6 +65,7 @@ test('injects the ten stylesheets through the CSS-modules injector', () => {
     'rows/Rows.module.css',
     'rows/WorkspaceBrowser.module.css',
     'archive/ArchiveDialog.module.css',
+    'ui/FilterSelect.module.css',
     'profiles/HeroWorkgroupChip.module.css',
     'profiles/WorktreeChip.module.css',
     'profiles/ProfilesDialog.module.css',
@@ -93,6 +94,9 @@ test('class names keep the dsws- prefix of the pre-migration compiler', () => {
   // 工作组配置对话框（类名带 profiles 前缀，避免与 fork 的同名宿主类互相覆盖）。
   assert.match(bundle, /"profilesDirAlias": "dsws-profilesDirAlias"/)
   assert.match(bundle, /"profilesMainBadge": "dsws-profilesMainBadge"/)
+  // 带筛选的下拉（公共组件，类名带 filterSelect 前缀）。
+  assert.match(bundle, /"filterSelectTrigger": "dsws-filterSelectTrigger"/)
+  assert.match(bundle, /"filterSelectRow": "dsws-filterSelectRow"/)
   // 快速归档弹窗（同样是带 archive 前缀的域类名）。
   assert.match(bundle, /"archiveDaysRow": "dsws-archiveDaysRow"/)
   assert.match(bundle, /"archiveModal": "dsws-archiveModal"/)
@@ -115,7 +119,7 @@ test('class-map keys are sorted so two builds emit identical bytes', () => {
   // build (three builds, three hashes, observed). build/preset.mjs sorts the
   // key set; this guards the reproducibility fix on the artifact.
   const maps = [...bundle.matchAll(/var (\w+)_module_css_default = \{([\s\S]*?)\n\t+\};/g)]
-  assert.equal(maps.length, 9, 'tokens 无类名；类名表按有类名的九张表计数')
+  assert.equal(maps.length, 10, 'tokens 无类名；类名表按有类名的十张表计数')
   for (const [, name, body] of maps) {
     const keys = [...body.matchAll(/^\s*"([^"]+)":/gm)].map(match => match[1])
     assert.ok(keys.length > 0, `${name} must carry class keys`)

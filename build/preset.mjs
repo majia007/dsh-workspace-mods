@@ -22,6 +22,7 @@ const CSS_SHEET_ORDER = [
   'rows/Rows.module.css',
   'rows/WorkspaceBrowser.module.css',
   'archive/ArchiveDialog.module.css',
+  'ui/FilterSelect.module.css',
   'profiles/HeroWorkgroupChip.module.css',
   'profiles/WorktreeChip.module.css',
   'profiles/ProfilesDialog.module.css',

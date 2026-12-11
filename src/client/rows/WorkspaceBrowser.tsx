@@ -20,7 +20,7 @@ import clsx from '../vendor/cx.ts'
 import { WorkspaceDialogs } from './WorkspaceDialogs.tsx'
 import {
   AnimatedRows, HoverCardGroup, IconArchiveCheckOutlineRegular, IconArchiveOffOutlineRegular, IconArchiveOutlineRegular,
-  IconChevronsUpDownOutlineRegular, IconClockOutlineRegular, IconCloseFillRegular,
+  IconChevronsUpDownOutlineRegular, IconClockOutlineRegular, IconCloseFillRegular, IconEyeOffOutlineRegular,
   IconFlatListOutlineRegular, IconFolderCloseRegular, IconProjectAddOutlineRegular,
   IconQueueOutlineRegular, IconSearchOutlineRegular, IconSettingsOutlineRegular, IconSlidersTwoOutlineRegular,
   IconWorkspaceTreeOutlineRegular, Menu, Tooltip, type MenuEntry,
@@ -35,7 +35,7 @@ import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type { WorkspaceBrowserProps } from '../contract/slots.ts'
 import type { ArchivedFilter, GroupNode, GroupStatusSummary, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
 import {
-  deriveFlat, deriveGroups, deriveSearchResults, frozenRankLookup, newestGroupRecency, orderByRecency,
+  deriveFlat, deriveGroups, deriveSearchResults, dropEmptyProjectGroups, frozenRankLookup, newestGroupRecency, orderByRecency,
   orderGroupsByRecency, owningGroupKeyWithProfiles, owningParentFolder, pinCurrentBlank, profileGroupKey,
   reconcileManualOrder, sessionAbortOf, sessionMemberIds, sessionUpdatedAt, snapshotRecencyRanks,
   UNGROUPED_KEY,
@@ -59,6 +59,7 @@ import type { SeenAbortsRecord } from '../aborts.ts'
 import { ackAbort, ackAborts, readSeenAborts, writeSeenAborts } from '../aborts.ts'
 import type { SeenCompletions } from '../completions.ts'
 import { ackCompletions, readSeenCompletions, writeSeenCompletions } from '../completions.ts'
+import { readHideEmptyProjects, writeHideEmptyProjects } from '../hide-empty.ts'
 import css from './WorkspaceBrowser.module.css'
 import { DEFAULT_DISPLAY, visibleSessionRows, type DisplayConfig } from '../../display.ts'
 
@@ -368,15 +369,26 @@ function useAvailableHeight(root: RefObject<HTMLDivElement | null>, wide: boolea
   }, [root, wide])
 }
 
-/** Grouping, ordering, and archived-filter menu; own open state so it resets with the wide chrome. */
-function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrderPick, onArchivedFilterPick, t }: {
+/**
+ * Grouping, ordering, archived-filter and empty-project menu; own open state so it
+ * resets with the wide chrome.
+ */
+function ViewOptionsMenu({
+  groupBy, orderBy, archivedFilter, hideEmptyProjects,
+  onGroupPick, onOrderPick, onArchivedFilterPick, onHideEmptyProjectsChange, t, tFilter,
+}: {
   groupBy: SessionGroupBy
   orderBy: SessionOrderBy
   archivedFilter: ArchivedFilter
+  /** 是否隐藏画不出会话行的项目（工作区/工作组）；名称筛选有词时不生效。 */
+  hideEmptyProjects: boolean
   onGroupPick: (mode: SessionGroupBy) => void
   onOrderPick: (mode: SessionOrderBy) => void
   onArchivedFilterPick: (filter: ArchivedFilter) => void
+  onHideEmptyProjectsChange: (hide: boolean) => void
   t: WorkspaceBrowserProps['t']
+  /** 本插件自己的文案座位（空项目过滤）。 */
+  tFilter: NonNullable<WorkspaceBrowserProps['tFilter']>
 }) {
   const [open, setOpen] = useState(false)
   return (
@@ -397,11 +409,14 @@ function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrde
         { id: 'hide-archived', label: t('viewOptions.hideArchived'), icon: <IconArchiveOffOutlineRegular /> },
         { id: 'show-archived', label: t('viewOptions.showArchived'), icon: <IconQueueOutlineRegular /> },
         { id: 'only-archived', label: t('viewOptions.onlyArchived'), icon: <IconArchiveCheckOutlineRegular /> },
+        // 与归档过滤同在一段：都是「侧栏里画什么」。勾选状态即开关，不是三选一。
+        { id: 'hide-empty', label: tFilter('viewOptions.hideEmpty'), icon: <IconEyeOffOutlineRegular /> },
       ]}
       selectedIds={[
         groupBy,
         orderBy,
         { default: 'hide-archived', show: 'show-archived', only: 'only-archived' }[archivedFilter],
+        ...(hideEmptyProjects ? ['hide-empty'] : []),
       ]}
       onSelect={(id) => {
         if (id === 'workspace' || id === 'workspace-tree' || id === 'flat') onGroupPick(id)
@@ -409,6 +424,7 @@ function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrde
         else if (id === 'hide-archived') onArchivedFilterPick('default')
         else if (id === 'show-archived') onArchivedFilterPick('show')
         else if (id === 'only-archived') onArchivedFilterPick('only')
+        else if (id === 'hide-empty') onHideEmptyProjectsChange(!hideEmptyProjects)
         setOpen(false)
       }}
       align="end"
@@ -1481,6 +1497,14 @@ export function WorkspaceBrowser({
   // Persisted view blobs written before the archived filter existed rehydrate
   // without the field; they read as the default hide-archived view.
   const archivedFilter = useStore(s => s.archivedFilter ?? 'default')
+  // 「隐藏空项目」开关：不能放进查看 store——那份 store 属于宿主 ui-workspace 的注册项（本 fork
+  // 只换组件），它的 spec 与 actions 在实例创建时就烘焙成固定方法表，插件加字段/动作在运行时
+  // 没有效果（点下去只会调用不存在的 action）。所以与草稿、已读记录同口径只记本机。
+  const [hideEmptyProjects, setHideEmptyProjects] = useState<boolean>(readHideEmptyProjects)
+  const changeHideEmptyProjects = useCallback((hide: boolean): void => {
+    writeHideEmptyProjects(hide)
+    setHideEmptyProjects(hide)
+  }, [])
   const groupExpansion = useStore(s => s.groupExpansion)
   const sessionOrderByAccount = useStore(s => s.sessionOrderByAccount)
   // Archived sessions are not openable: the row stays visible under the
@@ -1740,22 +1764,33 @@ export function WorkspaceBrowser({
     }
   }, [filterView, list])
   const visibleWorkspaces = useMemo(() => {
-    if (filterView === null) return orderedWorkspaceGroups
-    return orderedWorkspaceGroups.filter(workspace => filterView.namedWorkspaces.has(workspace.workspaceId)
-      || workspace.sessionIds.some(id => filterView.keep.has(id) && countsInWorkspace(id)))
-  }, [countsInWorkspace, filterView, orderedWorkspaceGroups])
+    if (filterView !== null) {
+      // 名称筛选期间绕过空项目过滤：没有会话的项目也要能按名字被搜到。
+      return orderedWorkspaceGroups.filter(workspace => filterView.namedWorkspaces.has(workspace.workspaceId)
+        || workspace.sessionIds.some(id => filterView.keep.has(id) && countsInWorkspace(id)))
+    }
+    return hideEmptyProjects
+      ? dropEmptyProjectGroups(orderedWorkspaceGroups, countsInWorkspace)
+      : orderedWorkspaceGroups
+  }, [countsInWorkspace, filterView, hideEmptyProjects, orderedWorkspaceGroups])
   const visibleUngroupedSessionIds = useMemo(() => filterView === null
     ? orderedUngroupedSessionIds
     : orderedUngroupedSessionIds.filter(id => filterView.keep.has(id)), [filterView, orderedUngroupedSessionIds])
-  const visibleProfiles = useMemo(() => filterView === null
-    ? orderedProfiles
-    : orderedProfiles.filter(profile => filterView.namedProfiles.has(profile.id)
-      || profile.sessionIds.some(id => filterView.keep.has(id))), [filterView, orderedProfiles])
+  const visibleProfiles = useMemo(() => {
+    if (filterView !== null) {
+      // 与工作区同一口径：名称筛选期间空工作组也照常参与。
+      return orderedProfiles.filter(profile => filterView.namedProfiles.has(profile.id)
+        || profile.sessionIds.some(id => filterView.keep.has(id)))
+    }
+    return hideEmptyProjects ? dropEmptyProjectGroups(orderedProfiles, ranksForRecency) : orderedProfiles
+  }, [filterView, hideEmptyProjects, orderedProfiles, ranksForRecency])
   const visibleFlatSessionIds = useMemo(() => filterView === null
     ? orderedFlatSessionIds
     : orderedFlatSessionIds.filter(id => filterView.keep.has(id)), [filterView, orderedFlatSessionIds])
   // One no-match line replaces the ordinary empty copy while the filter is on.
   const emptyNotice = filterText === '' ? undefined : tFilter('filter.noMatch')
+  // 视图过滤值一变就换 AnimatedRows 的键：整行消失不该播位移动画（与归档过滤切换同口径）。
+  const viewResetKey = `${groupBy}/${orderBy}/${archivedFilter}/${hideEmptyProjects ? 'hide-empty' : 'all-projects'}`
   const activeSessionOrders = useMemo<Readonly<Record<string, readonly SessionId[]>>>(() => Object.fromEntries([
     ...orderedWorkspaces.map(workspace => [workspace.workspaceId, workspace.sessionIds] as const),
     ...orderedProfiles.map(profile => [profileGroupKey(profile.id), profile.sessionIds] as const),
@@ -2181,10 +2216,13 @@ export function WorkspaceBrowser({
               groupBy={groupBy}
               orderBy={orderBy}
               archivedFilter={archivedFilter}
+              hideEmptyProjects={hideEmptyProjects}
               onGroupPick={actions.setGroupBy}
               onOrderPick={(mode) => { actions.setOrderBy(mode, activeSessionOrders) }}
               onArchivedFilterPick={actions.setArchivedFilter}
+              onHideEmptyProjectsChange={changeHideEmptyProjects}
               t={t}
+              tFilter={tFilter}
             />
           )}
           {/* 添加工作区、配置工作组与整栏快速归档收进一个「管理项目」菜单：三件事
@@ -2284,7 +2322,7 @@ export function WorkspaceBrowser({
                 onLeaveArchivedOnly={leaveArchivedOnly}
                 emptyNotice={emptyNotice}
                 workspaceReady={workspaceReady}
-                animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
+                animationResetKey={viewResetKey}
                 useSessionStatus={useSessionStatus}
                 open={guardedOpen}
                 onSessionRenameRequest={requestSessionRename}
@@ -2320,7 +2358,7 @@ export function WorkspaceBrowser({
                 emptyNotice={emptyNotice}
                 workspaceReady={workspaceReady}
                 nestWorkspaces={groupBy === 'workspace-tree'}
-                animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
+                animationResetKey={viewResetKey}
                 watermarkResetRequest={watermarkResetRequest}
                 groupExpansion={groupExpansion}
                 setGroupExpanded={actions.setGroupExpanded}

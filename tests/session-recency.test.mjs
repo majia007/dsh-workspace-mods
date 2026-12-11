@@ -6,7 +6,8 @@
 // functions here; the wiring (registration, control frames) is checked on the
 // real Host.
 // 组键的成员表不等于侧栏画出来的行:被工作组认领的会话让给工作组那一行,所以组间名次与
-// 未分组归属都按「算不算这个组自己的行」重算。
+// 未分组归属都按「算不算这个组自己的行」重算。空项目过滤也按同一份「画不画得出行」剔除
+// 项目组(视图选项里可勾选;名称筛选期间不生效,由调用方分支保证)。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ACTIVITY_PROJECTION_KEY, abortOf, lastEventAt, runningJobCount } from '../src/activity.ts'
@@ -14,7 +15,7 @@ import {
   abortFromTurnEnd, activityProjectionDefinition, foldActivity, parseActivity,
 } from '../src/host/activity.ts'
 import {
-  deriveGroups, frozenRankLookup, newestGroupRecency, orderByRecency, orderGroupsByRecency, sessionAbortOf,
+  deriveGroups, dropEmptyProjectGroups, frozenRankLookup, newestGroupRecency, orderByRecency, orderGroupsByRecency, sessionAbortOf,
   sessionUpdatedAt, snapshotRecencyRanks,
 } from '../src/client/tree.ts'
 
@@ -463,6 +464,24 @@ test('工作组与工作区合排：各按自己的行算名次，没有可算�
     orderGroupsByRecency(groups, summaries, frozenRankLookup(frozen)),
     ['w3', 'profile:p1', 'w1', 'w2', 'profile:p2'],
   )
+})
+
+test('空项目过滤只留下画得出行的项目组，顺序与字段都不动', () => {
+  // 判据由调用方给（与行派生、组间名次同一份可见性）：归档过滤藏起来的会话、被工作组
+  // 认领的会话、非当前空白会话都算画不出行，所以「有会话但一行都画不出」的项目同样消失。
+  const groups = [
+    { key: 'w1', sessionIds: ['kept', 'hidden'] },
+    { key: 'profile:p1', sessionIds: ['claimed'] },
+    { key: 'w2', sessionIds: [] },
+  ]
+  const visible = new Set(['kept'])
+  assert.deepEqual(dropEmptyProjectGroups(groups, id => visible.has(id)).map(group => group.key), ['w1'])
+  // 都画得出行时保持调用方给的先后（组间名次不被过滤重排），且原样透出组对象。
+  const both = dropEmptyProjectGroups(groups.slice(0, 2), () => true)
+  assert.deepEqual(both.map(group => group.key), ['w1', 'profile:p1'])
+  assert.equal(both[0], groups[0])
+  // 全部为空：空数组（调用方落到空态）。
+  assert.deepEqual(dropEmptyProjectGroups(groups, () => false), [])
 })
 
 test('a row reports its abnormal ending only while it is not running', () => {

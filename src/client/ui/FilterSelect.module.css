@@ -1,0 +1,181 @@
+/* 带筛选的下拉（公共组件）。
+
+   局部类名一律带 `filterSelect` 前缀：类名映射是 `dsws-[local]`，`root`/`list`/`row`
+   这类裸名会与 fork 的宿主类坍缩成同一个全局选择器，而注入顺序决定谁赢（见
+   `build/preset.mjs` 的 `CSS_SHEET_ORDER`）。颜色只取宿主 token，字号走四档变量。
+
+   卡片是宿主 `MenuSurface`（菜单材质 + macOS backing），坐标由组件量算后以 inline
+   style 钉成 `position: fixed`；浮层投到 `document.body`，因为宿主 `Modal` 的卡片是
+   `overflow: hidden`、对话框里的浮层不 portal 就会被裁掉。 */
+
+.filterSelect {
+  position: relative;
+  display: flex;
+  width: 100%;
+  min-width: 0;
+}
+
+/* 触发器沿用输入框皮肤（与对话框里的单行输入同高）。
+   `min-width: 0` 让 flex 行里的长路径被省略号截断，而不是把整行撑开。 */
+.filterSelectTrigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-1, transparent);
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+}
+
+.filterSelectTrigger:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.filterSelectTrigger:focus-visible {
+  border-color: var(--dsw-alias-state-business-primary);
+  box-shadow: 0 0 0 var(--dsw-focus-ring-width) color-mix(in srgb, var(--dsw-alias-state-business-primary) 30%, transparent);
+}
+
+.filterSelectTrigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.filterSelectValue {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filterSelectChevron {
+  flex: none;
+  color: var(--dsw-alias-label-caption);
+}
+
+/* 卡片：圆角、材质与阴影都来自 `MenuSurface`，这里补排版、层级与裁切。
+   `z-index` 要压过宿主 Modal 的 1000（宿主自己的菜单浮层同样用 1100）；阴影自带
+   的 0.5px 描边读 `--dsw-elevation-stroke-color`，宿主 `.list` 也是就地重绑。 */
+.filterSelectCard {
+  box-sizing: border-box;
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 4px;
+  border: 0;
+  box-shadow: var(--dsw-elevation-prominent);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+}
+
+/* 筛选行与选项行同高、同左内边距，排出来是一条对齐的列。 */
+.filterSelectSearch {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 8px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-caption);
+}
+
+/* 卡片内不套带底色的输入框：宿主菜单里的检索行同样是透明的。 */
+.filterSelectInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
+  outline: none;
+}
+
+.filterSelectInput::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.filterSelectList {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.filterSelectRow {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
+  text-align: left;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .filterSelectRow:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+/* 键盘走位的高亮与指针悬停同一层底色：焦点始终留在筛选框里，行内不画 outline。 */
+.filterSelectRowActive {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+/* 不可选行排在悬停/高亮规则之后：同一层特异性时后者赢，不能让灰行还能亮起来。 */
+.filterSelectRowDisabled,
+.filterSelectRowDisabled:hover {
+  background: transparent;
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.filterSelectOptionLabel {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 勾位固定在行尾；未选中的行也留同宽空位，行尾文字不左右跳（宿主菜单同款取舍）。 */
+.filterSelectCheck {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.filterSelectEmpty {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-height: 34px;
+  padding: 6px 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
+}

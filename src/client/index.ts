@@ -121,6 +121,14 @@
  *    this-browser acknowledgement only. The click reads the group's latest
  *    derived summary, so an entry whose row time advanced between the last
  *    render and the click is acknowledged at its current time.
+ * 17. The view options menu gains a checkable "hide empty projects" filter:
+ *    while it is on, a Workspace or workgroup that draws no Session row is left
+ *    out of the tree (its Sessions are all hidden by the archived filter, are
+ *    all claimed by a workgroup, or it has none). The persistent name filter
+ *    bypasses it — an empty project still has to be findable by its own name,
+ *    otherwise turning the switch on would make it unreachable. The choice is
+ *    remembered in this browser (the view store belongs to the host
+ *    registration, so the fork cannot add state to it).
  *
  * Safety net: the swapped component renders inside an error boundary whose
  * fallback is the original upstream component, so a crash in the fork shows the
@@ -186,6 +194,7 @@ const FILTER_EN = {
   'filter.clear': 'Clear filter',
   'filter.noMatch': 'No matching workspaces or sessions',
   'header.collapseAll': 'Collapse all workspaces and workgroups',
+  'viewOptions.hideEmpty': 'Hide empty projects',
   'row.draft': 'Draft',
   'row.markGroupRead': 'Read',
   'row.markGroupRead.hint': 'Clear notifications',
@@ -206,6 +215,7 @@ const FILTER_ZH = {
   'filter.clear': '清除筛选',
   'filter.noMatch': '没有匹配的工作区或会话',
   'header.collapseAll': '折叠所有工作区与工作组',
+  'viewOptions.hideEmpty': '隐藏空项目',
   'row.draft': '草稿',
   'row.markGroupRead': '已读',
   'row.markGroupRead.hint': '一键清除本组通知',

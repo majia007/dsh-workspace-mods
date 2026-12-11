@@ -2,9 +2,9 @@
 
 范围：`src/client/index.ts`、`src/client/{rows,tree,stores,drafts,aborts,contract,vendor}/`、`src/client/WorkspacePicker.tsx`、`src/client/WorkspacePicker.module.css`、`src/client/path-suffix.ts`、`src/activity.ts`、`src/host/activity.ts`、`upstream.json`、`scripts/upstream-check.mjs`、`tests/{group-status,session-recency,drafts,aborts}.test.mjs`。全局约定、构建、样式与模块表见 `../AGENTS.md`；工作组见 `workgroups.md`。
 
-把宿主 `sidebar.workspaces` 槽的注册项**就地替换**成上游 `ui-workspace` 浏览区的 fork，并补十六处行为改动。`rows/` 五文件必须与上游保持 1:1 结构（方便 diff 与跟进），不按域重拆、不重命名；任何新增行为改动要同步下面的清单。
+把宿主 `sidebar.workspaces` 槽的注册项**就地替换**成上游 `ui-workspace` 浏览区的 fork，并补十七处行为改动。`rows/` 五文件必须与上游保持 1:1 结构（方便 diff 与跟进），不按域重拆、不重命名；任何新增行为改动要同步下面的清单。
 
-## 行为相对上游的十六处改动
+## 行为相对上游的十七处改动
 
 （`src/client/index.ts` 头注释列明，同源清单）
 
@@ -24,6 +24,7 @@
 14. 标题栏把「添加工作区」「配置工作组」与整栏「快速归档…」收进一个「管理项目」菜单（齿轮图标，动作簇最右；图标栏里也只有这一枚）：菜单三行依次是添加工作区（有目录选择流程时才出现，行尾带快捷键）、配置工作组、分隔线后的快速归档…。快速归档的范围是整个侧栏——所有工作区、工作组绑定与未分组成员（判定口径与行菜单一致，不设条数上限），机制见 `quick-archive.md`。
 15. 每组默认画出的会话条数与「自动折叠早于 N 小时」改为可在组合包详情页配置（`plugins.bundle.config`，key 是包名）：超出条数、或行时间早于阈值且没有注意力标记的行，都收进同一个「展开其余 N 个会话」；点开后按同一条水位放出，不是归档。默认 5 条、不按时间折叠，与上游一致；运行中/等用户/有草稿/当前/被要求露出/异常中止/未读完成的行不受时间阈值影响。机制、数据与真机核对见 `display-config.md`。
 16. 组行（工作区/工作组/未分组）有未读完成或异常中止徽标时多一枚「已读」文本按钮（徽标同款空心胶囊：灰边灰字，悬停填底；排在行操作最前，随行悬停与「...」、新建会话一起出现），点一次清掉本组两类通知：异常中止进第 7 条的本机已读记录，已完成未读另有一份按行时间记的本机已读记录（同一会话下次跑完行时间推进后重新亮起）。待答不算通知，不在清除范围；不写宿主阅读状态，与第 7 条同为「只记本机浏览器」。机制见「组行一键已读」。
+17. 视图选项菜单的「筛选会话」段多一枚可勾选的「隐藏空项目」（状态存查看 store、随视图状态持久化）：勾上后画不出任何会话行的项目行（工作区/工作组）不再列出；名称筛选框一有词就绕过它，空项目仍要能按名字被搜到。判据、取舍与真机核对见「空项目过滤（隐藏空项目）」。
 
 ## 换组件机制
 
@@ -114,6 +115,16 @@
 - **已知噪音**：行时间取最新活动事件，回合结束后的杂散事件（如后台 job 结算）也推进它——已读后冒出这类事件绿徽标会回来，再点一次即可。这个方向（宁可重现）是刻意的：认领键若取更稳的时间源，可能把用户没看过的新完成误判为已读。
 - **点击读最新汇总**：条目带行时间，`SessionTree` 把派生结果经 ref 保持即时（`groupsRef`），点击时按组键现查——派生与点击之间若有新事件推进了行时间，用渲染闭包里的旧条目记已读会立刻过期、徽标回弹。两份已读表同理在事件回调里读 ref 上的即时值，写盘不放进 `setState` 的更新器（更新器按纯函数对待，StrictMode 下会调两次）。
 
+## 空项目过滤（隐藏空项目）
+
+视图选项菜单（标题栏的滑杆按钮）里「筛选会话」段最后一行是可勾选的「隐藏空项目」：勾上后侧栏不再列出画不出任何会话行的项目行。
+
+- **状态**：本机 localStorage 键 `dsh-workspace-sidebar:hide-empty-projects`（`src/client/hide-empty.ts`，值是 `'1'`；缺键、坏值、删键都读作关闭），组件用 `useState` 与它对齐、关闭时删键。**不能放进查看 store**：那份 store 属于宿主 `ui-workspace` 的注册项——本 fork 换的是组件，store 的 spec 与 actions 在实例创建时烘焙成固定方法表，插件加字段或动作运行时无效（否决过的写法就是加进查看 store：点菜单项毫无反应，因为 `actions.setHideEmptyProjects` 不存在，事件里直接抛错）。菜单行用 `Menu` 的 `selectedIds` 画勾（勾选即开关，与归档过滤同在一段但互不排斥）。
+- **判据是「画不画得出行」，不是「有没有会话」**：工作区用 `countsInWorkspace`（当前归档过滤下可见、非子代理、非「非当前空白会话」、且没被工作组认领），工作组用 `ranksForRecency`——与组间名次、行派生同一份可见性。所以只剩归档会话的工作区（默认「隐藏已归档」下的空壳行）、成员全被工作组认领的工作区、没有绑定成员的工作组都会消失：被藏掉的那一行本来只是一段标题。仅显示已归档时这条过滤是空操作（没归档成员的项目已由 `deriveGroups` 剔掉）。
+- **名称筛选有词时整体绕过**：`filterView` 非空时走筛选分支（项目名命中，或有命中的会话），不调用 `dropEmptyProjectGroups`。空项目必须还能按名字搜出来，否则勾上开关后就再也找不到它去开会话。
+- **未分组不受影响**：它只在有可见散会话时由 `deriveGroups` 建出来，从来不会是空组。
+- **切过滤值同时换 `AnimatedRows` 的 `resetKey`**（`viewResetKey`）：整行消失不该播位移动画，与归档过滤切换同口径。
+
 ## 滚动归属：只有列表滚
 
 宿主的侧栏导航区（`.scrollArea`，`overflow-y: auto` + `container-type: scroll-state`）是**整列**的滚动体：品牌、新会话、面板入口（插件/自动化任务/…）、工作区标题都在它的内容里。上游的交接设计是「导航先滚、滚到底再让列表滚」——列表用 `@container scroll-state(scrollable: bottom)` 在导航还能滚时把 `overflow-y` 关掉，滚到底再交还。这套在长列表上有两个可见问题：整条侧栏跟着上下移动；`overflow-y` 翻转时 `scrollTop` 被夹回 0，往回滚的瞬间跳回顶部。
@@ -133,12 +144,12 @@
 
 `src/client/` 是 `@deepseek-ai/dsh-client-ui-workspace` 在 0.2.2-rc.1 时期 master 段的 fork，`contract/slots.ts` 与 `vendor/*` 是同期副本。上游不是某个 tag 而是 master 上的一段，所以基线提交与日期、已复核到哪、文件映射、fork 独有文件与已记录缺口全部落在仓库根的 `upstream.json`——换机器或过几周再查，都从同一份清单继续，不靠记忆。
 
-- **为什么用清单而不是直接 `diff -r`**：fork 有十六处有意行为改动、六个 fork 独有路径（含 `src/client/profiles/` 与 `src/client/contract/workspace.ts`）与裁剪过的 vendor 副本，裸 diff 每条都是噪音。清单固定「fork 文件 ↔ 上游路径」与「哪些是 fork 独有」，检查只报**上游自基线改过**的文件。
+- **为什么用清单而不是直接 `diff -r`**：fork 有十七处有意行为改动、六个 fork 独有路径（含 `src/client/profiles/` 与 `src/client/contract/workspace.ts`）与裁剪过的 vendor 副本，裸 diff 每条都是噪音。清单固定「fork 文件 ↔ 上游路径」与「哪些是 fork 独有」，检查只报**上游自基线改过**的文件。
 - **命令**：`pnpm upstream:check`（= `node scripts/upstream-check.mjs`）。`--drift` 连纯本地差异一起列；`--json` 机读；`--fail-on-drift` 有未复核提交时退出 1（可挂定时任务/CI）；`--update` 复核完成后把 `reviewedThrough` 推进到 checkout HEAD。
 - **复核流程**：`pnpm upstream:check` 看新提交 → `git -C <checkout> show <sha> -- <watch 路径>` 读逐条 diff → 决定「补 / 不补 / 观察」写进 `upstream.json` 的 `backlog`（`decision`: `adopted` / `rejected` / `observe`，`note` 写取舍与依赖）→ 跑 `--update`。
 - **checkout 解析**：`--checkout` > `DSH_SRC` > 清单的 `defaultCheckout`，与 `build/preset.mjs` 的基线校验同一约定；基线提交不在 checkout 里时脚本直接报错并提示 `git fetch --tags` 或改 `baselineCommit`。
 - **backlog 是唯一缺口清单**：Host 阅读状态、模糊搜索、picker Factory、session-status 拆分都在 `upstream.json` 里；不要在文档或会话里另抄一份，避免两边漂移。
-- **升级 DSH 后**：确认 checkout 已更新再跑检查；「文件落后表」里上游有改动、`fork↔HEAD` 同时变大的文件就是要人工合并的文件。合并时保持 `src/client/rows/` 与上游 1:1 结构，fork 行为改动仍只允许那十六处。
+- **升级 DSH 后**：确认 checkout 已更新再跑检查；「文件落后表」里上游有改动、`fork↔HEAD` 同时变大的文件就是要人工合并的文件。合并时保持 `src/client/rows/` 与上游 1:1 结构，fork 行为改动仍只允许那十七处。
 - **不持有未接线的实现副本**：菜单、会话操作对话框、toast、快捷键命令都在宿主 `ui-workspace` 里运行，本 fork 只留 `contract/` 的类型面（`contract/workspace.ts` 是上游 `navigation.ts`/`shortcuts.ts` 的裁剪版；本地实现副本已删）。要自己接其中一块时，从 checkout 重新 vendor **当时**的版本（`git -C <checkout> show <sha>:packages/client/ui-workspace/src/client/session-actions/context-menus.tsx` 等），不要恢复历史副本——旧副本既落后于上游、又会被 grep 当成活代码；这些上游文件不参与对账，但它们的变动仍会出现在 `upstream:check` 的未复核提交列表里。界面文案同理：本 fork 的字典是 `src/client/index.ts` 里的 `FILTER_NS`（只做 zh/en，其余语言回退 en），上游 `workspace` namespace 的多语言字典不再持有。
 
 ## 组件锚点
@@ -146,25 +157,26 @@
 | 文件 | 职责 |
 |---|---|
 | `src/client/index.ts` | 换组件 + nudge + 错误边界回退 + locale 命名空间 `workspace-sidebar`（`ctx.locale.bind` 活翻译）+ 侧栏宽度持久化（经 `root` 槽 entry 的 layout store 读写；宽度 0=折叠不持久化，收起后重开来回记住的宽度——宿主重开会把宽度写回契约默认值，不能当普通变化记录）+ `ctx.inject(['sessions'])` 装分叉继承（`profiles/fork-inherit.ts`，机制见 `workgroups.md`）+ 菜单贡献（工作区行 `order: 200` 的「快速归档…」、自注册目标族 `workgroup` 的编辑/归档两条）与两个菜单图标键 |
-| `src/client/rows/WorkspaceBrowser.tsx` | fork 主组件（浏览区）；悬停冻结排序；异常中止与已完成两份本机已读记录的写入口（组行一键已读）；`useAvailableHeight` 让列表成为唯一滚动体；会话模式传 `sessionWorkspace`/`sessionTitleOf` 给工作组对话框；`archiveSessionsOf` 给快速归档算成员与最后活动时间（排除已归档；`all` 取三份名单的并集）；标题栏「管理项目」菜单（`ManageMenu`）；挂载 `ArchiveDialog` |
+| `src/client/rows/WorkspaceBrowser.tsx` | fork 主组件（浏览区）；视图选项菜单（`ViewOptionsMenu`：分组/排序/归档过滤/空项目过滤）与「隐藏空项目」在派生前的项目过滤（`dropEmptyProjectGroups`）；悬停冻结排序；异常中止与已完成两份本机已读记录的写入口（组行一键已读）；`useAvailableHeight` 让列表成为唯一滚动体；会话模式传 `sessionWorkspace`/`sessionTitleOf` 给工作组对话框；`archiveSessionsOf` 给快速归档算成员与最后活动时间（排除已归档；`all` 取三份名单的并集）；标题栏「管理项目」菜单（`ManageMenu`）；挂载 `ArchiveDialog` |
 | `src/client/rows/Rows.tsx` | 工作区行/会话行（待答 chip「待回答/待审批/计划待审」、折叠组转圈/后台图标与计数徽标、行首异常中止红点与角标、工作组行图标、「...」菜单触发器/右键目标、组行「已读」文本按钮（空心灰边胶囊）） |
-| `src/client/tree.ts` | 树派生（分组/排序/搜索，含工作组组 `profileGroupKey()`/`owningGroupKeyWithProfiles()`）+ `sessionUpdatedAt()`（行时间唯一口径）+ `sessionAbortOf()` 与已读过滤 + `newestGroupRecency()`（组间名次只按本组自己的行）+ 悬停冻结快照 + `GroupStatusSummary`（含两类已读条目） |
+| `src/client/tree.ts` | 树派生（分组/排序/搜索，含工作组组 `profileGroupKey()`/`owningGroupKeyWithProfiles()`）+ `sessionUpdatedAt()`（行时间唯一口径）+ `sessionAbortOf()` 与已读过滤 + `newestGroupRecency()`（组间名次只按本组自己的行）+ `dropEmptyProjectGroups()`（空项目过滤，调用方给行可见性）+ 悬停冻结快照 + `GroupStatusSummary`（含两类已读条目） |
 | `src/client/archive/` + `src/host/archive.ts` | 快速归档（菜单入口的目标族、阈值判定、执行面）——机制与坑见 `quick-archive.md` |
-| `src/client/stores.ts` | 查看状态 store（persist 键 `dsh.workspace.view.v5`：分组/排序/展开/归档过滤）；**导出工厂而非模块级句柄**（防插件重载钉住 store 身份） |
+| `src/client/stores.ts` | 查看状态 store（persist 键 `dsh.workspace.view.v5`：分组/排序/展开/归档过滤/空项目过滤）；**导出工厂而非模块级句柄**（防插件重载钉住 store 身份） |
 | `src/client/contract/slots.ts` | 宿主 ui-workspace 契约的 **vendored 副本**（SlotMap、directoryFlow、行席位、菜单项、注入面类型）——与上游有同步义务 |
 | `src/client/contract/workspace.ts` | 宿主导航/快捷键契约的**裁剪副本**（只留 `openWorkspace`、`StartSessionOptions`、`WorkspaceShortcutState`）；实现副本（navigation/shortcuts/session-actions/toast）未接线、已删，接线时从 checkout 重 vendor |
 | `src/client/contract/toast.ts` | 宿主 toast 契约的 **vendored 副本**（与上游逐字节一致；`slots.ts` type-only 引用）——与上游有同步义务 |
 | `src/client/drafts.ts` | 草稿标记的只读来源：解析 `dsh.conversation.<sessionId>` 的两种草稿形态、空判定、集合对账 |
 | `src/client/aborts.ts` | 异常中止已读记录（localStorage `dsh-workspace-sidebar:seen-aborts`） |
 | `src/client/completions.ts` | 已完成通知已读记录（localStorage `dsh-workspace-sidebar:seen-completions`，会话 id → 行时间）；与 aborts 同为「只记本机」口径，但没有首次运行基线 |
+| `src/client/hide-empty.ts` | 「隐藏空项目」开关的本机记录（localStorage `dsh-workspace-sidebar:hide-empty-projects`，值为 `'1'`，关闭时删键）；为什么不能放进宿主的查看 store 见「空项目过滤」 |
 | `src/client/WorkspacePicker.tsx` + `WorkspacePicker.module.css` | 工作区的添加/选择流程（菜单 + 路径错误对话框）：可复用的 `WorkspacePickFlow` 给浏览区用，外层入口填宿主会话空态的选择槽；同名工作区靠 `path-suffix.ts` 的区分性后缀辨认 |
 | `src/client/path-suffix.ts` | 同名工作区的最短区分路径后缀（纯函数，选择器菜单里用） |
 | `src/activity.ts` / `src/host/activity.ts` | 投影面（键名、`{ lastEventAt, failure, openTurn, runningJobs }`、收窄器 `activityOf`/`runningJobCount`）与投影定义（`foldActivity`/`abortFromTurnEnd`/`parseActivity`/`stateVersion`） |
 | `src/client/vendor/` | 表外依赖复刻件（`cx`、`workspace-path`、`default-workspace`、`values`） |
 | `upstream.json` + `scripts/upstream-check.mjs` | fork 基线清单与对账脚本 |
 | `tests/group-status.test.mjs` | 工作区行状态汇总（running/后台/waiting/已完成/异常中止/归档排除/折叠形状） |
-| `tests/session-recency.test.mjs` | `foldActivity`/`parseActivity`/`abortFromTurnEnd` 与 `sessionUpdatedAt`/`sessionAbortOf`/`deriveGroups`/`orderByRecency`/`newestGroupRecency`（组间名次与未分组归属都不认被工作组认领的会话）+ 冻结快照 |
-| `tests/drafts.test.mjs` / `tests/aborts.test.mjs` / `tests/completions.test.mjs` | 草稿判定、异常中止已读与已完成已读（直读客户端模块，覆盖坏值/无存储/集合比较） |
+| `tests/session-recency.test.mjs` | `foldActivity`/`parseActivity`/`abortFromTurnEnd` 与 `sessionUpdatedAt`/`sessionAbortOf`/`deriveGroups`/`orderByRecency`/`newestGroupRecency`（组间名次与未分组归属都不认被工作组认领的会话）/`dropEmptyProjectGroups`（空项目过滤）+ 冻结快照 |
+| `tests/drafts.test.mjs` / `tests/aborts.test.mjs` / `tests/completions.test.mjs` / `tests/hide-empty.test.mjs` | 草稿判定、异常中止已读、已完成已读与「隐藏空项目」开关（直读客户端模块，覆盖坏值/无存储/集合比较/删键往返） |
 
 ## 已知限制
 
@@ -175,7 +187,7 @@
 
 ## 改动流程
 
-1. 读本文件与本模块组件锚点；行为改动先确认是否属于那十六处（不属于就要同步 `src/client/index.ts` 头注释与本文清单）。
+1. 读本文件与本模块组件锚点；行为改动先确认是否属于那十七处（不属于就要同步 `src/client/index.ts` 头注释与本文清单）。
 2. 按 `../AGENTS.md`「构建与验证」跑 typecheck → build → test → harness；测试与 harness 读 `lib/`，不 build 测的是旧产物。
 3. 真机按本文件「真机核对」的锚点验行为；Host 侧改动先按 `../AGENTS.md`「装载、安装与热重载」用 `set_plugin` 关→开。
 4. 上游有更新时按「上游同步」复核，决策写 `upstream.json` 的 `backlog`，不另抄缺口清单。
@@ -200,3 +212,4 @@
 - 行时间不计 inbox 排队（待真机核对）：在绑定了工作组、已聊过的会话上，用 `set_plugin` 把本插件关→开（`application: applied`），侧栏行的相对时间不得变成「刚刚」。`dsh-skill-mcp-command-manager` 会在这时往会话里注入一条「命令命名已按工作组重新锚定」——日志尾部出现 `agent/inbox/spliced`（`data.inserted[0].source.kind === 'smcm-command-anchors'`），投影跳过该事件。宿主侧升到 v5 后旧 checkpoint 失效：重载后热会话按新口径重折，冷会话在被读到前回退 `updatedAt`（宿主最后一次人类 prompt 时间，不是此刻）。
 - 组行「已读」按钮（待真机核对）：有未读完成/异常中止徽标的组行，徽标右侧出现「已读」文本按钮（空心灰边胶囊，悬停填底并加深；`aria-label` 以可见文字「已读」开头（后接「一键清除本组通知」），只在行悬停或菜单打开时出现，和「...」、新建会话同组）；点一次两类徽标同时消失、组内会话行的绿点/红点同步消失，`dsh-workspace-sidebar:seen-completions` 出现该组会话条目、异常中止同时进 `dsh-workspace-sidebar:seen-aborts`；只有待答徽标时没有这枚按钮；该会话再跑完一轮，徽标按新行时间重现。
 - 工作组行的「...」菜单与快速归档（待真机核对）：工作组行右侧与工作区行同款的省略号按钮，菜单含「编辑工作组…」「快速归档…」；右键该行打开同一个菜单。归档弹窗与判定口径的核对步骤见 `quick-archive.md`「真机核对」。
+- 空项目过滤（待真机核对）：勾上视图选项 →「隐藏空项目」后，没有可见会话的工作区/工作组行从树里消失（`.dsws-root` 里 `.dsws-groupSection` 数量下降），菜单里该行右侧出现勾；在筛选框输入这个项目的名字（或它唯一的归档会话名），该行以同一形态重新出现（按名字命中时整行带出，不再被过滤）；清空筛选后它又消失。`localStorage['dsh-workspace-sidebar:hide-empty-projects']` 为 `'1'`，重载后仍保持；取消勾选时该键被删除。

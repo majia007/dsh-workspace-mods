@@ -59,21 +59,22 @@ const face = captured.factory((name) => {
   throw new Error(`模块表没有 ${name}`)
 })
 
-assert.equal(appended.length, 10, '十个样式表(tokens + Picker + Rows + Browser + Archive + HeroChip + WorktreeChip + ProfilesDialog + WorktreeDialog + ConfigSection)各注入一次')
+assert.equal(appended.length, 11, '十一个样式表(tokens + Picker + Rows + Browser + Archive + FilterSelect + HeroChip + WorktreeChip + ProfilesDialog + WorktreeDialog + ConfigSection)各注入一次')
 // 注入顺序是视觉契约(同名冲突类的胜者由后者决定,见 build/preset.mjs 的 CSS_SHEET_ORDER):
 // tokens(共享字号变量块)必须最先注入;其余保持迁移前聚合表的 Picker → Rows → Browser 序,
-// 归档弹窗随后,工作组 hero chip 与 worktree chip 在配置对话框之前,配置类样式表
-// (ProfilesDialog、WorktreeDialog、ConfigSection)最后注入。
+// 归档弹窗与带筛选的下拉随后,工作组 hero chip 与 worktree chip 在配置对话框之前,配置类
+// 样式表(ProfilesDialog、WorktreeDialog、ConfigSection)最后注入。
 assert.ok(appended[0].startsWith('body{'), '第一张是 tokens.module.css(共享字号变量块)')
 assert.ok(appended[1].includes('.dsws-modalAction'), '第二张是 WorkspacePicker.module.css')
 assert.ok(appended[2].includes('.dsws-sessionRow'), '第三张是 Rows.module.css')
 assert.ok(appended[3].includes('.dsws-headerMenu'), '第四张是 WorkspaceBrowser.module.css')
 assert.ok(appended[4].includes('.dsws-archiveDaysRow'), '第五张是 archive/ArchiveDialog.module.css')
-assert.ok(appended[5].includes('.dsws-heroChip'), '第六张是 profiles/HeroWorkgroupChip.module.css')
-assert.ok(appended[6].includes('.dsws-worktreeChip'), '第七张是 profiles/WorktreeChip.module.css')
-assert.ok(appended[7].includes('.dsws-profilesDirAlias'), '第八张是 profiles/ProfilesDialog.module.css')
-assert.ok(appended[8].includes('.dsws-worktreeRow'), '第九张是 profiles/WorktreeDialog.module.css')
-assert.ok(appended[9].includes('.dsws-configSection'), '第十张是 config/ConfigSection.module.css')
+assert.ok(appended[5].includes('.dsws-filterSelectTrigger'), '第六张是 ui/FilterSelect.module.css')
+assert.ok(appended[6].includes('.dsws-heroChip'), '第七张是 profiles/HeroWorkgroupChip.module.css')
+assert.ok(appended[7].includes('.dsws-worktreeChip'), '第八张是 profiles/WorktreeChip.module.css')
+assert.ok(appended[8].includes('.dsws-profilesDirAlias'), '第九张是 profiles/ProfilesDialog.module.css')
+assert.ok(appended[9].includes('.dsws-worktreeRow'), '第十张是 profiles/WorktreeDialog.module.css')
+assert.ok(appended[10].includes('.dsws-configSection'), '第十一张是 config/ConfigSection.module.css')
 
 assert.deepEqual(face.inject, ['slots', 'uiWorkspace', 'locale', 'contextMenus'])
 assert.equal(typeof face.apply, 'function')

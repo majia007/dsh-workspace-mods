@@ -995,7 +995,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 declare module '@deepseek-ai/dsh-client-ui-primitives' {
   // packages/client/ui-primitives/src/*(被导入成员的 props 面)
   import type {
-    ButtonHTMLAttributes, ComponentType, FocusEventHandler, ForwardRefExoticComponent,
+    ButtonHTMLAttributes, ComponentPropsWithoutRef, ComponentType, FocusEventHandler, ForwardRefExoticComponent,
     InputHTMLAttributes, KeyboardEventHandler, MouseEventHandler, PointerEventHandler, ReactElement,
     ReactNode, Ref, RefAttributes, RefObject,
   } from 'react'
@@ -1101,6 +1101,23 @@ declare module '@deepseek-ai/dsh-client-ui-primitives' {
     className?: string | undefined
     listClassName?: string | undefined
   }): ReactElement
+  // packages/client/ui-primitives/src/MenuSurface.tsx:12-37 —— 菜单材质卡片(半透明底 +
+  // 模糊 + macOS backing)。宿主 Menu 用它当卡壳,本插件的「带筛选的下拉」在自己的 portal
+  // 里用它当卡片,材质与宿主菜单同源。
+  export interface MenuSurfaceProps extends ComponentPropsWithoutRef<'div'> {
+    compact?: boolean
+    phase?: 'enter' | 'dismiss' | 'replace' | undefined
+  }
+  export const MenuSurface: ForwardRefExoticComponent<MenuSurfaceProps & RefAttributes<HTMLDivElement>>
+
+  // packages/client/ui-primitives/src/useDismissOnOutsidePointer.ts:17-31
+  export declare function useDismissOnOutsidePointer(
+    root: RefObject<HTMLElement | null>,
+    open: boolean,
+    setOpen: (open: boolean) => void,
+    portal?: RefObject<HTMLElement | null>,
+  ): void
+
   /** 组件式菜单行：与数据行同一套 markup/样式，参与菜单的键盘巡回。 */
   export interface MenuItemButtonProps {
     children: ReactNode
@@ -1172,10 +1189,12 @@ declare module '@deepseek-ai/dsh-client-ui-primitives' {
   export const IconArchiveCheckOutlineRegular: Icon
   export const IconArchiveOffOutlineRegular: Icon
   export const IconArchiveOutlineRegular: Icon
+  export const IconCheckOutlineRegular: Icon
   export const IconChevronsUpDownOutlineRegular: Icon
   export const IconClockOutlineRegular: Icon
   export const IconCloseFillRegular: Icon
   export const IconEditOutlineRegular: Icon
+  export const IconEyeOffOutlineRegular: Icon
   export const IconFlatListOutlineRegular: Icon
   export const IconFolderCloseRegular: Icon
   export const IconFolderOpenRegular: Icon
