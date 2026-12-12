@@ -9,7 +9,7 @@
 
 ## 安装
 
-要求 DSH `>=0.2.2-rc.1 <0.3.0`（`package.json` 的 `engines.dsh`）。
+要求 DSH `>=0.2.2-rc.1 <0.4.0`（`package.json` 的 `engines.dsh`）。
 
 ```sh
 dsh plugin --profile <profile> add @jia-tools/dsh-workspace-mods

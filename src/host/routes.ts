@@ -9,7 +9,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { archiveSessions } from './archive.ts'
-import { fenceRequest } from './connection-fence.ts'
+import { fenceRequest, prepareFence } from './connection-fence.ts'
 import { DEFAULT_DISPLAY } from '../display.ts'
 import { DEFAULT_MESSAGING } from '../messaging.ts'
 import { DEFAULT_WORKTREE } from '../worktree-config.ts'
@@ -110,6 +110,8 @@ export function createRoutes(
   note: NoteFn,
   worktree: WorktreeRouteActions,
 ): ProfileRoutes {
+  // 预热准入子作用域:0.3.0 的 admit() 读 connection.authentication,首跳前就绪才不回落。
+  prepareFence(ctx)
   /**
    * 信任栅栏：宿主 webServer 不鉴权，每个 handler 先过这层（connection 服务的
    * Host/Origin/浏览器会话检查；拿不到该服务才回退回环 Host）。
