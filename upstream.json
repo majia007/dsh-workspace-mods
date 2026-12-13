@@ -68,6 +68,12 @@
       "title": "SessionStatus 拆到 api-session-status / ui-session-status，并修复状态表变化时消费者不重载",
       "decision": "observe",
       "note": "纯重构 + 一个重载修复；本 fork 只消费 standard hook（类型面在 ambient），运行时不 import 这两个包，升级时随 DSH 版本自然跟进。"
+    },
+    {
+      "commit": "dsh-v0.3.0-rc.1（本机 checkout 为无 .git 的快照，取不到 sha）",
+      "title": "行菜单打开态改为 opener id：sidebar.workspaces 注入面 contextMenuTarget → contextMenuOpener，contextMenu.button 用 size 取代 className",
+      "decision": "adopted",
+      "note": "照旧版写的分叉在行渲染首帧抛 TypeError，被 error boundary 静默回退宿主原件（表现为插件没生效）。已按 0.3.0 口径适配：每行 useId 作 opener，手势与 contextMenu.button 共用；contextMenu.button 的 owner props 换成 {target,label,size,opener}。见 docs/sidebar-fork.md「行菜单打开态」。"
     }
   ]
 }

@@ -387,15 +387,18 @@ declare module '@deepseek-ai/dsh-client-ui-context-menu/client' {
   export interface MenuPoint { readonly x: number; readonly y: number }
   export type ContextMenuTriggerProps = Pick<import('react').HTMLAttributes<HTMLElement>, 'onContextMenu' | 'onKeyDown' | 'tabIndex'>
   export interface ContextMenuBindings {
+    /** `opener`：触发元素自己的实例 id；宿主把它发布成菜单打开态（0.3.0 起，旧版只有目标对象）。 */
     getTriggerProps: (
-      target: ContextMenuTarget | (() => ContextMenuTarget) | undefined, handlers?: ContextMenuTriggerProps,
+      target: ContextMenuTarget | (() => ContextMenuTarget) | undefined, handlers?: ContextMenuTriggerProps, opener?: string,
     ) => ContextMenuTriggerProps
   }
   export interface ContextMenuButtonProps {
     readonly target: ContextMenuTarget
     readonly label: string
-    readonly className?: string | undefined
-    readonly size?: 'sm'
+    /** 控件几何由 ui-context-menu 自己定：`sm` 工具条紧凑件，`row` 列表行动作（24px 命中框 / 16px 布局足迹）。 */
+    readonly size?: 'sm' | 'row'
+    /** 与 owner 的手势触发共用的实例 id，两者点亮同一个 opener；省略则用按钮自己的 id。 */
+    readonly opener?: string | undefined
   }
   export interface ContextMenuButtonInjected {
     hooks: {
@@ -406,10 +409,12 @@ declare module '@deepseek-ai/dsh-client-ui-context-menu/client' {
   }
   export interface ContextMenus {
     readonly active: ObservableSnapshot<ContextMenuTarget | null>
+    /** 打开当前弹出层的元素实例 id；无 opener 打开或关闭后为 null。 */
+    readonly opener: ObservableSnapshot<string | null>
     readonly registeredKinds: ObservableSnapshot<readonly (keyof ContextMenuTargetMap)[]>
     register<K extends keyof ContextMenuTargetMap>(contribution: MenuContribution<K>): () => void
     /** open/resolve/close/notify 未消费,参数面占位。 */
-    open(target: ContextMenuTarget, point: { x: number; y: number }, options?: { readonly button: string }): void
+    open(target: ContextMenuTarget, point: { x: number; y: number }, options?: { readonly opener: string }): void
     close(): void
   }
 }
@@ -748,8 +753,6 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     useRemoteAccess: (action: RemoteEndpoint) => boolean
     /** Menu bindings for explicit objects, available in every Slot scope.(ui-context-menu) */
     useContextMenu: () => ContextMenuBindings
-    /** active target 的选择器钩子(宿主 UseContextMenuTarget 源未定位,形态按消费点定)。 */
-    useContextMenuTarget: SnapshotSelectorHook<ContextMenuTarget | null>
   }
   export type SessionIdOf = SessionStandardProps extends { sessionId: infer S } ? S : string
   export type ScopeStandardProps<S extends SlotScope> =

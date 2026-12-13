@@ -35,6 +35,14 @@
 - 宿主注册可能晚于本插件 apply 落地：`ctx.slots.subscribe(SLOT, install)` 兜住晚到安装（注册变化本身会触发重渲染）。
 - **不能禁用宿主 `ui-workspace` 行**：它的 client bundle 是其余 UI（conversation/sidebar/settings 及第三方插件）的硬依赖。
 
+## 行菜单打开态：opener id（宿主 0.3.0）
+
+宿主把「哪一行的菜单开着」从「打开的目标对象」改成「打开它的元素实例 id」：`ctx.contextMenus.opener` 是 `string | null`，`sidebar.workspaces` 注入面的钩子因此叫 `contextMenuOpener`（0.3.0 前是 `contextMenuTarget`，那个钩子现在只剩右侧标签页槽位）。fork 的两种行各用一个 `useId()` 作 opener——行手势 `getTriggerProps(target, handlers, menuOpener)` 与行上的 `contextMenu.button`（owner props `{ size: 'row', opener: menuOpener }`）共用它，`menuOpen = useContextMenuOpener(opener => opener === menuOpener)`。
+
+- 判据是「本行开的那一个」，不再按目标对象比：同一目标的菜单从别处（会话标题的「...」、右键另一行）打开时不点亮本行，与上游 0.3.0 同口径。
+- `contextMenu.button` 的 owner props 在 0.3.0 里没有 `className` 了：几何由 `size` 决定（`row` = 24px 命中框 / 16px 布局足迹，与 `Rows.module.css` 的 `.iconButton` 同值）；fork 的 `.iconButton` 现在只服务自绘按钮（新建会话等）。
+- **不跟随的后果是「插件像没生效」**：注入面里没有 `useContextMenuTarget`，分叉在行渲染首帧把 undefined 当钩子调用抛 `TypeError`，被换组件外层的 error boundary 兜住并静默回退宿主原件——侧栏照旧，只有浏览器控制台一条 `workspace-sidebar: shadow failed…`。锚点：`src/client/rows/Rows.tsx` 的 `menuOpener`（两处）与 `src/client/contract/slots.ts` 的 `contextMenuOpener`。
+
 ## 工作区行的成员状态汇总
 
 折叠组不渲染任何会话行（`deriveGroups` 折叠时 `sessions` 为 `[]`），组内状态因此落到工作区行上：
@@ -213,5 +221,5 @@
 - 行时间不计 inbox 排队（待真机核对）：在绑定了工作组、已聊过的会话上，用 `set_plugin` 把本插件关→开（`application: applied`），侧栏行的相对时间不得变成「刚刚」。`dsh-skill-mcp-command-manager` 会在这时往会话里注入一条「命令命名已按工作组重新锚定」——日志尾部出现 `agent/inbox/spliced`（`data.inserted[0].source.kind === 'smcm-command-anchors'`），投影跳过该事件。宿主侧升到 v5 后旧 checkpoint 失效：重载后热会话按新口径重折，冷会话在被读到前回退 `updatedAt`（宿主最后一次人类 prompt 时间，不是此刻）。
 - 行时间不计设置切换（待真机核对）：打开一个聊完的旧会话，不发消息切换模型、权限预设或沙箱模式，行时间与排序不得变，更不得刷成「刚刚」。重载本插件 Host 行（`set_plugin` 关→开，`application: applied`）后旧 checkpoint 按 v7 重折，行时间应回落到最后一条真实事件（如 `turn/end`）的时刻；连点切换几次再看，行时间仍停在该时刻；在该会话发送一条消息，行时间应立即变（不等回复落盘）。
 - 组行「已读」按钮（待真机核对）：有未读完成/异常中止徽标的组行，徽标右侧出现「已读」文本按钮（空心灰边胶囊，悬停填底并加深；`aria-label` 以可见文字「已读」开头（后接「一键清除本组通知」），只在行悬停或菜单打开时出现，和「...」、新建会话同组）；点一次两类徽标同时消失、组内会话行的绿点/红点同步消失，`dsh-workspace-sidebar:seen-completions` 出现该组会话条目、异常中止同时进 `dsh-workspace-sidebar:seen-aborts`；只有待答徽标时没有这枚按钮；该会话再跑完一轮，徽标按新行时间重现。
-- 工作组行的「...」菜单与快速归档（待真机核对）：工作组行右侧与工作区行同款的省略号按钮，菜单含「编辑工作组…」「快速归档…」；右键该行打开同一个菜单。归档弹窗与判定口径的核对步骤见 `quick-archive.md`「真机核对」。
+- 工作组行的「...」菜单与快速归档（待真机核对）：工作组行右侧与工作区行同款的省略号按钮，菜单含「编辑工作组…」「快速归档…」；右键该行打开同一个菜单。打开时该行带 `.dsws-menuOpen`（opener 命中本行），同类目标的另一行不亮。归档弹窗与判定口径的核对步骤见 `quick-archive.md`「真机核对」。
 - 空项目过滤（待真机核对）：勾上视图选项 →「隐藏空项目」后，没有可见会话的工作区/工作组行从树里消失（`.dsws-root` 里 `.dsws-groupSection` 数量下降），菜单里该行右侧出现勾；在筛选框输入这个项目的名字（或它唯一的归档会话名），该行以同一形态重新出现（按名字命中时整行带出，不再被过滤）；清空筛选后它又消失。`localStorage['dsh-workspace-sidebar:hide-empty-projects']` 为 `'1'`，重载后仍保持；取消勾选时该键被删除。

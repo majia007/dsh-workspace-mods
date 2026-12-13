@@ -179,6 +179,11 @@ client bundle 里 `require` 能拿到什么由三层决定（核对来源：宿�
 > 根因：宿主每次设置切换都往会话日志追加一条事件（`model/selection` 等），`workspaceSidebarActivity` 投影的簿记黑名单未列入时按事件时间推进 `lastEventAt`，客户端取它与宿主 `updatedAt` 的较大值。
 > 正解：翻转为白名单——只有回合执行面事件推进时间（名单与理由见 `docs/sidebar-fork.md`「会话时间」节），未分类的新事件默认不推进；`stateVersion` 升版洗掉旧 checkpoint 的虚高值。验证：`tests/session-recency.test.mjs` 的 settings/whitelist 用例 + 真机锚点「行时间不计设置切换」。
 
+> ⚠️ **宿主 0.3.0 把行菜单的打开态从目标对象换成触发元素 id（`contextMenuTarget` → `contextMenuOpener`）**
+> 症状：插件显示已启用、`include:workspace-mods` 也是 active，会话行菜单项与 hero chip 都在，但侧栏仍是宿主原版——没有名称筛选框、没有「折叠全部」/「管理项目」按钮。
+> 根因：`sidebar.workspaces` 注入面只发 `contextMenuOpener: string | null`（`ctx.contextMenus.opener`），旧钩子 `useContextMenuTarget` 不存在；分叉的行渲染首帧把它当函数调用抛 `TypeError`，被换组件外层的 error boundary 兜住并**静默回退宿主原件**（只打一条 `console.warn`）。
+> 正解：行的 `menuOpen`、`getTriggerProps` 第三参与 `contextMenu.button` 的 `opener` 共用同一个 `useId()`，`contextMenu.button` 同时改用 `size: 'row'`（0.3.0 已没有 `className` 入参）。机制与取舍见 `docs/sidebar-fork.md`「行菜单打开态」；验证：侧栏头部出现筛选框与三枚动作按钮，控制台没有 `shadow failed`。
+
 ## 全局文件（模块之外）
 
 | 文件 | 职责 |

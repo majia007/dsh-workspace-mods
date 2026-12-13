@@ -9,7 +9,7 @@
  * `sidebar.workspaces.session.row.action` list. Session and Workspace
  * hover cards are suppressed while their menu is open.
  */
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useId, useMemo, useRef } from 'react'
 import type { PointerEvent, RefObject } from 'react'
 import clsx from '../vendor/cx.ts'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
@@ -239,7 +239,7 @@ type ProjectRowItemProps = {
   t: RowTranslate
   /** 本插件自己的文案座位（fork 新增的读屏文案，上游 workspace 字典没有这些键）。 */
   tFilter: NonNullable<WorkspaceBrowserProps['tFilter']>
-} & Pick<WorkspaceBrowserProps, 'useRemoteAccess' | 'useWorkspaceAccess' | 'renderFactorySlot' | 'useContextMenuTarget' | 'useContextMenu'>
+} & Pick<WorkspaceBrowserProps, 'useRemoteAccess' | 'useWorkspaceAccess' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenu'>
 
 /** Which of one header row's actions the caller's access snapshot allows. */
 interface ProjectRowAccess {
@@ -306,7 +306,7 @@ function WorkspaceProjectRow({ workspaceId, ...props }: ProjectRowItemProps & { 
 
 function ProjectRow({
   group, containsCurrentDescendant = false, onToggle, onCreate, onMarkRead, drag: offeredDrag, home, newShortcut, t, tFilter, access,
-  profile, renderFactorySlot, useContextMenuTarget, useContextMenu,
+  profile, renderFactorySlot, useContextMenuOpener, useContextMenu,
 }: ProjectRowItemProps & { access: ProjectRowAccess }) {
   const { getTriggerProps } = useContextMenu()
   const drag = access.reorder ? offeredDrag : undefined
@@ -325,14 +325,10 @@ function ProjectRow({
   const summary = row.status
   const live = !row.expanded && summary.running > 0
   const backgroundLive = !row.expanded && summary.running === 0 && summary.backgroundRunning > 0
-  const menuOpen = useContextMenuTarget(target => {
-    if (target === null) return false
-    if (target.kind === 'workspace') {
-      return row.workspaceId !== undefined && target.value.workspaceId === row.workspaceId
-    }
-    // 工作组行：菜单目标是它自己的目标族（工作组不是宿主工作区，不能借 workspace 目标）。
-    return target.kind === 'workgroup' && row.profileId !== undefined && target.value.profileId === row.profileId
-  })
+  // 菜单打开态按「触发元素 id」判：行手势与行上的 `...` 按钮共用这一个 id，
+  // 在别处打开同类目标的菜单不会点亮本行（宿主 0.3.0 的口径）。
+  const menuOpener = useId()
+  const menuOpen = useContextMenuOpener(opener => opener === menuOpener)
   const dragPreview = useRowDragPreview(css.dragPreview as string, DRAG_PREVIEW_PROPERTIES)
   const workspaceMenuTarget = row.workspaceId !== undefined && row.cwd !== undefined
     ? { workspaceId: row.workspaceId, path: row.cwd } : undefined
@@ -352,7 +348,7 @@ function ProjectRow({
       role="treeitem"
       aria-expanded={row.expanded}
       onClick={onToggle}
-      {...getTriggerProps(rowMenuTarget)}
+      {...getTriggerProps(rowMenuTarget, undefined, menuOpener)}
       draggable={drag !== undefined}
       onDragStart={drag === undefined
         ? undefined
@@ -417,14 +413,16 @@ function ProjectRow({
           renderFactorySlot('contextMenu.button', {
             target: { kind: 'workspace', value: { ...workspaceMenuTarget, displayTitle: label } },
             label: t('actions.workspace.aria', { name: label }),
-            className: css.iconButton,
+            size: 'row',
+            opener: menuOpener,
           })
         )}
         {profile !== undefined && row.profileId !== undefined && (
           renderFactorySlot('contextMenu.button', {
             target: { kind: 'workgroup', value: { profileId: row.profileId, name: label } },
             label: tFilter('row.workgroupMenu.aria', { name: label }),
-            className: css.iconButton,
+            size: 'row',
+            opener: menuOpener,
           })
         )}
         {access.create && (
@@ -865,12 +863,12 @@ export function SearchResultItem({
  * @returns the session row.
  */
 export function SessionNodeItem({
-  node, currentId, now, onOpen, onRenameRequest, renderSlot, renderFactorySlot, useContextMenuTarget,
+  node, currentId, now, onOpen, onRenameRequest, renderSlot, renderFactorySlot, useContextMenuOpener,
   useContextMenu, onReveal, drag, home, useSessionAccess, t, tFilter, draftLabel,
 }: {
   useContextMenu: WorkspaceBrowserProps['useContextMenu']
   renderFactorySlot: WorkspaceBrowserProps['renderFactorySlot']
-  useContextMenuTarget: WorkspaceBrowserProps['useContextMenuTarget']
+  useContextMenuOpener: WorkspaceBrowserProps['useContextMenuOpener']
   node: SessionNode
   /** 该行有未发送草稿时替换行时间的标签；undefined 表示没有草稿。 */
   draftLabel?: string | undefined
@@ -913,7 +911,9 @@ export function SessionNodeItem({
   const renamable = useSessionAccess(node.id, 'session/rename')
   const reorderable = useSessionAccess(node.id, 'workspace/insertSessionBefore')
   const draggable = drag !== undefined && reorderable && !row.blank && !row.archived
-  const menuOpen = useContextMenuTarget(target => target?.kind === 'session' && target.value.sessionId === node.id)
+  // 菜单打开态按触发元素 id 判（宿主 0.3.0）；行手势与 `...` 按钮共用这一个 id。
+  const menuOpener = useId()
+  const menuOpen = useContextMenuOpener(opener => opener === menuOpener)
   const dragPreview = useRowDragPreview(css.dragPreview as string, DRAG_PREVIEW_PROPERTIES)
   const rowRef = useRef<HTMLDivElement>(null)
   const titleRef = useRef<HTMLSpanElement>(null)
@@ -952,7 +952,7 @@ export function SessionNodeItem({
         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
         event.preventDefault()
         onOpen(node.id)
-      } })}
+      } }, menuOpener)}
       onPointerEnter={marquee.enter}
       onPointerLeave={() => { if (!menuOpen) marquee.leave() }}
       draggable={draggable}
@@ -1034,7 +1034,8 @@ export function SessionNodeItem({
           {renderFactorySlot('contextMenu.button', {
             target: { kind: 'session', value: { sessionId: node.id, displayTitle: row.title } },
             label: t('actions.session.aria', { name: title }),
-            className: css.iconButton,
+            size: 'row',
+            opener: menuOpener,
           })}
           <span className={css.rowQuickActions}>
             {renderSlot('sidebar.workspaces.session.row.action', { sessionId: node.id, displayTitle: row.title })}
