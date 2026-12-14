@@ -26,8 +26,8 @@ export interface WorktreeRouteActions {
   info(sessionId: string): Promise<WorktreeInfo>
   /** 为选中的仓库建检出并迁移会话；部分失败随结果带回，全部失败抛带错误码的 Error。 */
   create(sessionId: string, request: WorktreeManyRequest): Promise<WorktreeManyResult>
-  /** 迁回源目录并清记录。 */
-  restore(sessionId: string): Promise<{ readonly path: string }>
+  /** 退出工作树模式：清记录；主检出存在时把 cwd 切回源目录（只登记附加检出时 cwd 不动）。 */
+  restore(sessionId: string): Promise<{ readonly path?: string; readonly moved: boolean; readonly attached: number }>
 }
 
 /** HTTP 请求面的最小结构（handler 用到的部分；readBody 走事件式读取）。 */

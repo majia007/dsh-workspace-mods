@@ -12,9 +12,10 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { renderWorktreeContext, resolveWorktreeTarget, worktreeExit, worktreeInfo, worktreeInto, worktreeIntoMany, worktreeReclaim, worktreeRestore } from '../src/host/worktree.ts'
+import { checkoutDirectoryName, describeGitFailure, renderWorktreeContext, resolveWorktreeTarget, worktreeExit, worktreeInfo, worktreeInto, worktreeIntoMany, worktreeReclaim, worktreeRestore } from '../src/host/worktree.ts'
 import { createSessionWorktreeTool } from '../src/host/session-worktree.ts'
 import { createSessionCreateTool } from '../src/host/session-create.ts'
+import { normalizeWorktreeRecord } from '../src/client/profiles/api.ts'
 import { assertHostOutputSchema } from './host-schema.mjs'
 
 const SESSION_ID = 's-1'
@@ -103,13 +104,15 @@ function makeHost(options = {}) {
     groupDirsOf: () => options.dirs,
     groupEntriesOf: () => (options.dirs ?? []).map((path, index) => ({ alias: `dir${index}`, path })),
     groupNameOf: () => (options.dirs === undefined ? undefined : '组一'),
+    primaryDirOf: () => options.primaryDir ?? options.dirs?.[0] ?? options.registry?.[0]?.path ?? cwd,
     cwdOf: session => (options.cwdOf !== undefined ? options.cwdOf(session) : cwd),
     refresh: session => { calls.refreshes.push(session) },
     worktreeOf: sessionId => options.worktree ?? records.get(sessionId),
     worktreeOwnersOf: (path) => {
       if (options.ownersOf !== undefined) return options.ownersOf(path)
       return options.owners ?? [...records]
-        .filter(([, record]) => sameDir(record.path, path))
+        .filter(([, record]) => [...(record.primary === null ? [] : [record.primary]), ...record.extras]
+          .some(entry => sameDir(entry.path, path)))
         .map(([sessionId]) => sessionId)
     },
     recordWorktree: (sessionId, record) => {
@@ -136,20 +139,32 @@ test('session_worktree 的输出 schema 通过宿主方言门禁', () => {
   assert.equal(tool.isConcurrencySafe(), false)
 })
 
-test('显式 source 选中组里的一条；建好后切到主检出', async () => {
+test('显式 source 选中组里的附加目录：只登记附加检出，不切 cwd；主目录才切', async () => {
   await withRoot('dshwm-wt-source-', async (root) => {
     const repo = join(root, 'repo')
     const sub = join(repo, 'sub')
     await mkdir(sub, { recursive: true })
     initRepo(repo)
     const { host, calls } = makeHost({ cwd: sub, dirs: [repo, sub], registry: [{ path: repo, sessionIds: [SESSION_ID] }] })
-    const result = (await worktreeIntoMany(host, SESSION_ID, { sources: [sub], name: 'fix-login' }, exec())).primary
-    assert.equal(sameDir(result.path, join(repo, POOL, 'fix-login')), true)
-    assert.equal(result.branch, 'fix-login')
-    assert.equal(sameDir(result.source, sub), true)
-    assert.equal(sameDir(result.repositoryRoot, repo), true)
-    assert.deepEqual(calls.sets.map(call => call.path), [result.path])
+    const outcome = await worktreeIntoMany(host, SESSION_ID, { sources: [sub], name: 'fix-login' }, exec())
+    assert.equal(outcome.becamePrimary, false)
+    assert.equal(outcome.primary, null, '主目录没有检出，会话 cwd 不动')
+    const entered = outcome.entered
+    assert.equal(sameDir(entered.path, join(repo, POOL, 'fix-login')), true)
+    assert.equal(entered.branch, 'fix-login')
+    assert.equal(sameDir(entered.source, sub), true)
+    assert.equal(sameDir(entered.repositoryRoot, repo), true)
+    assert.deepEqual(calls.sets, [], '附加检出不动 cwd')
+    const record = calls.records[0].record
+    assert.equal(record.primary, null)
+    assert.equal(sameDir(record.extras[0].path, entered.path), true)
     assert.equal(calls.refreshes.length, 1)
+
+    // 主目录的检出才切 cwd。
+    const primary = await worktreeIntoMany(host, SESSION_ID, { sources: [repo], name: 'fix-login' }, exec())
+    assert.equal(primary.becamePrimary, true)
+    assert.equal(sameDir(primary.primary.path, join(repo, POOL, 'fix-login')), true)
+    assert.deepEqual(calls.sets.map(call => call.path), [primary.primary.path])
   })
 })
 
@@ -186,7 +201,7 @@ test('未绑定工作组的会话按它自己的工作区建检出（再退当�
     const result = (await worktreeIntoMany(host, SESSION_ID, { sources: [], name: 'wt-ws' }, exec())).primary
     assert.equal(sameDir(result.source, repo), true)
     assert.equal(sameDir(result.path, join(repo, POOL, 'wt-ws')), true)
-    assert.equal(sameDir(calls.records[0].record.source, repo), true)
+    assert.equal(sameDir(calls.records[0].record.primary.source, repo), true)
 
     // 连工作区注册表都没有时退回当前目录，同样可建。
     const bare = makeHost({ cwd: repo, registry: [] })
@@ -287,7 +302,8 @@ test('session_create 的 worktree 参数：建完会话后迁移并把结果带�
       workgroups: { state: () => ({ profiles }), bind: () => ({ ok: true }) },
       worktree: async (sessionId, request) => {
         calls.worktree.push({ sessionId, request })
-        return { primary: { ...CREATED, source: root }, extras: [], failures: [], warnings: [] }
+        const entered = { ...CREATED, source: root }
+        return { primary: entered, entered, extras: [], failures: [], warnings: [] }
       },
     })
     const result = await tool.execute({ workgroup: '组一', prompt: '做一下', worktree: { name: 'wt-1' } }, exec())
@@ -383,18 +399,19 @@ test('迁移成功后写一条记录（路径 / 分支 / 源目录 / 时间）',
     assert.equal(calls.records.length, 1)
     assert.equal(calls.records[0].sessionId, SESSION_ID)
     const record = calls.records[0].record
-    assert.equal(sameDir(record.path, result.path), true)
-    assert.equal(record.branch, 'wt-1')
-    assert.equal(sameDir(record.source, repo), true)
+    assert.equal(sameDir(record.primary.path, result.path), true)
+    assert.equal(record.primary.branch, 'wt-1')
+    assert.equal(sameDir(record.primary.source, repo), true)
     assert.deepEqual(record.extras, [])
     assert.match(record.createdAt, /^\d{4}-\d{2}-\d{2}T/)
   })
 })
 
 test('worktreeRestore：迁回源目录、清记录并刷新；没有记录时拒绝', async () => {
-  const record = { path: 'D:/repo/.worktrees/wt-1', branch: 'wt-1', source: 'D:/repo', createdAt: '2026-01-02T03:04:05.000Z', extras: [] }
+  const record = { primary: { path: 'D:/repo/.worktrees/wt-1', branch: 'wt-1', source: 'D:/repo' }, createdAt: '2026-01-02T03:04:05.000Z', extras: [] }
   const { host, calls } = makeHost({ worktree: record })
   const result = await worktreeRestore(host, SESSION_ID, exec())
+  assert.equal(result.moved, true)
   assert.equal(result.path, 'D:/repo')
   assert.deepEqual(calls.sets.map(call => call.path), ['D:/repo'])
   assert.deepEqual(calls.forgets, [SESSION_ID])
@@ -554,7 +571,7 @@ test('父子目录同时选中：拒绝重叠（子仓库随父检出一并建�
   })
 })
 
-test('同一仓库的多条目录只建一条检出：留会话当前所在的那条', async () => {
+test('同一仓库的多条目录只建一条检出：留主目录那条', async () => {
   await withRoot('dshwm-wt-same-repo-', async (root) => {
     const repo = join(root, 'repo')
     const web = join(repo, 'packages', 'web')
@@ -565,7 +582,7 @@ test('同一仓库的多条目录只建一条检出：留会话当前所在的�
     const picked = await worktreeIntoMany(host, SESSION_ID, { sources: [repo, web], name: 'dev' }, exec())
     assert.deepEqual(picked.failures, [])
     assert.deepEqual(picked.extras, [])
-    assert.equal(sameDir(picked.primary.source, web), true, '迁回源目录时回到会话出发的那条')
+    assert.equal(sameDir(picked.primary.source, repo), true, '同一仓库多条目录时留主目录那条（它的检出才切 cwd）')
     assert.equal(sameDir(picked.primary.path, join(repo, POOL, 'dev')), true)
 
     // 省略 source（组里每个仓库各一条）同样只有一条；会话不在任何一条上时留主目录。
@@ -586,7 +603,7 @@ test('worktreeExit：报告检出里的未提交文件数', async () => {
     execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', checkout, 'dev'], { stdio: 'ignore' })
     await writeFile(join(checkout, 'dirty.txt'), 'x', 'utf8')
     await writeFile(join(checkout, '中文 文件.txt'), 'x', 'utf8')
-    const record = { path: checkout, branch: 'dev', source: repo, createdAt: '2026-01-02T03:04:05.000Z', extras: [] }
+    const record = { primary: { path: checkout, branch: 'dev', source: repo }, createdAt: '2026-01-02T03:04:05.000Z', extras: [] }
     const { host } = makeHost({ worktree: record })
     const result = await worktreeExit(host, SESSION_ID, exec())
     assert.equal(result.dirty, 2, '含中文与空格的文件名也要数进去')
@@ -654,6 +671,25 @@ test('分支名带 / 或 % 时检出目录用 URL 编码成单段，再进入切
   })
 })
 
+test('池内历史命名（旧编码）的检出也能识别为已有检出，不报池外', async () => {
+  await withRoot('dshwm-wt-legacy-name-', async (root) => {
+    const repo = join(root, 'repo')
+    await mkdir(repo, { recursive: true })
+    initRepo(repo)
+    // 模拟旧版本按整段 encodeURIComponent 建的目录名：中文会被编码成 %XX，与当前命名规则不同。
+    const branch = 'feature/小元'
+    git(repo, ['branch', branch])
+    const legacy = join(repo, POOL, encodeURIComponent(branch))
+    await mkdir(join(repo, POOL), { recursive: true })
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', legacy, branch], { stdio: 'ignore' })
+    const { host, calls } = makeHost({ cwd: repo, registry: [{ path: repo, sessionIds: [SESSION_ID] }] })
+    const result = await worktreeIntoMany(host, SESSION_ID, { sources: [repo], name: branch }, exec())
+    assert.equal(sameDir(result.primary.path, legacy), true, '应切回历史目录而不是新建')
+    assert.equal(calls.sets.at(-1).path, result.primary.path)
+    assert.equal(git(repo, ['worktree', 'list']).split('\n').filter(Boolean).length, 2, '没有再建第二条检出')
+  })
+})
+
 test('同名分支已有检出时切回它，不再新建（退出后再次进入）', async () => {
   await withRoot('dshwm-wt-reenter-', async (root) => {
     const repo = join(root, 'repo')
@@ -668,7 +704,7 @@ test('同名分支已有检出时切回它，不再新建（退出后再次进�
     assert.equal(result.branch, 'dev')
     assert.equal(git(repo, ['worktree', 'list']).split('\n').filter(Boolean).length, 2, '没有再建第二条检出')
     assert.equal(calls.sets.at(-1).path, result.path)
-    assert.equal(sameDir(calls.records.at(-1).record.path, checkout), true)
+    assert.equal(sameDir(calls.records.at(-1).record.primary.path, checkout), true)
 
     // 退出后再进：切回同一个检出。
     await worktreeExit(host, SESSION_ID, exec())
@@ -854,9 +890,7 @@ test('子仓库递归检出：默认 3 层、深度可配', async () => {
 
 test('renderWorktreeContext：在检出里只给一行分支与源仓库', () => {
   const record = {
-    path: 'D:/repo/.worktrees/fix',
-    branch: 'fix',
-    source: 'D:/repo',
+    primary: { path: 'D:/repo/.worktrees/fix', branch: 'fix', source: 'D:/repo' },
     createdAt: '2026-01-02T03:04:05.000Z',
     extras: [{ path: 'D:/api/.worktrees/fix', branch: 'fix', source: 'D:/api' }],
   }
@@ -864,6 +898,22 @@ test('renderWorktreeContext：在检出里只给一行分支与源仓库', () =>
   const text = renderWorktreeContext(host, { id: SESSION_ID })
   assert.equal(text, 'worktree：分支 fix（共享 .git；另有 1 个仓库检出）')
   assert.doesNotMatch(text, /action=exit/)
+})
+
+test('renderWorktreeContext：只有附加检出时说明工作目录未动', () => {
+  const record = {
+    primary: null,
+    createdAt: '2026-01-02T03:04:05.000Z',
+    extras: [
+      { path: 'D:/api/.worktrees/fix', branch: 'fix', source: 'D:/api' },
+      { path: 'D:/web/.worktrees/fix', branch: 'feature/fix', source: 'D:/web' },
+    ],
+  }
+  const { host } = makeHost({ worktree: record })
+  const text = renderWorktreeContext(host, { id: SESSION_ID })
+  assert.match(text, /已登记 2 个检出/)
+  assert.match(text, /工作目录未动/)
+  assert.match(text, /分支 fix、feature\/fix/)
 })
 
 test('renderWorktreeContext：不在检出里但工作区有池时只说目录与绕开（未绑定时按工作区找）', async () => {
@@ -954,7 +1004,7 @@ test('子仓库缺同名分支时失败句带定位（子仓地址 + 父源 + �
   })
 })
 
-test('单源多次进入：首次定主检出、其后登记附加项、换名拒绝', async () => {
+test('单源多次进入：主目录定主检出、其余登记附加项、同源换名拒绝', async () => {
   await withRoot('dshwm-wt-accumulate-', async (root) => {
     const left = join(root, 'left')
     const right = join(root, 'right')
@@ -992,8 +1042,50 @@ test('未给分支名时拒绝（工具不自动生成）', async () => {
   )
 })
 
+test('附加检出：不同源目录可用不同分支名；同一源换分支仍要求先 exit', async () => {
+  await withRoot('dshwm-wt-multi-branch-', async (root) => {
+    const left = join(root, 'left')
+    const right = join(root, 'right')
+    await mkdir(left, { recursive: true })
+    await mkdir(right, { recursive: true })
+    initRepo(left)
+    initRepo(right)
+    const { host, calls } = makeHost({ cwd: left, dirs: [left, right], registry: [{ path: left, sessionIds: [SESSION_ID] }] })
+    const tool = createSessionWorktreeTool(host)
+    await tool.execute({ source: left, name: 'dev' }, exec())
+    // 不同源、不同分支：允许，且不动 cwd。
+    const extra = await tool.execute({ source: right, name: 'feature/x' }, exec())
+    assert.match(extra.message, /登记为附加检出/)
+    const record = calls.records.at(-1).record
+    assert.equal(record.primary.branch, 'dev')
+    assert.equal(record.extras.length, 1)
+    assert.equal(record.extras[0].branch, 'feature/x')
+    assert.equal(calls.sets.length, 1, '附加检出不切 cwd')
+    // 同一源换分支：仍拒绝。
+    await assert.rejects(
+      tool.execute({ source: right, name: 'dev2' }, exec()),
+      error => error.code === 'WORKTREE_ALREADY_IN' && /同一目录换分支/.test(error.message),
+    )
+  })
+})
+
+test('只登记附加检出时 exit 不动工作目录', async () => {
+  const record = {
+    primary: null,
+    createdAt: '2026-01-02T03:04:05.000Z',
+    extras: [{ path: 'D:/api/.worktrees/fix', branch: 'fix', source: 'D:/api' }],
+  }
+  const { host, calls } = makeHost({ worktree: record })
+  const result = await worktreeExit(host, SESSION_ID, exec())
+  assert.equal(result.moved, false)
+  assert.equal(result.path, undefined)
+  assert.equal(result.attached, 1)
+  assert.deepEqual(calls.sets, [], '附加检出退出不动 cwd')
+  assert.deepEqual(calls.forgets, [SESSION_ID])
+})
+
 test('worktreeExit：切回源目录、清记录并保留检出', async () => {
-  const record = { path: 'D:/repo/.worktrees/wt-1', branch: 'wt-1', source: 'D:/repo', createdAt: '2026-01-02T03:04:05.000Z', extras: [] }
+  const record = { primary: { path: 'D:/repo/.worktrees/wt-1', branch: 'wt-1', source: 'D:/repo' }, createdAt: '2026-01-02T03:04:05.000Z', extras: [] }
   const { host, calls } = makeHost({ worktree: record })
   const result = await worktreeExit(host, SESSION_ID, exec())
   assert.equal(result.path, 'D:/repo')
@@ -1011,7 +1103,7 @@ test('worktreeExit：切回源目录、清记录并保留检出', async () => {
 })
 
 test('session_worktree：action=exit 切回源目录，非法 action 被拒', async () => {
-  const record = { path: 'D:/repo/.worktrees/wt-1', branch: 'wt-1', source: 'D:/repo', createdAt: '2026-01-02T03:04:05.000Z', extras: [] }
+  const record = { primary: { path: 'D:/repo/.worktrees/wt-1', branch: 'wt-1', source: 'D:/repo' }, createdAt: '2026-01-02T03:04:05.000Z', extras: [] }
   const { host, calls } = makeHost({ worktree: record })
   const tool = createSessionWorktreeTool(host)
   const result = await tool.execute({ action: 'exit' }, exec())
@@ -1026,4 +1118,187 @@ test('session_worktree：action=exit 切回源目录，非法 action 被拒', as
     tool.execute({ action: 'move' }, exec()),
     error => error.code === 'SESSION_WORKTREE_INVALID_ARGS',
   )
+})
+
+test('checkoutDirectoryName：中文原样保留，仅转义分隔符与 Windows 不安全字符', () => {
+  assert.equal(checkoutDirectoryName('dev/ID-小元'), 'dev%2FID-小元')
+  assert.equal(checkoutDirectoryName('a%b:c*d?e'), 'a%25b%3Ac%2Ad%3Fe')
+  assert.equal(checkoutDirectoryName('CON'), '~CON')
+  assert.equal(checkoutDirectoryName('nul.txt'), '~nul.txt')
+  assert.equal(checkoutDirectoryName('trail.'), 'trail%2E')
+})
+
+test('describeGitFailure：压掉进度与警告行，保留 fatal、错误计数、首个 error 与修复提示', () => {
+  const stderr = [
+    'Command failed: git -C D:/repo reset --hard abc',
+    'Updating files:  12% (10/80)',
+    'warning: LF will be replaced by CRLF',
+    'error: unable to create file a/b/c.ts: Filename too long',
+    'error: unable to create file a/b/d.ts: Filename too long',
+    'error: unable to create file a/b/e.ts: Permission denied',
+    'fatal: Could not reset index file to revision \'abc\'.',
+  ].join('\n')
+  const summary = describeGitFailure(new Error(stderr))
+  assert.match(summary, /fatal: Could not reset index file/)
+  assert.match(summary, /error 3 处：Filename too long（2 处）；Permission denied/)
+  assert.match(summary, /首个：error: unable to create file a\/b\/c\.ts/)
+  assert.match(summary, /Windows 路径超 260/)
+  assert.doesNotMatch(summary, /Updating files/)
+  assert.doesNotMatch(summary, /warning:/)
+
+  const killed = Object.assign(new Error('Command failed: git reset --hard\nUpdating files: 50%'), { killed: true })
+  assert.match(describeGitFailure(killed), /git 进程被终止（超时或被杀）/)
+})
+
+test('新建检出缺 node_modules 时附一次性依赖提示；切回已有检出不再重复提示', async () => {
+  await withRoot('dshwm-wt-deps-hint-', async (root) => {
+    const repo = join(root, 'repo')
+    await mkdir(repo, { recursive: true })
+    initRepo(repo)
+    await writeFile(join(repo, 'package.json'), '{"name":"demo"}\n', 'utf8')
+    git(repo, ['add', 'package.json'])
+    git(repo, ['commit', '-q', '-m', 'add pkg'])
+    git(repo, ['branch', 'with-pkg'])
+    const { host } = makeHost({ cwd: repo, dirs: [repo], registry: [{ path: repo, sessionIds: [SESSION_ID] }] })
+    const first = await worktreeInto(host, SESSION_ID, { source: repo, name: 'with-pkg' }, exec())
+    assert.ok(first.warnings.some(line => /node_modules/.test(line)), '新建检出缺依赖应提示')
+    const second = await worktreeInto(host, SESSION_ID, { source: repo, name: 'with-pkg' }, exec())
+    assert.equal(second.warnings.some(line => /node_modules/.test(line)), false, '切回已有检出不再重复提示')
+  })
+})
+
+test('recordEnter：附加检出升级为主检出时同步迁移 primary 并移出 extras', async () => {
+  await withRoot('dshwm-wt-promote-', async (root) => {
+    const repo = join(root, 'repo')
+    const other = join(root, 'other')
+    await mkdir(repo, { recursive: true })
+    await mkdir(other, { recursive: true })
+    initRepo(repo)
+    let primaryDir = other
+    const { host, calls } = makeHost({ cwd: other, dirs: [other, repo], registry: [{ path: other, sessionIds: [SESSION_ID] }] })
+    host.primaryDirOf = () => primaryDir
+
+    // 先作为附加检出进入：primary=null，不动 cwd。
+    await worktreeInto(host, SESSION_ID, { source: repo, name: 'dev' }, exec())
+    assert.equal(host.worktreeOf(SESSION_ID).primary, null)
+    assert.equal(host.worktreeOf(SESSION_ID).extras.length, 1)
+    assert.deepEqual(calls.sets, [])
+
+    // 主目录切到 repo 后再进入同一分支：切 cwd 且从 extras 升到 primary。
+    primaryDir = repo
+    await worktreeInto(host, SESSION_ID, { source: repo, name: 'dev' }, exec())
+    const upgraded = host.worktreeOf(SESSION_ID)
+    assert.ok(upgraded.primary !== null)
+    assert.equal(sameDir(upgraded.primary.source, repo), true)
+    assert.deepEqual(upgraded.extras, [])
+    assert.equal(calls.sets.length, 1)
+
+    // 随后 exit 必须把 cwd 切回源目录。
+    const left = await worktreeExit(host, SESSION_ID, exec())
+    assert.equal(left.moved, true)
+    assert.equal(sameDir(calls.sets.at(-1).path, repo), true)
+  })
+})
+
+test('recordEnter：主目录切换后再进入新主目录时，旧主检出降级保留进 extras', async () => {
+  await withRoot('dshwm-wt-demote-', async (root) => {
+    const left = join(root, 'left')
+    const right = join(root, 'right')
+    await mkdir(left, { recursive: true })
+    await mkdir(right, { recursive: true })
+    initRepo(left)
+    initRepo(right)
+    let primaryDir = left
+    const { host } = makeHost({ cwd: left, dirs: [left, right], registry: [{ path: left, sessionIds: [SESSION_ID] }] })
+    host.primaryDirOf = () => primaryDir
+
+    await worktreeInto(host, SESSION_ID, { source: left, name: 'dev' }, exec())
+    assert.equal(sameDir(host.worktreeOf(SESSION_ID).primary.source, left), true)
+
+    primaryDir = right
+    await worktreeInto(host, SESSION_ID, { source: right, name: 'feature/x' }, exec())
+    const updated = host.worktreeOf(SESSION_ID)
+    assert.equal(sameDir(updated.primary.source, right), true)
+    assert.equal(updated.primary.branch, 'feature/x')
+    assert.equal(updated.extras.length, 1, '旧主检出应降级进 extras，不能丢记录')
+    assert.equal(sameDir(updated.extras[0].source, left), true)
+    assert.equal(updated.extras[0].branch, 'dev')
+  })
+})
+
+test('worktreeInfo：未进入检出时只有实际 cwd 所在目录标 current，不把非 cwd 的主目录误标成当前', async () => {
+  await withRoot('dshwm-wt-info-current-', async (root) => {
+    const main = join(root, 'main')
+    const side = join(root, 'side')
+    await mkdir(main, { recursive: true })
+    await mkdir(side, { recursive: true })
+    initRepo(main)
+    initRepo(side)
+    const { host } = makeHost({ cwd: side, dirs: [main, side], registry: [{ path: side, sessionIds: [SESSION_ID] }] })
+    const info = await worktreeInfo(host, SESSION_ID)
+    assert.equal(info.dirs[0].current, false, '主目录不是当前 cwd，不应标当前')
+    assert.equal(info.dirs[1].current, true, '当前 cwd 所在目录应标当前')
+  })
+})
+
+test('归档清理：primary 与 extras 指向同一物理检出时按路径去重，不重复删除失败', async () => {
+  await withRoot('dshwm-wt-reclaim-dedup-', async (root) => {
+    const repo = join(root, 'repo')
+    const sub = join(repo, 'sub')
+    await mkdir(sub, { recursive: true })
+    initRepo(repo)
+    const { host, calls } = makeHost({ cwd: sub, dirs: [repo, sub], registry: [{ path: repo, sessionIds: [SESSION_ID] }] })
+    await worktreeIntoMany(host, SESSION_ID, { sources: [sub], name: 'fix-login' }, exec())
+    await worktreeIntoMany(host, SESSION_ID, { sources: [repo], name: 'fix-login' }, exec())
+    const reclaim = await worktreeReclaim(host, SESSION_ID)
+    assert.equal(reclaim.status, 'removed')
+    assert.equal(existsSync(join(repo, POOL, 'fix-login')), false)
+    assert.deepEqual(calls.forgets, [SESSION_ID])
+  })
+})
+
+test('worktreeExit：多检出合计未提交文件数，纯附加检出多分支完整回报', async () => {
+  await withRoot('dshwm-wt-exit-multi-', async (root) => {
+    const left = join(root, 'left')
+    const right = join(root, 'right')
+    const main = join(root, 'main')
+    await mkdir(left, { recursive: true })
+    await mkdir(right, { recursive: true })
+    await mkdir(main, { recursive: true })
+    initRepo(left)
+    initRepo(right)
+    const { host } = makeHost({ cwd: main, dirs: [main, left, right], registry: [{ path: main, sessionIds: [SESSION_ID] }] })
+    const tool = createSessionWorktreeTool(host)
+    const first = await tool.execute({ source: left, name: 'dev' }, exec())
+    const second = await tool.execute({ source: right, name: 'feature/x' }, exec())
+    await writeFile(join(first.path, 'a.txt'), 'a', 'utf8')
+    await writeFile(join(second.path, 'b.txt'), 'b', 'utf8')
+    const leftOut = await tool.execute({ action: 'exit' }, exec())
+    assert.match(leftOut.message, /2 条附加检出记录（分支 dev、feature\/x）/)
+    assert.match(leftOut.message, /还有 2 个未提交文件/)
+  })
+})
+
+test('客户端 normalizeWorktreeRecord：兼容旧顶层结构与新 primary=null 结构', () => {
+  const legacy = normalizeWorktreeRecord({
+    path: 'D:/repo/.worktrees/dev',
+    branch: 'dev',
+    source: 'D:/repo',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    extras: [],
+  })
+  assert.deepEqual(legacy, {
+    primary: { path: 'D:/repo/.worktrees/dev', branch: 'dev', source: 'D:/repo' },
+    createdAt: '2026-01-01T00:00:00.000Z',
+    extras: [],
+  })
+  const extrasOnly = normalizeWorktreeRecord({
+    primary: null,
+    createdAt: '',
+    extras: [{ path: 'D:/api/.worktrees/fix', branch: 'fix', source: 'D:/api' }],
+  })
+  assert.equal(extrasOnly.primary, null)
+  assert.equal(extrasOnly.extras.length, 1)
+  assert.equal(normalizeWorktreeRecord({ primary: null, extras: [] }), null)
+  assert.equal(normalizeWorktreeRecord(null), null)
 })

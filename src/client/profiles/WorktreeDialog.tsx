@@ -217,14 +217,29 @@ export function WorktreeDialog(): ReactElement | null {
             <div className={css.worktreeCurrentTitle}>
               <BranchGlyph size={14} />
               <span>
-                当前在 <strong>{current.branch}</strong>，源 {sourceLabel(info!, current.source)}
-                {current.extras.length === 0 ? '' : `（另有 ${current.extras.length} 个附加检出）`}
+                {current.primary !== null
+                  ? (
+                    <>
+                      当前在 <strong>{current.primary.branch}</strong>，源 {sourceLabel(info!, current.primary.source)}
+                      {current.extras.length === 0 ? '' : `（另有 ${current.extras.length} 个附加检出）`}
+                    </>
+                  )
+                  : (
+                    <>
+                      已登记 <strong>{current.extras.length}</strong> 个附加检出（会话工作目录未动，只有主目录的检出会切 cwd）
+                    </>
+                  )}
               </span>
             </div>
-            <div className={css.worktreeCurrentPath} title={current.path}>{current.path}</div>
+            <div
+              className={css.worktreeCurrentPath}
+              title={current.primary?.path ?? current.extras.map(extra => `${extra.source} → ${extra.path}`).join('\n')}
+            >
+              {current.primary?.path ?? current.extras.map(extra => `${extra.source} → ${extra.path}`).join('\n')}
+            </div>
             <div>
               <Button variant="outline" disabled={ui.busy} onClick={() => { void restoreWorktree() }}>
-                迁回源目录
+                {current.primary === null ? '清除检出记录' : '迁回源目录'}
               </Button>
             </div>
           </div>
@@ -276,9 +291,9 @@ export function WorktreeDialog(): ReactElement | null {
         </p>
         {info !== null && dirs.length > 0 && !ui.loading && (
           <p className={css.worktreeHint}>
-            检出建在源仓库的 <code>{info.directory}/&lt;分支&gt;</code>（分支名里的 <code>/</code> 等字符会 URL 编码成单段目录名）；
-            多选时用同一个分支名逐个进入，首个进入的成为会话工作目录。父目录下最多 {info.depth} 层的独立仓库会随父检出按原名检出到同一相对位置（须事先有同名分支），不用单独选（层数可在插件配置里改）。
-            迁移只改会话的工作目录，工作区归属与工作组绑定不变。
+            检出建在源仓库的 <code>{info.directory}/&lt;分支&gt;</code>（分支名里的路径分隔符等不安全字符会转义成单段目录名，中文原样保留）；
+            多选时用同一个分支名逐个进入，只有主目录的检出会成为会话工作目录，其余登记为附加检出（工作目录不动）。父目录下最多 {info.depth} 层的独立仓库会随父检出按原名检出到同一相对位置（须事先有同名分支），不用单独选（层数可在插件配置里改）。
+            工作区归属与工作组绑定不变。
           </p>
         )}
       </div>

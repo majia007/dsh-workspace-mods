@@ -98,6 +98,8 @@ export interface ProfileRuntime {
   resolveFor(session: SessionLike): WorkspaceProfile | undefined
   /** 该会话当前工作目录（`workingDirectory` 投影优先、退回会话头）；判定不到时为 undefined。 */
   workdirOf(session: SessionLike): string | undefined
+  /** 该会话所属工作区的目录（宿主注册表的成员关系，稳定锚，不随 cwd 变化）。 */
+  workspaceOf(sessionId: string): string | undefined
   /** 该会话的运行时上下文文本（与可写根同一口径）。 */
   contextFor(session: SessionLike): string
   /**
@@ -201,7 +203,6 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
     return workspace === undefined || profileContainsDirectory(profile, workspace)
   }
 
-
   const resolveFor = (session: SessionLike): WorkspaceProfile | undefined => {
     const profile = resolveProfile(store.state, sessionIdOf(session))
     if (profile === undefined) return undefined
@@ -254,7 +255,7 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
   }
 
   /**
-   * 该会话的有效目录映射（源目录 → worktree 检出目录）：主检出与附加检出各一条。
+   * 该会话的有效目录映射（源目录 → worktree 检出目录）：主检出（若有）与附加检出各一条。
    * 可写根、`@` 补全、工作组说明与对外服务共用这同一份口径——被检出覆盖的源目录
    * 不再作为操作面出现，按别名展开即落在检出上。
    */
@@ -263,7 +264,7 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
     const record = store.state.worktrees?.[sessionId]
     if (record === undefined) return []
     return [
-      { source: record.source, path: record.path },
+      ...record.primary === null ? [] : [{ source: record.primary.source, path: record.primary.path }],
       ...record.extras.map(extra => ({ source: extra.source, path: extra.path })),
     ]
   }
@@ -384,6 +385,7 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
     state: () => store.state,
     resolveFor,
     workdirOf: cwdOf,
+    workspaceOf: workspacePathOf,
     contextFor(session) {
       const profile = resolveFor(session)
       if (profile === undefined) return ''
@@ -478,9 +480,16 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
       commit({ ...current, worktrees })
     },
     worktreesForSnapshot() {
-      return Object.fromEntries(
-        Object.entries(store.state.worktrees ?? {}).filter(([, record]) => existsSync(record.path)),
-      )
+      // 逐条对账：主检出目录没了就退化成「只有附加检出」，附加项没了就摘掉；
+      // 两边都空才丢弃整条记录（面板不该展示已经不存在的检出）。
+      const live: Record<string, WorkspaceWorktreeRecord> = {}
+      for (const [sessionId, record] of Object.entries(store.state.worktrees ?? {})) {
+        const primary = record.primary !== null && existsSync(record.primary.path) ? record.primary : null
+        const extras = record.extras.filter(extra => existsSync(extra.path))
+        if (primary === null && extras.length === 0) continue
+        live[sessionId] = { ...record, primary, extras }
+      }
+      return live
     },
   }
 }

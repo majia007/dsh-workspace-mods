@@ -53,8 +53,13 @@ export function WorktreeHeaderChip({ sessionId }: { readonly sessionId?: string 
   if (typeof sessionId !== 'string' || sessionId === '') return null
   const record = profiles.snapshot?.worktrees[sessionId]
   if (record === undefined) return null
-  const alias = sourceAlias(profiles.snapshot, sessionId, record.source)
-  const title = `Git 工作树：${record.branch}\n${record.path}`
+  const primary = record.primary
+  const alias = primary === null ? null : sourceAlias(profiles.snapshot, sessionId, primary.source)
+  // 主检出可空：只登记了附加检出时会话 cwd 没动，chip 只报附加条数。
+  const title = primary !== null
+    ? `Git 工作树：${primary.branch}\n${primary.path}`
+    : `已登记 ${record.extras.length} 个附加检出（会话工作目录未动）`
+  const label = primary !== null ? primary.branch : `${record.extras.length} 个附加检出`
   return (
     <button
       type="button"
@@ -63,14 +68,14 @@ export function WorktreeHeaderChip({ sessionId }: { readonly sessionId?: string 
       onClick={() => { openWorktreeDialog({ sessionId }) }}
     >
       <BranchGlyph size={14} />
-      <span className={css.worktreeChipLabel}>{record.branch}</span>
-      {record.extras.length > 0 && <span className={css.worktreeChipAlias}>+{record.extras.length}</span>}
+      <span className={css.worktreeChipLabel}>{label}</span>
+      {primary !== null && record.extras.length > 0 && <span className={css.worktreeChipAlias}>+{record.extras.length}</span>}
       {alias !== null && <span className={css.worktreeChipAlias}>@{alias}</span>}
     </button>
   )
 }
 
-/** 新会话 hero 行的入口：未记时是「工作树」按钮，已记录（待引导）时显示分支名，已建时显示分支名。 */
+/** 新会话 hero 行的入口：未记时是「工作树」按钮，已记录（待引导）时显示分支名，已建时显示分支名（只有附加检出时显示条数）。 */
 export function WorktreeHeroButton({ sessionId }: { readonly sessionId?: string | null }): ReactElement | null {
   const profiles = useProfilesUi()
   const pending = usePendingWorktree(sessionId)
@@ -79,10 +84,10 @@ export function WorktreeHeroButton({ sessionId }: { readonly sessionId?: string 
   const record = profiles.snapshot?.worktrees[sessionId]
   const active = record !== undefined || pending !== undefined
   const label = record !== undefined
-    ? record.branch
+    ? record.primary?.branch ?? `${record.extras.length} 个附加检出`
     : pending !== undefined ? (pending.name ?? '待引导') : '工作树'
   const title = record !== undefined
-    ? `Git 工作树：${record.branch}`
+    ? record.primary !== null ? `Git 工作树：${record.primary.branch}` : `已登记 ${record.extras.length} 个附加检出`
     : pending !== undefined
       ? '已记录：下一条消息将带上 worktree 指引（点击可修改或取消）'
       : '在 Git 工作树中开始这个会话'

@@ -245,13 +245,16 @@ test('worktree 接线：主检出消失时退出模式并留提示，附加检�
   const gone = join(home, 'gone') // 目录不存在 = 被外部删掉的检出
   const alive = join(home, 'alive')
   await mkdir(alive, { recursive: true })
-  const record = (path, extras = []) => ({ path, branch: 'dev', source: app, createdAt: '', extras })
+  const aliveExtra = join(home, 'alive-extra')
+  await mkdir(aliveExtra, { recursive: true })
+  const record = (path, extras = []) => ({ primary: { path, branch: 'dev', source: app }, createdAt: '', extras })
   await writeFile(join(home, 'workspace-sidebar.json'), JSON.stringify({
     version: 2,
     profiles: [{ id: 'p1', name: '一号', root: app, rootAlias: 'app' }],
     sessions: {},
     worktrees: {
       's-gone': record(gone),
+      's-downgrade': record(gone, [{ path: aliveExtra, branch: 'feat', source: join(home, 'api') }]),
       's-extra': record(alive, [{ path: join(home, 'gone-extra'), branch: 'dev', source: join(home, 'api') }]),
       's-archived': record(gone),
     },
@@ -281,6 +284,14 @@ test('worktree 接线：主检出消失时退出模式并留提示，附加检�
     assert.deepEqual(moved, [app])
     assert.match(context.text({ agent: extraAgent }), /worktree：分支 dev/)
 
+    // 主检出消失但附加检出还在：切回源目录，记录降级为 primary=null、保留存活附加检出。
+    const downgradeAgent = { session: { id: 's-downgrade', header: { cwd: gone } } }
+    await assemble({}, { agent: downgradeAgent }, next)
+    assert.deepEqual(moved, [app, app])
+    const downgradedText = context.text({ agent: downgradeAgent })
+    assert.match(downgradedText, /已登记 1 个检出/)
+    assert.match(downgradedText, /worktree 已退出：主检出/, '降级后仍应保留主检出消失的退出提示')
+
     // 归档：目录已不存在的检出没有可删的，记录随归档清掉。
     ctx.events.get('workspace/session-archived')({ sessionId: 's-archived' })
     await new Promise(resolve => { setImmediate(resolve) })
@@ -297,7 +308,8 @@ test('worktree 接线：主检出消失时退出模式并留提示，附加检�
       await new Promise(resolve => { setTimeout(resolve, 10) })
     }
     assert.deepEqual(saved.worktrees, {
-      's-extra': { path: alive, branch: 'dev', source: app, createdAt: '', extras: [] },
+      's-downgrade': { primary: null, createdAt: '', extras: [{ path: aliveExtra, branch: 'feat', source: join(home, 'api') }] },
+      's-extra': { primary: { path: alive, branch: 'dev', source: app }, createdAt: '', extras: [] },
     })
   } finally {
     for (const dispose of ctx.effects) {

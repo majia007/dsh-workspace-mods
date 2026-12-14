@@ -6,7 +6,7 @@
 // 宿主是否真的放行写入仍以真机为准。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createProfileRuntime } from '../src/host/runtime.ts'
@@ -329,7 +329,7 @@ test('worktree 记录在：工作组说明按有效目录渲染（别名指向�
     sessions: { s1: 'p1' },
     worktrees: {
       s1: {
-        path: 'D:\\work\\alpha\\.worktrees\\dev', branch: 'dev', source: 'D:\\work\\alpha',
+        primary: { path: 'D:\\work\\alpha\\.worktrees\\dev', branch: 'dev', source: 'D:\\work\\alpha' },
         createdAt: '2026-01-02T03:04:05.000Z',
         extras: [{ path: 'D:\\work\\beta\\.worktrees\\dev', branch: 'dev', source: 'D:\\work\\beta' }],
       },
@@ -365,7 +365,7 @@ test('setWorktree 写记录触发 onChange（enter/exit 后对外服务跟改）
   let notified = 0
   runtime.groups().onChange(() => { notified += 1 })
   runtime.setWorktree('s1', {
-    path: 'D:\\work\\alpha\\.worktrees\\dev', branch: 'dev', source: 'D:\\work\\alpha',
+    primary: { path: 'D:\\work\\alpha\\.worktrees\\dev', branch: 'dev', source: 'D:\\work\\alpha' },
     createdAt: '2026-01-02T03:04:05.000Z', extras: [],
   })
   assert.ok(notified >= 1)
@@ -511,7 +511,7 @@ test('worktree 记录：写入、读取、清除；空会话 id 不写', () => {
   const ctx = makeCtx()
   const store = makeStore({ version: 2, profiles: [profile()], sessions: {} })
   const runtime = createProfileRuntime(ctx, store, () => {})
-  const record = { path: 'D:\\checkouts\\fix', branch: 'fix', source: 'D:\\work\\alpha', createdAt: '', extras: [] }
+  const record = { primary: { path: 'D:\\checkouts\\fix', branch: 'fix', source: 'D:\\work\\alpha' }, createdAt: '', extras: [] }
 
   runtime.setWorktree('s1', record)
   assert.deepEqual(runtime.worktreeOf('s1'), record)
@@ -529,10 +529,22 @@ test('快照只带检出目录还在的 worktree 记录', async () => {
     const ctx = makeCtx()
     const store = makeStore({ version: 2, profiles: [profile()], sessions: {} })
     const runtime = createProfileRuntime(ctx, store, () => {})
-    const base = { branch: 'fix', source: 'D:\\work\\alpha', createdAt: '', extras: [] }
-    runtime.setWorktree('s-here', { ...base, path: home })
-    runtime.setWorktree('s-gone', { ...base, path: join(home, 'gone') })
-    assert.deepEqual(Object.keys(runtime.worktreesForSnapshot()), ['s-here'])
+    const aliveExtra = join(home, 'extra')
+    await mkdir(aliveExtra, { recursive: true })
+    runtime.setWorktree('s-here', { primary: { path: home, branch: 'fix', source: 'D:\\work\\alpha' }, createdAt: '', extras: [] })
+    runtime.setWorktree('s-gone', { primary: { path: join(home, 'gone'), branch: 'fix', source: 'D:\\work\\alpha' }, createdAt: '', extras: [] })
+    runtime.setWorktree('s-downgrade', {
+      primary: { path: join(home, 'gone'), branch: 'fix', source: 'D:\\work\\alpha' },
+      createdAt: '',
+      extras: [
+        { path: aliveExtra, branch: 'dev', source: 'D:\\work\\beta' },
+        { path: join(home, 'gone-extra'), branch: 'dev', source: 'D:\\work\\gamma' },
+      ],
+    })
+    const snap = runtime.worktreesForSnapshot()
+    assert.deepEqual(Object.keys(snap).sort(), ['s-downgrade', 's-here'])
+    assert.equal(snap['s-downgrade'].primary, null)
+    assert.deepEqual(snap['s-downgrade'].extras, [{ path: aliveExtra, branch: 'dev', source: 'D:\\work\\beta' }])
   } finally {
     await rm(home, { recursive: true, force: true })
   }

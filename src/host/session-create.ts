@@ -264,7 +264,8 @@ export async function executeSessionCreate(
       }
     }
   }
-  const primary = worktree?.primary
+  // 主目录的检出才会切 cwd；只选了附加目录时新会话仍落在目标目录，检出只登记为附加项。
+  const primary = worktree?.primary ?? null
 
   let prompted = false
   const promptFn = controller.prompt
@@ -301,7 +302,11 @@ export async function executeSessionCreate(
   const message = [
     `已创建会话 ${sessionId}（${where}）。`,
     prompted ? '首轮提示已作为用户消息投递。' : '首轮提示未投递。',
-    ...(primary === undefined ? [] : [`已在 worktree ${primary.path}（分支 ${primary.branch}）中开始工作。`]),
+    ...(primary !== null
+      ? [`已在 worktree ${primary.path}（分支 ${primary.branch}）中开始工作。`]
+      : worktree !== undefined && worktree.extras.length > 0
+        ? [`已登记 ${worktree.extras.length} 个附加检出（会话工作目录仍在 ${target.path}）。`]
+        : []),
     ...(worktree?.warnings ?? []),
     ...(warning === undefined ? [] : [warning]),
   ].join('')
@@ -310,7 +315,7 @@ export async function executeSessionCreate(
     workspace: target.path,
     ...(target.profile === undefined ? {} : { workgroup: target.profile.name }),
     prompted,
-    ...(primary === undefined ? {} : { worktree: { path: primary.path, branch: primary.branch } }),
+    ...(primary === null ? {} : { worktree: { path: primary.path, branch: primary.branch } }),
     ...(warning === undefined ? {} : { warning }),
     message,
   }
@@ -351,7 +356,7 @@ export function createSessionCreateTool(host: SessionCreateHost): ToolDefinition
             name: { type: 'string', description: '原始分支名（不要预先 URL 编码）；分支须事先在目标仓库存在，工具不建分支。检出在源仓库池目录中，池外已有检出或分支不存在时失败（只记 warning、新会话不迁移）。' },
           },
           required: ['name'],
-          description: '建好会话后立刻在目标工作组/工作区的仓库里进入已存在分支的 worktree（每个仓库各一条，子仓库随父检出跟随），并把新会话的工作目录迁过去。',
+          description: '建好会话后立刻在目标工作组/工作区的仓库里进入已存在分支的 worktree（每个仓库各一条，子仓库随父检出跟随）；主目录的检出切换会话工作目录，其余只登记为附加检出。',
         },
         prompt: {
           type: 'string',

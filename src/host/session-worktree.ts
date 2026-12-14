@@ -1,7 +1,7 @@
 /**
  * 会话工具 `session_worktree`：把一个会话迁进某条源目录上已存在分支的
- * Git worktree，或切回源目录。一次调用只负责一个源目录；要给多个仓库
- * 建同分支检出，多调几次（首次进入成为会话工作目录，其后登记为附加检出）。
+ * Git worktree，或退出。一次调用只负责一个源目录；要给多个仓库建检出，
+ * 多调几次（只有主目录的检出切换会话工作目录，其它源目录只登记为附加检出）。
  *
  * 与 `session_create` 的 `worktree` 参数共用 `host/worktree.ts` 的进入例程——
  * 工具只用已建分支、不建分支、不选基准；创建时是新会话，这里是已有会话。
@@ -49,8 +49,8 @@ function readAction(value: unknown): 'enter' | 'exit' {
 // 描述只留 schema 表达不了的东西（规范见 docs/session-tools.md「工具定义描述规范」）：
 // 各参数的缺省与取值范围都在参数说明里，谁来跑 git 是实现，模型不需要知道。
 const DESCRIPTION = [
-  '进入或创建 Git worktree 检出，或切回源目录。',
-  '只改工作目录：不提交、不删除检出，工作区归属不变。',
+  '进入或创建 Git worktree 检出，或退出（主目录的检出切换会话工作目录，其它源目录只登记为附加检出、不动工作目录）。',
+  '只改工作目录与检出记录：不提交、不删除检出，工作区归属不变。',
 ].join('')
 
 /**
@@ -69,7 +69,7 @@ export function createSessionWorktreeTool(host: WorktreeHost): ToolDefinition<Se
         action: {
           type: 'string',
           enum: ['enter', 'exit'],
-          description: 'enter（默认）进入一条源目录上已存在分支的检出；exit 切回记录的源目录。',
+          description: 'enter（默认）在一条源目录上检出已存在的分支；exit 清掉记录并把会话工作目录切回源目录（只登记过附加检出时工作目录不动）。',
         },
         session_id: {
           type: 'string',
@@ -77,11 +77,11 @@ export function createSessionWorktreeTool(host: WorktreeHost): ToolDefinition<Se
         },
         source: {
           type: 'string',
-          description: '一条源目录的绝对路径（绑定工作组时取工作组的目录，未绑定时取工作区目录）；省略时取会话当前工作目录所在的那条。一次调用只负责一个目录，要给多个仓库建检出就多调几次。',
+          description: '一条源目录的绝对路径（绑定工作组时取工作组的目录，未绑定时取会话所属工作区）；省略时取该会话的主目录，不看当前工作目录。一次调用只负责一个目录，要给多个仓库建检出就多调几次。',
         },
         name: {
           type: 'string',
-          description: '原始分支名（不要预先 URL 编码，工具内统一编码成检出目录名）；分支须事先在该仓库存在，工具不建分支。检出在源仓库池目录中、已有检出时切回它；检出在池外或分支不存在时报错并不创建。首次进入成为会话工作目录，其后每次调用登记为附加检出（可写根与 @ 补全随之并入）。',
+          description: '原始分支名（不要预先 URL 编码；检出目录名对中文原样保留，只转义路径分隔符与 Windows 非法字符）。分支须事先在该仓库存在，工具不建分支。同一源目录已有别的分支的检出时须先 exit；不同源目录可以用各自的分支名。主目录的检出会成为会话工作目录，其它源目录只登记为附加检出。',
         },
       },
       required: ['name'],
@@ -122,15 +122,21 @@ export function createSessionWorktreeTool(host: WorktreeHost): ToolDefinition<Se
           if (error instanceof Error && 'code' in error) throw error
           throw fail(`切回源目录失败：${messageOf(error)}`, 'WORKTREE_RESTORE_FAILED')
         }
+        const leftPath = left.path ?? left.source
+        const branchSummary = (left.branches.length > 0 ? left.branches : [left.branch]).join('、')
+        const extraNote = left.moved && left.attached > 0 ? `并清掉 ${left.attached} 条附加检出记录。` : ''
+        const lead = left.moved
+          ? `已把会话 ${sessionId} 从 worktree 检出（分支 ${left.branch}）切回源目录 ${leftPath}。${extraNote}`
+          : `已清掉会话 ${sessionId} 的 ${left.attached} 条附加检出记录（分支 ${branchSummary}）；会话工作目录未动。`
         return {
           action: 'exit',
           session_id: sessionId,
-          path: left.path,
+          path: leftPath,
           branch: left.branch,
           base_commit: left.baseCommit,
           repository_root: left.repositoryRoot,
           source: left.source,
-          message: `已把会话 ${sessionId} 从 worktree 检出（分支 ${left.branch}）切回源目录 ${left.path}。`
+          message: lead
             + (left.dirty === 0 ? '' : `检出里还有 ${left.dirty} 个未提交文件，仍留在原检出里。`)
             + '检出与分支保留。',
         }
@@ -151,23 +157,23 @@ export function createSessionWorktreeTool(host: WorktreeHost): ToolDefinition<Se
         if (error instanceof Error && 'code' in error) throw error
         throw fail(`迁移到 worktree 失败：${messageOf(error)}`, 'WORKTREE_FAILED')
       }
-      const primary = result.primary
+      const entered = result.entered
       const notes = [
         ...result.failures.map(failure => failure.message),
         ...result.warnings,
       ]
-      // 回执按「是否成为主检出」分流：附加条目不动 cwd，别把它说成迁移。
-      const lead = result.becamePrimary === false
-        ? `已把源目录 ${primary.source} 的检出 ${primary.path} 登记为附加检出（分支 ${primary.branch}），会话工作目录仍在主检出。`
-        : `已把会话 ${sessionId} 迁到 worktree ${primary.path}（分支 ${primary.branch}，源仓库 ${primary.repositoryRoot}）。`
+      // 回执按「是否切了 cwd」分流：附加检出不动 cwd，别把它说成迁移。
+      const lead = result.becamePrimary === true
+        ? `已把会话 ${sessionId} 迁到 worktree ${entered.path}（分支 ${entered.branch}，源仓库 ${entered.repositoryRoot}）。`
+        : `已把源目录 ${entered.source} 的检出 ${entered.path}（分支 ${entered.branch}）登记为附加检出；会话工作目录未动（只有主目录的检出会切换 cwd）。`
       return {
         action: 'enter',
         session_id: sessionId,
-        path: primary.path,
-        branch: primary.branch,
-        base_commit: primary.baseCommit,
-        repository_root: primary.repositoryRoot,
-        source: primary.source,
+        path: entered.path,
+        branch: entered.branch,
+        base_commit: entered.baseCommit,
+        repository_root: entered.repositoryRoot,
+        source: entered.source,
         message: lead
           + (notes.length === 0 ? '' : ` ${notes.join('；')}。`)
           + '会话的工作区归属与工作组绑定不变。',

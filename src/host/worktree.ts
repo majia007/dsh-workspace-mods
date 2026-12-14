@@ -10,8 +10,10 @@
  * 预检（名字格式、分支存在、池内位置）全过才建，失败整体抛错、零副作用。
  * 已有检出不在池内预期位置的按非本工具创建处理，不切换、不新建。
  *
- * **一次一目录、记录累积**：模型工具一次只进入一条源目录；首次进入成为主检出
- * （会话 cwd），其后每次进入登记为附加检出（可写根 + `@` 补全 + 有效目录说明）。
+ * **一次一目录、只有主目录切 cwd**：模型工具一次只进入一条源目录。主目录（绑定工作组
+ * 时是组主目录，未绑定时是会话工作区/工作目录）的检出成为主检出并把会话 cwd 切进去；
+ * 其余源目录的检出只登记为附加检出（可写根 + `@` 补全 + 有效目录说明），cwd 不动——
+ * 跨仓库进入不再触发宿主的 `working-directory` 通知，也不会让根 `AGENTS.md` 被重发。
  * 对话框多选与 `session_create` 的内部批量先全量预检再逐条进入。
  *
  * **子仓库自动跟随**：工作组的目录是仓库时，它下面最多 N 层（插件配置，默认 3）的独立仓库
@@ -20,7 +22,8 @@
  * 链接跨卷、权限、已存在同名目录都会失败，直接检出没有这个失败面。子仓须事先有同名
  * 分支；缺分支或检出失败只记带定位的 `failures`，父检出不回滚。
  *
- * **检出目录名 = 分支名 `encodeURIComponent`**：单段、可逆，`feature/x` 不会变成目录嵌套。
+ * **检出目录名 = 分支名按「中文直留、只转义不安全字符」编码**：单段、可逆，`feature/x`
+ * 不会变成目录嵌套，中文分支名也不再膨胀成 `%E5%B0%8F%E5%85%83` 那样的长目录。
  *
  * **迁移不改会话归属**：`workingDirectory.set` 只 append `workspace-root/change`，不动
  * `session.header.cwd`；宿主 Workspace 的成员资格按 header.cwd 判定，所以会话仍属于
@@ -36,8 +39,8 @@
  * **新会话指引（客户端）**：hero 与其它入口选定后只记引导意图，发送第一条消息前
  * 在该轮追加一行指引，由模型先建分支再调 `session_worktree` 进入，不再预建迁移。
  *
- * **状态自洽**：检出目录被外部删掉时，装配钩子退出 worktree 模式（切回源目录、清记录）
- * 并在上下文留一行提示，要再进就重新 `session_worktree`（分支须仍存在）；会话
+ * **状态自洽**：主检出目录被外部删掉时，装配钩子切回源目录（保留仍存活的附加检出，否则清记录）
+ * 并在上下文留一行提示，附加检出被删只从记录摘掉；要再进就重新 `session_worktree`（分支须仍存在）；会话
  * 归档时 {@link worktreeReclaim} 只删干净、没人引用的检出，分支保留。
  *
  * **隔离边界**：worktree 隔离的是分支与检出，不是沙箱。被检出覆盖的源目录
@@ -46,10 +49,11 @@
  */
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fail } from './tool-errors.ts'
 import type { SessionLike, ToolExecution } from './recall/types.ts'
-import { insideDirectory, type WorkspaceWorktreeExtra, type WorkspaceWorktreeRecord } from './profiles.ts'
+import { insideDirectory, type WorkspaceWorktreeCheckout, type WorkspaceWorktreeRecord } from './profiles.ts'
 
 /** 子进程输出上限：`git status` 在又大又脏的检出里可能很长，默认的 1MB 不够。 */
 const GIT_MAX_BUFFER = 64 * 1024 * 1024
@@ -79,10 +83,6 @@ interface WorkingDirectoryLike {
   set?(agent: unknown, path: string, signal?: AbortSignal): Promise<string>
 }
 
-interface RegistryLike {
-  list?(): Array<{ path?: unknown; sessionIds?: unknown }>
-}
-
 /**
  * 装配处注入的宿主面：服务一律现取（可选服务缺失时给明确错误），会话视图与刷新动作
  * 由本插件运行时提供——worktree 模块不自己抄一份绑定解析规则。
@@ -104,6 +104,11 @@ export interface WorktreeHost {
   worktreeOf(sessionId: string): WorkspaceWorktreeRecord | undefined
   /** 记录里指向该检出路径的会话（含其它会话），用于「共享检出」提示。 */
   worktreeOwnersOf(path: string): readonly string[]
+  /**
+   * 该会话的主目录：绑定工作组时是组主目录，未绑定时是会话所属工作区（再退会话头 cwd）。
+   * 只有主目录的检出会把会话 cwd 切进检出；其余目录的检出只登记为附加项。
+   */
+  primaryDirOf(sessionId: string, session?: SessionLike): string | undefined
   /** 写入该会话的 worktree 记录（供状态标记与回源）。 */
   recordWorktree(sessionId: string, record: WorkspaceWorktreeRecord): void
   /** 清除该会话的 worktree 记录（回源后）。 */
@@ -116,7 +121,7 @@ export interface WorktreeHost {
 
 /** 一次迁移请求：源目录与原始分支名（分支须事先存在，工具不建分支、不选基准）。 */
 export interface WorktreeIntoRequest {
-  /** 可用目录的绝对路径（绑定工作组时取工作组的目录，未绑定时取工作区目录）；省略时按当前目录推断。 */
+  /** 可用目录的绝对路径（绑定工作组时取工作组的目录，未绑定时取工作区目录）；省略时取会话主目录。 */
   readonly source?: string
   /** 原始分支名（工具内统一编码成检出目录名，不要预编码）。 */
   readonly name: string
@@ -146,17 +151,18 @@ export interface WorktreeIntoResult {
 
 /** 多选迁移结果。 */
 export interface WorktreeManyResult {
-  /** 主检出：会话工作目录所在的那个。 */
-  readonly primary: WorktreeIntoResult
-  /** 其余仓库的检出。 */
+  /** 主检出：会话工作目录所在的那个；本次只登记了附加检出（cwd 未动）时为 null。 */
+  readonly primary: WorktreeIntoResult | null
+  /** 本次进入的那条检出（批量时是第一条成功的）；回执用它说清进了哪里。 */
+  readonly entered: WorktreeIntoResult
+  /** 记录里的附加检出（本次进入的是附加检出时含它）。 */
   readonly extras: readonly WorktreeDirBuilt[]
   /** 建失败的仓库（部分成功时随结果带回，不抛出）。 */
   readonly failures: readonly { readonly source: string; readonly message: string }[]
   /** 非失败但需要提示的情况（如检出席位被其它会话共享）。 */
   readonly warnings: readonly string[]
   /**
-   * 本次进入是否成为主检出：首次进入（记录为空）为 true，之后只登记附加项为 false。
-   * 回执据此区分「已迁移」与「已登记为附加检出」。
+   * 本次进入是否动了会话 cwd（源目录是主目录）：回执据此区分「已迁移」与「已登记为附加检出」。
    */
   readonly becamePrimary?: boolean
 }
@@ -193,38 +199,96 @@ function assertIdle(status: string | undefined): void {
   }
 }
 
-/** 会话所属工作区的目录（宿主注册表的成员关系），稳定锚，不随 cwd 变化。 */
-function workspacePathOf(host: WorktreeHost, sessionId: string): string | undefined {
-  const registry = host.get('workspaceRegistry') as RegistryLike | undefined
-  for (const entry of registry?.list?.() ?? []) {
-    const ids = entry.sessionIds
-    if (!Array.isArray(ids) || !ids.includes(sessionId)) continue
-    if (typeof entry.path === 'string' && entry.path !== '') return entry.path
-  }
-  return undefined
-}
-
 /** 路径比较键：分隔符归一、win32 忽略大小写。 */
 function normalizeKey(path: string): string {
   const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '')
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized
 }
 
-/** 跑一条 git 命令并取完整 stdout；失败时 reject（错误 message 里带 stderr 原文）。 */
+/**
+ * win32 下每次 git 调用都带 `core.longpaths`：检出池目录叠上深层包路径很容易越过
+ * Windows 的 260 字符上限，而 `core.longpaths` 是 git 自己的开关，不能指望用户机器
+ * 的全局配置已经打开。
+ */
+const LONG_PATH_ARGS: readonly string[] = process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : []
+
+/** 一条 git 错误的原因归类：`error: unable to create file X: Filename too long` → `Filename too long`。 */
+function gitFailureReason(line: string): string {
+  const reason = line.slice(line.lastIndexOf(': ') < 0 ? 0 : line.lastIndexOf(': ') + 2).trim()
+  return reason === '' ? line.replace(/^error:\s*/, '') : reason
+}
+
+/** 常见失败对应的下一步；只说用户能做的动作。 */
+function gitFailureHint(output: string): string | undefined {
+  if (/Filename too long/i.test(output)) {
+    return 'Windows 路径超 260：本插件已带 core.longpaths=true，仍失败就把检出池目录改短（配置里的工作树池目录）或缩短分支名'
+  }
+  if (/Could not reset index file/i.test(output)) return '检出不完整，已回滚'
+  if (/Access is denied|Permission denied|being used by another process/i.test(output)) {
+    return '目标文件被占用（IDE、杀毒或另一个进程），关掉占用后重试'
+  }
+  if (/already exists/i.test(output)) return '检出目录已被占用，先处理该目录再重试'
+  if (/not a git repository/i.test(output)) return '目录不是 Git 仓库，检查源目录路径'
+  return undefined
+}
+
+/**
+ * 把 git 的失败输出压成一段可读摘要：进度行与 `warning:` 丢掉，保留 `fatal:`、首个
+ * `error:` 原文与同类错误计数，并按常见原因附一句修复动作。
+ *
+ * `reset --hard` 在大仓库上失败时 stderr 可能有几百行（每个超长文件一条 error、外加
+ * 满屏 `Updating files: x%`），原样透传既淹没有用信息，也白占上下文。
+ * @param error - execFile 的失败对象（message 含完整 stderr）。
+ * @returns 摘要文本；不是 git 输出形状的错误原样返回。
+ */
+export function describeGitFailure(error: unknown): string {
+  const raw = messageOf(error)
+  if (!/^Command failed:/m.test(raw) && !/^(?:fatal|error):/m.test(raw)) return raw
+  const lines = raw.split(/\r?\n/).map(line => line.trim()).filter(line => line !== '')
+  const fatal = lines.filter(line => line.startsWith('fatal:'))
+  const errors = lines.filter(line => line.startsWith('error:'))
+  // 超时被杀时 stderr 往往只有半截进度行：不说明原因，模型只会看到一句「Command failed」。
+  const killedNote = typeof error === 'object' && error !== null && (error as { killed?: unknown }).killed === true
+    ? 'git 进程被终止（超时或被杀）；大仓库首次检出可能更久，可重试'
+    : undefined
+  if (fatal.length === 0 && errors.length === 0) {
+    const head = raw.length > 240 ? `${raw.slice(0, 240)}…` : raw
+    return killedNote === undefined ? head : `${head}；${killedNote}`
+  }
+  const parts: string[] = []
+  if (fatal.length > 0) parts.push(fatal[fatal.length - 1]!)
+  if (errors.length > 0) {
+    const reasons = new Map<string, number>()
+    for (const line of errors) {
+      const reason = gitFailureReason(line)
+      reasons.set(reason, (reasons.get(reason) ?? 0) + 1)
+    }
+    const ranked = [...reasons.entries()].sort((left, right) => right[1] - left[1]).slice(0, 3)
+    parts.push(`error ${errors.length} 处：${ranked.map(([reason, count]) => count === 1 ? reason : `${reason}（${count} 处）`).join('；')}`)
+    const first = errors[0]!
+    parts.push(`首个：${first.length > 160 ? `${first.slice(0, 160)}…` : first}`)
+  }
+  const hint = gitFailureHint(`${fatal.join('\n')}\n${errors.join('\n')}`)
+  if (hint !== undefined) parts.push(hint)
+  if (killedNote !== undefined) parts.push(killedNote)
+  return parts.join('；')
+}
+
+/** 跑一条 git 命令并取完整 stdout；失败时 reject（message 是过滤后的摘要，不是 stderr 原文）。 */
 function git(
   directory: string,
   args: readonly string[],
   options: { readonly timeout?: number; readonly env?: NodeJS.ProcessEnv } = {},
 ): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('git', ['-C', directory, ...args], {
+    execFile('git', ['-C', directory, ...LONG_PATH_ARGS, ...args], {
       encoding: 'utf8',
       timeout: options.timeout ?? 10_000,
       maxBuffer: GIT_MAX_BUFFER,
       windowsHide: true,
       ...options.env === undefined ? {} : { env: { ...process.env, ...options.env } },
     }, (error, stdout) => {
-      if (error !== null) reject(error)
+      if (error !== null) reject(new Error(describeGitFailure(error)))
       else resolve(stdout)
     })
   })
@@ -351,7 +415,9 @@ async function assertValidBranchName(name: string): Promise<void> {
   if (name.startsWith('-')) invalid('以 - 开头会被 git 当作选项')
   if (name === '@') invalid('@ 是保留引用，不能作分支名')
   if (/%[0-9a-fA-F]{2}/.test(name)) invalid('疑似已 URL 编码（%XX 序列），请传原始分支名')
-  const valid = await gitLine(process.cwd(), ['check-ref-format', '--branch', name]) !== undefined
+  // 校验与任何仓库、任何会话工作目录都无关：给一个必然存在的临时目录当 cwd，
+  // 别让 Host 进程的当前目录（可能已被删/不可用）影响判定。
+  const valid = await gitLine(tmpdir(), ['check-ref-format', '--branch', name]) !== undefined
   if (!valid) invalid('不符合 git 分支名规则')
   if (checkoutDirectoryName(name).length > 180) invalid('编码后的检出目录名过长')
 }
@@ -366,19 +432,36 @@ async function assertValidBranchName(name: string): Promise<void> {
  * @returns 检出目录列表（可能为空）。
  */
 async function checkoutsOfBranch(repositoryRoot: string, branch: string): Promise<string[]> {
-  const output = await gitOutput(repositoryRoot, ['worktree', 'list', '--porcelain'])
+  // `-z`：每条记录以 NUL 结尾、路径原样输出，不靠换行切分（路径含换行时按行解析会把一条
+  // 记录劈开）。条目之间是一个空的 NUL 字段，解析到它就结算上一条。
+  const output = await gitOutput(repositoryRoot, ['worktree', 'list', '--porcelain', '-z'])
   if (output === undefined) return []
   const found: string[] = []
   let path: string | undefined
-  for (const line of output.split(/\r?\n/)) {
-    if (line.startsWith('worktree ')) {
-      path = line.slice('worktree '.length).trim()
+  let currentBranch: string | undefined
+  const flush = (): void => {
+    if (path !== undefined && currentBranch === `refs/heads/${branch}`
+      && !samePath(path, repositoryRoot) && existsSync(path)) {
+      found.push(path)
+    }
+    path = undefined
+    currentBranch = undefined
+  }
+  for (const field of output.split('\0')) {
+    if (field === '') {
+      flush()
       continue
     }
-    if (line !== `branch refs/heads/${branch}` || path === undefined) continue
-    if (samePath(path, repositoryRoot) || !existsSync(path)) continue
-    found.push(path)
+    const line = field.endsWith('\r') ? field.slice(0, -1) : field
+    if (line.startsWith('worktree ')) {
+      // 万一某版 git 省掉条目间的空字段，下一条 `worktree ` 行到来时也要先结算上一条。
+      if (path !== undefined) flush()
+      path = line.slice('worktree '.length)
+    } else if (line.startsWith('branch ')) {
+      currentBranch = line.slice('branch '.length).trim()
+    }
   }
+  flush()
   return found
 }
 
@@ -433,24 +516,67 @@ async function checkoutAt(source: string, target: string, branch: string): Promi
       throw first
     }
   }
-  await gitChange(target, ['--work-tree', target, 'reset', '--hard', '--no-recurse-submodules', baseCommit], env)
+  try {
+    await gitChange(target, ['--work-tree', target, 'reset', '--hard', '--no-recurse-submodules', baseCommit], env)
+  } catch (error) {
+    // 检出一半（worktree 已登记、文件不全）是最坏的状态：下一次 enter 会把它当成
+    // 「已有检出」直接切回，模型在一个缺文件的目录里工作。删掉这次的检出台，
+    // 保证「要么成功、要么零残留」；回滚失败也别掩盖原始错误，把它写进提示。
+    let rolledBack = true
+    await gitChange(repositoryRoot, ['worktree', 'remove', '--force', '--', target], env)
+      .catch(() => { rolledBack = false })
+    await gitChange(repositoryRoot, ['worktree', 'prune'], env).catch(() => undefined)
+    if (!rolledBack) {
+      throw new Error(`${messageOf(error)}；且回滚失败，请手动删除 ${target} 后重试`)
+    }
+    throw error
+  }
   return { path: target, branch, baseCommit, repositoryRoot }
+}
+
+/**
+ * 目录名里必须转义的字符：路径分隔符、Windows 保留字符、控制字符，以及 `%` 本身
+ * （不转义就与转义序列的写法混淆，目录名不可逆）。中文与其余 Unicode 原样保留：
+ * 一个汉字只占一个字符，编成 `%E5%B0%8F` 那种反而让路径更长、更难读。
+ * @param char - 单个字符（非代理对）。
+ */
+function mustEscapeDirectoryChar(char: string): boolean {
+  const code = char.codePointAt(0) ?? 0
+  if (code < 0x20 || code === 0x7f) return true
+  return char === '/' || char === '\\' || char === '%' || char === ':'
+    || char === '*' || char === '?' || char === '"' || char === '<' || char === '>' || char === '|'
+}
+
+/**
+ * 单个待转义 ASCII 字符 → `%XX`：不能直接用 `encodeURIComponent`，它不转义 `*` 和 `.`，
+ * 在 Windows 上这两类字符（含末尾点）做不了合法目录名。
+ */
+function escapeDirectoryChar(char: string): string {
+  const code = char.codePointAt(0) ?? 0
+  return `%${code.toString(16).toUpperCase().padStart(2, '0')}`
 }
 
 /**
  * 分支名 → 池里的检出目录名（单段、可逆）。
  *
  * 分支名里的 `/` 是层级分隔符：直接当目录会嵌套，还可能和同名父分支抢位置（git 自己
- * 也不允许同时存在 `feature` 与 `feature/x` 两个分支）。用 `encodeURIComponent` 把分支名
- * 整体转成单段，`/`、`%`、`<>:"|?*\\`、非 ASCII 全部落到合法字符；Windows 的保留设备名
- * （CON/NUL/COM1…）不是非法字符但做不了目录，加 `~` 前缀避开（`~` 不允许出现在分支名里，
- * 不会与别的分支撞名）。
+ * 也不允许同时存在 `feature` 与 `feature/x` 两个分支）。所以对分隔符与 Windows 非法
+ * 字符做百分号转义、其余字符（含中文）保留，整个分支名落成一个目录段。
+ * Windows 的保留设备名（CON/NUL/COM1…）不是非法字符但做不了目录，加 `~` 前缀避开
+ * （`~` 不允许出现在分支名里，不会与别的分支撞名）。
+ *
+ * 已知限制：win32 文件系统不区分大小写，`Feature/x` 与 `feature/x` 会落到同一个目录。
  * @param branch - 分支名。
  * @returns 能直接做目录名的单段字符串。
  */
-function checkoutDirectoryName(branch: string): string {
-  const encoded = encodeURIComponent(branch)
-  return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(encoded) ? `~${encoded}` : encoded
+export function checkoutDirectoryName(branch: string): string {
+  const encoded = [...branch]
+    .map(char => mustEscapeDirectoryChar(char) ? escapeDirectoryChar(char) : char)
+    .join('')
+  // 结尾的点与空格在 Windows 上是不可用的目录名；分支名本身被 git 规则禁掉，
+  // 统一转义一次做兜底（正常分支不会走到这里）。
+  const trimmed = encoded.replace(/[. ]+$/, match => match.replaceAll('.', '%2E').replaceAll(' ', '%20'))
+  return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(trimmed) ? `~${trimmed}` : trimmed
 }
 
 /** 预检通过的一条迁移计划（只读探查产物；执行阶段不再探查）。 */
@@ -459,15 +585,17 @@ interface WorktreePlan {
   readonly source: string
   /** 源仓库根。 */
   readonly repositoryRoot: string
-  /** 检出将落入的目录（池内预期路径）。 */
+  /** 检出将落入的目录（池内预期路径）；已有池内检出时不用它。 */
   readonly targetPath: string
+  /** 实际使用的检出路径：已有池内检出时是它的实际路径（可能是历史命名规则的目录名）。 */
+  readonly path: string
   /** 池内是否已有该分支的检出（有则直接切回，不再建）。 */
   readonly existing: boolean
 }
 
 /**
  * 对一条源目录做迁移前预检（全部只读，不建池、不写任何文件）：
- * 分支须在该仓已存在；已有工作树检出必须恰在池内预期位置；
+ * 分支须在该仓已存在；已有工作树检出必须直接位于池目录下（目录名按当前或历史命名规则都认）；
  * 无检出时校验池内目标未被占用。任一不过抛带错误码的错，消息给出定位。
  * @param host - 宿主面（池目录口径）。
  * @param source - 选中的源目录。
@@ -489,11 +617,14 @@ async function planCheckout(
       'WORKTREE_BRANCH_NOT_FOUND',
     )
   }
+  const pool = join(repositoryRoot, host.worktreeDirectoryOf())
   const checkouts = await checkoutsOfBranch(repositoryRoot, branch)
-  const inPool = checkouts.find(path => samePath(path, targetPath))
+  // 池内 = 直接位于池目录下。目录名可能是旧版本命名规则算出来的（历史检出），
+  // 所以按「父目录就是池」判定，而不是要求它等于当前规则算出的 targetPath。
+  const inPool = checkouts.find(path => samePath(dirname(path), pool))
   if (checkouts.length > 0 && inPool === undefined) {
     throw fail(
-      `分支 ${branch} 的检出在池外位置 ${checkouts.join('、')}，不在本工具的池目录 ${targetPath}；按非本工具创建处理，不切换、不新建（请先处理那个检出，或改用它的路径开发）`,
+      `分支 ${branch} 的检出在池外位置 ${checkouts.join('、')}，不在本工具的池目录 ${pool}；按非本工具创建处理，不切换、不新建（请先处理那个检出，或改用它的路径开发）`,
       'WORKTREE_CHECKOUT_OUTSIDE_POOL',
     )
   }
@@ -503,7 +634,7 @@ async function planCheckout(
       'WORKTREE_INVALID_BRANCH',
     )
   }
-  return { source, repositoryRoot, targetPath, existing: inPool !== undefined }
+  return { source, repositoryRoot, targetPath, path: inPool ?? targetPath, existing: inPool !== undefined }
 }
 
 /**
@@ -519,11 +650,11 @@ async function buildFromPlan(
   branch: string,
 ): Promise<CreatedWorktree> {
   if (plan.existing) {
-    const baseCommit = await gitLine(plan.targetPath, ['rev-parse', 'HEAD']) ?? ''
-    return { path: plan.targetPath, branch, baseCommit, repositoryRoot: plan.repositoryRoot }
+    const baseCommit = await gitLine(plan.path, ['rev-parse', 'HEAD']) ?? ''
+    return { path: plan.path, branch, baseCommit, repositoryRoot: plan.repositoryRoot }
   }
   poolFor(host, plan.repositoryRoot)
-  return await checkoutAt(plan.source, plan.targetPath, branch)
+  return await checkoutAt(plan.source, plan.path, branch)
 }
 
 /**
@@ -566,38 +697,43 @@ export async function resolveWorktreeTarget(
 }
 
 /**
- * 该会话可用的源目录：绑定工作组时是工作组的目录；未绑定时退回会话所属工作区（再退当前目录）。
+ * 该会话可用的源目录：绑定工作组时是工作组的目录；未绑定时是会话所属工作区（主目录）。
  *
- * 未绑定的会话也能建检出：对话框按工作区把那条目录列成「可建」，创建侧必须接受同一条
- * 目录，两边口径一致这条路才走得通。
+ * 候选集合与「会话当前工作目录」无关：这个工具按目录工作，cwd 只是工具读写相对路径的
+ * 基准，不参与「这次要动哪个仓库」的判定。未绑定且读不到工作区时返回空表，调用方报错
+ * 要求显式给出 `source`。
  * @param host - 宿主面。
  * @param sessionId - 目标会话。
- * @param cwd - 会话当前目录。
- * @returns 可选的源目录（至少一条）。
+ * @param session - 会话对象（读会话头 cwd 兜底）。
+ * @returns 可选的源目录（未绑定且判定不到时为空）。
  */
-function candidateDirs(host: WorktreeHost, sessionId: string, cwd: string): readonly string[] {
+function candidateDirs(host: WorktreeHost, sessionId: string, session: SessionLike | undefined): readonly string[] {
   const dirs = host.groupDirsOf(sessionId)
   if (dirs !== undefined && dirs.length > 0) return dirs
-  return [workspacePathOf(host, sessionId) ?? cwd]
+  const primary = host.primaryDirOf(sessionId, session)
+  return primary === undefined ? [] : [primary]
 }
 
 /**
  * 单源工具的源目录解析（一次负责一个目录）：
- * 显式 `source` 必须落在候选目录集合里；省略时取会话当前工作目录所在的那条
- * （cwd 落在条目之下即命中，含已在该仓检出里的情形），判定不出退工作组主目录。
+ * 显式 `source` 必须落在候选目录集合里；省略时取**主目录**（绑定工作组时是组主目录，
+ * 未绑定时是会话工作区）。
+ *
+ * 省略时不再按「cwd 落在哪条目录下」推断：那样会让同一个调用随会话当前目录漂移，
+ * 而这个工具的目标只由目录集合与主目录决定。
  * @param host - 宿主面。
  * @param sessionId - 目标会话。
- * @param cwd - 会话当前工作目录。
+ * @param session - 会话对象（主目录兜底）。
  * @param requested - 调用方给的源目录绝对路径；省略为 undefined。
  * @returns 选中的源目录（候选集合里的一条原样路径）。
  */
 function resolveSingleSource(
   host: WorktreeHost,
   sessionId: string,
-  cwd: string,
+  session: SessionLike | undefined,
   requested: string | undefined,
 ): string {
-  const dirs = candidateDirs(host, sessionId, cwd)
+  const dirs = candidateDirs(host, sessionId, session)
   if (requested !== undefined) {
     const match = dirs.find(dir => samePath(dir, requested))
     if (match === undefined) {
@@ -608,26 +744,34 @@ function resolveSingleSource(
     }
     return match
   }
-  const containing = dirs.find(dir => insideDirectory(cwd, dir))
-  if (containing !== undefined) return containing
-  const entries = host.groupEntriesOf(sessionId)
-  return entries?.[0]?.path ?? dirs[0]!
+  if (dirs.length === 0) {
+    throw fail('判定不到会话的主目录（未绑定工作组且读不到所属工作区），请显式给出 source', 'WORKTREE_INVALID_ARGS')
+  }
+  return dirs[0]!
 }
 
 /**
  * 省略 `source` 时的默认源目录。
  *
  * 绑定工作组：**组里每个 Git 仓库目录都建一条**（同一个分支），子仓库随各自父检出自动
- * 跟随，非 Git 目录跳过；未绑定：会话所属工作区（再退当前目录）。
+ * 跟随，非 Git 目录跳过；未绑定：会话主目录（所属工作区，再退会话头 cwd）。
  * @param host - 宿主面。
  * @param sessionId - 目标会话。
- * @param cwd - 会话当前目录。
+ * @param session - 会话对象（读会话头 cwd 兜底）。
  * @param dirs - 该会话可用的目录集合。
- * @returns 默认源目录（至少一条）。
+ * @returns 默认源目录（未绑定且判定不到时为空）。
  */
-async function defaultSources(host: WorktreeHost, sessionId: string, cwd: string, dirs: readonly string[]): Promise<readonly string[]> {
+async function defaultSources(
+  host: WorktreeHost,
+  sessionId: string,
+  session: SessionLike | undefined,
+  dirs: readonly string[],
+): Promise<readonly string[]> {
   const entries = host.groupEntriesOf(sessionId)
-  if (entries === undefined || entries.length === 0) return [workspacePathOf(host, sessionId) ?? cwd]
+  if (entries === undefined || entries.length === 0) {
+    const primary = host.primaryDirOf(sessionId, session)
+    return primary === undefined ? [] : [primary]
+  }
   const isRepo = await mapLimited(dirs, PROBE_CONCURRENCY, async dir => await repositoryRootOf(dir) !== undefined)
   const repos = dirs.filter((_, index) => isRepo[index] === true)
   if (repos.length === 0) {
@@ -641,20 +785,20 @@ async function defaultSources(host: WorktreeHost, sessionId: string, cwd: string
  * 一条，不同仓库的父子目录不能同时选，主目录优先排前。
  * @param host - 宿主面。
  * @param sessionId - 目标会话。
- * @param cwd - 会话当前目录。
- * @param requested - 请求里的源目录（空数组表示按当前目录推断）。
+ * @param session - 会话对象（主目录兜底）。
+ * @param requested - 请求里的源目录（空数组表示取默认源目录）。
  * @returns 排好序、去重后的源目录。
  */
 async function pickSources(
   host: WorktreeHost,
   sessionId: string,
-  cwd: string,
+  session: SessionLike | undefined,
   requested: readonly string[],
 ): Promise<string[]> {
-  const dirs = candidateDirs(host, sessionId, cwd)
+  const dirs = candidateDirs(host, sessionId, session)
   const entries = host.groupEntriesOf(sessionId) ?? []
-  const rootPath = entries[0]?.path
-  const wanted = requested.length === 0 ? await defaultSources(host, sessionId, cwd, dirs) : [...requested]
+  const rootPath = entries[0]?.path ?? host.primaryDirOf(sessionId, session)
+  const wanted = requested.length === 0 ? await defaultSources(host, sessionId, session, dirs) : [...requested]
   const sources: string[] = []
   for (const source of wanted) {
     const match = dirs.find(dir => samePath(dir, source))
@@ -673,14 +817,17 @@ async function pickSources(
     return leftRoot - rightRoot
   })
   // 同一仓库的多条目录（主目录与它的子目录各登记了别名）只建一条：一个分支只能被一个
-  // 工作树检出。留会话当前所在的那条（迁回源目录时回到出发点），否则留排序后的第一条。
+  // 工作树检出。留主目录那条（它的检出才会切 cwd），否则留排序后的第一条。
   // 必须排在重叠检查之前：同一仓库的「父目录 + 子目录」不是两个仓库，不该报重叠。
   const keeper = new Map<string, string>()
   for (const source of sources) {
     const root = await repositoryRootOf(source)
     const key = root === undefined ? `dir:${normalizeKey(source)}` : normalizeKey(root)
     const current = keeper.get(key)
-    if (current === undefined || (samePath(source, cwd) && !samePath(current, cwd))) keeper.set(key, source)
+    const sourceIsRoot = rootPath !== undefined && samePath(source, rootPath)
+    if (current === undefined || (sourceIsRoot && !(rootPath !== undefined && samePath(current, rootPath)))) {
+      keeper.set(key, source)
+    }
   }
   const unique = sources.filter(source => [...keeper.values()].some(one => samePath(one, source)))
 
@@ -709,16 +856,17 @@ async function prepareWorktree(
   host: WorktreeHost,
   target: WorktreeTarget,
   request: WorktreeManyRequest,
-): Promise<{ readonly cwd: string; readonly sources: readonly string[]; readonly plans: readonly WorktreePlan[] }> {
-  const cwd = host.cwdOf(target.session)
-  if (cwd === undefined) throw fail('读不到会话的工作目录，无法确定源仓库', 'WORKTREE_INVALID_ARGS')
+): Promise<{ readonly sources: readonly string[]; readonly plans: readonly WorktreePlan[] }> {
   await assertValidBranchName(request.name)
-  const sources = await pickSources(host, target.sessionId, cwd, request.sources)
+  const sources = await pickSources(host, target.sessionId, target.session, request.sources)
+  if (sources.length === 0) {
+    throw fail('判定不到可用源目录（未绑定工作组且读不到所属工作区），请显式给出 source', 'WORKTREE_INVALID_ARGS')
+  }
   const plans: WorktreePlan[] = []
   for (const source of sources) {
     plans.push(await planCheckout(host, source, request.name))
   }
-  return { cwd, sources, plans }
+  return { sources, plans }
 }
 
 /**
@@ -735,65 +883,108 @@ function childFailureMessage(childPath: string, parentSource: string, branch: st
 
 /** 一条进入结果（单源 enter 与批量内部循环共用）。 */
 interface WorktreeEnterOutcome {
-  readonly primary: WorktreeIntoResult
+  /** 本次进入的那条检出（主检出或附加检出）。 */
+  readonly entered: WorktreeIntoResult
+  /** 本次是否把会话 cwd 切进了检出（只有源目录是主目录时才为 true）。 */
   readonly becamePrimary: boolean
   readonly failures: Array<{ readonly source: string; readonly message: string }>
   readonly warnings: readonly string[]
 }
 
 /**
- * 记录里已有别的分支时拒绝：换分支必须显式 exit，否则旧主检出的 cwd 与记录会打架。
+ * 同一个源目录已有别的分支的检出时拒绝：同一目录换分支须先 exit。
+ *
+ * 不同源目录允许各自的分支名（多仓库项目里 server 用 `dev/…`、admin 用 `feature/…`
+ * 是常态），它们的检出分开登记，互不覆盖；只有主目录那条决定会话 cwd。
  *
  * 必须在任何 git 写动作之前调用——建完再拒会留下一个没人认领的池内检出。
  * @param prior - 该会话已有的 worktree 记录。
+ * @param source - 本次要进入的源目录。
  * @param branch - 本次要进入的分支。
  */
-function assertBranchMatches(prior: WorkspaceWorktreeRecord | undefined, branch: string): void {
-  if (prior === undefined || prior.branch === branch) return
+function assertBranchMatches(prior: WorkspaceWorktreeRecord | undefined, source: string, branch: string): void {
+  if (prior === undefined) return
+  const existing = [
+    ...prior.primary === null ? [] : [prior.primary],
+    ...prior.extras,
+  ].find(entry => samePath(entry.source, source))
+  if (existing === undefined || existing.branch === branch) return
   throw fail(
-    `该会话已在分支 ${prior.branch} 的 worktree 里（主检出 ${prior.path}）；换分支须先 exit 切回源目录再 enter`,
+    `源目录 ${source} 已有分支 ${existing.branch} 的检出 ${existing.path}；同一目录换分支须先 exit 切回源目录再 enter`,
     'WORKTREE_ALREADY_IN',
   )
 }
 
 /**
- * 把一条已建/已切回的检出并进会话记录（累积合并）：无记录时成为主检出；
- * 有记录时同源同分支幂等、已登记为附加项则不动、新源登记为附加项（cwd 不动）。
+ * 把一条已建/已切回的检出并进会话记录：主目录的检出成为主检出（决定会话 cwd），
+ * 其余源目录的检出进附加项（进可写根与 `@` 补全，不动 cwd）。
+ * 主目录换了之后再进入，新主检出接管 cwd，旧主检出降为附加项（它的检出目录还在）。
  *
  * 分支一致性由 {@link assertBranchMatches} 在写动作前保证，这里不再重复判定。
  * @param host - 宿主面（记录读写）。
  * @param target - 迁移目标。
  * @param entry - 本次进入的检出（源目录 + 检出路径 + 分支）。
+ * @param primary - 本次进入的是否主目录（决定它成为主检出还是附加项）。
  */
 function recordEnter(
   host: WorktreeHost,
   target: WorktreeTarget,
   entry: { readonly source: string; readonly path: string; readonly branch: string },
+  primary: boolean,
 ): void {
   const existing = host.worktreeOf(target.sessionId)
+  const checkout = { path: entry.path, branch: entry.branch, source: entry.source }
   if (existing === undefined) {
     host.recordWorktree(target.sessionId, {
-      path: entry.path,
-      branch: entry.branch,
-      source: entry.source,
+      primary: primary ? checkout : null,
       createdAt: new Date().toISOString(),
-      extras: [],
+      extras: primary ? [] : [checkout],
     })
     return
   }
-  const sameSource = (source: string, path: string): boolean =>
-    samePath(source, entry.source) && samePath(path, entry.path)
-  if (sameSource(existing.source, existing.path)) return
-  if (existing.extras.some(extra => sameSource(extra.source, extra.path))) return
-  host.recordWorktree(target.sessionId, {
-    ...existing,
-    extras: [...existing.extras, { path: entry.path, branch: entry.branch, source: entry.source }],
-  })
+  const others = existing.extras.filter(extra => !samePath(extra.source, entry.source))
+  if (!primary) {
+    // 同源同检出已在记录里：幂等，不重写。
+    const all = [...existing.primary === null ? [] : [existing.primary], ...existing.extras]
+    if (all.some(item => samePath(item.source, entry.source) && samePath(item.path, entry.path))) return
+    host.recordWorktree(target.sessionId, { ...existing, extras: [...others, checkout] })
+    return
+  }
+  // 同源同检出已是主检出、也没有要并进来的同源附加项：幂等，不重写。
+  if (existing.primary !== null && samePath(existing.primary.source, entry.source)
+    && samePath(existing.primary.path, entry.path) && others.length === existing.extras.length) return
+  // 新主检出顶替旧主检出。旧主检出只会和本次的源目录不同（主目录被改过、或改绑了工作组），
+  // 它的检出目录还在：降为附加项——丢了记录它就既不进可写根、归档时也没人清。
+  const demoted = existing.primary === null || samePath(existing.primary.source, entry.source)
+    ? []
+    : [existing.primary]
+  host.recordWorktree(target.sessionId, { ...existing, primary: checkout, extras: [...demoted, ...others] })
+}
+
+/**
+ * 新建检出的构建依赖提示：检出只带 git 跟踪的文件，`node_modules`/`target` 这类
+ * 产物不会跟过来。只提示一次（新建时），不替用户安装。
+ * @param checkout - 检出目录。
+ * @returns 提示句（没有可提示的内容时为空数组）。
+ */
+function dependencyHints(checkout: string): string[] {
+  const hints: string[] = []
+  if (existsSync(join(checkout, 'package.json')) && !existsSync(join(checkout, 'node_modules'))) {
+    hints.push('检出里没有 node_modules（首次构建前先安装依赖）')
+  }
+  const buildFile = existsSync(join(checkout, 'pom.xml')) || existsSync(join(checkout, 'build.gradle'))
+  if (buildFile && !existsSync(join(checkout, 'target')) && !existsSync(join(checkout, 'build'))) {
+    hints.push('检出里没有构建产物（target/build，首次编译前先构建）')
+  }
+  if (existsSync(join(checkout, 'requirements.txt')) && !existsSync(join(checkout, '.venv')) && !existsSync(join(checkout, 'venv'))) {
+    hints.push('检出里没有虚拟环境（.venv/venv，首次运行前先建一个）')
+  }
+  return hints
 }
 
 /**
  * 进入一条已预检的源目录（单源与批量共用）：按计划建/切回检出、补子仓库、
- * 并进记录；首次进入切 cwd，在已有记录下只登记附加项、不动 cwd。
+ * 并进记录；只有主目录的检出会切 cwd，其余源目录只登记附加项、不动 cwd。
  * @param host - 宿主面。
  * @param target - 迁移目标。
  * @param plan - 预检计划。
@@ -810,16 +1001,15 @@ async function enterOne(
   signal?: AbortSignal,
 ): Promise<WorktreeEnterOutcome> {
   signal?.throwIfAborted()
-  const workingDirectory = host.get('workingDirectory') as WorkingDirectoryLike | undefined
-  if (typeof workingDirectory?.set !== 'function') {
-    throw fail('这个 Host 不能移动会话工作目录（workingDirectory 缺失）', 'WORKTREE_UNAVAILABLE')
-  }
   const failures: Array<{ source: string; message: string }> = []
   const warnings: string[] = []
-  // 记录里已有别的分支时先拒（建检出前判，避免留下一个没人认领的池内检出）。
+  // 同一源目录已有别的分支时先拒（建检出前判，避免留下一个没人认领的池内检出）。
   const prior = host.worktreeOf(target.sessionId)
-  assertBranchMatches(prior, branch)
-  const willBePrimary = prior === undefined
+  assertBranchMatches(prior, plan.source, branch)
+  // 只有主目录的检出切 cwd：其余源目录只登记为附加项，跨仓库进入不改变会话 cwd，
+  // 宿主也就不会发「工作目录变了」通知、不会重发根 AGENTS.md。
+  const primaryDir = host.primaryDirOf(target.sessionId, target.session)
+  const becomesPrimary = primaryDir !== undefined && samePath(primaryDir, plan.source)
   const created = await buildFromPlan(host, plan, branch)
   const entry: WorktreeIntoResult = { ...created, source: plan.source }
   // 共享同一份检出时提示而不是硬拒绝（恢复旧会话、临时接手都是合理用法）。
@@ -827,30 +1017,36 @@ async function enterOne(
   if (owners.length > 0) {
     warnings.push(`检出 ${created.path} 同时被会话 ${owners.join('、')} 使用（共享同一份工作区文件）`)
   }
-  // 子仓库：既有检出首次创建时已补过，跳过（否则会报「目录已存在」）。
+  // 子仓库与依赖提示只在这次新建检出时处理：既有检出首次创建时已补过子仓库
+  // （否则会报「目录已存在」），依赖状态也不是每次进入都值得再说一遍。
   if (!plan.existing) {
     await checkoutChildren(plan.source, created.path, branch, skipChildren, host.worktreeDepthOf(), failures)
+    warnings.push(...dependencyHints(created.path))
   }
   // 空闲复查与 cwd 切换都排在写记录之前：中途抛错时记录与 cwd 保持一致（不会出现
   // 「记录说在检出里、cwd 还在源目录」）。建检出要花时间，解析目标时还空闲不代表现在
   // 还空闲；调用方自己除外（它本来就处在自己的轮次里）。已建出的检出不回滚——同名再进
-  // 会直接切回它。
-  if (willBePrimary) {
+  // 会直接切回它。附加检出不需要工作目录服务。
+  if (becomesPrimary) {
+    const workingDirectory = host.get('workingDirectory') as WorkingDirectoryLike | undefined
+    if (typeof workingDirectory?.set !== 'function') {
+      throw fail('这个 Host 不能移动会话工作目录（workingDirectory 缺失）', 'WORKTREE_UNAVAILABLE')
+    }
     if (!target.self) assertIdle((target.agent as { status?: string } | null)?.status)
     await workingDirectory.set(target.agent, created.path, signal)
   }
-  recordEnter(host, target, entry)
+  recordEnter(host, target, entry, becomesPrimary)
   host.refresh(target.session)
-  return { primary: entry, becamePrimary: willBePrimary, failures, warnings }
+  return { entered: entry, becamePrimary: becomesPrimary, failures, warnings }
 }
 
 /**
  * 按会话 id 进入一条源目录的已存在分支（单源）：名字校验 → 源解析 → 预检 →
- * 建/切回池内检出 → 并进记录（首次定主检出、其后登记附加项）。子仓库失败
+ * 建/切回池内检出 → 并进记录（主目录定主检出并切 cwd，其余登记附加项）。子仓库失败
  * 只随结果带回 `failures`，不整体失败。
  * @param host - 宿主面。
  * @param sessionId - 目标会话。
- * @param request - 源目录（省略按当前目录所在条目）与原始分支名。
+ * @param request - 源目录（省略取会话主目录）与原始分支名。
  * @param exec - 工具执行上下文（调用方会话与取消信号）。
  */
 export async function worktreeInto(
@@ -861,21 +1057,37 @@ export async function worktreeInto(
 ): Promise<WorktreeManyResult> {
   exec?.signal?.throwIfAborted()
   const target = await resolveWorktreeTarget(host, sessionId, exec)
-  const cwd = host.cwdOf(target.session)
-  if (cwd === undefined) throw fail('读不到会话的工作目录，无法确定源仓库', 'WORKTREE_INVALID_ARGS')
   await assertValidBranchName(request.name)
-  const source = resolveSingleSource(host, target.sessionId, cwd, request.source)
+  const source = resolveSingleSource(host, target.sessionId, target.session, request.source)
   const plan = await planCheckout(host, source, request.name)
   const outcome = await enterOne(host, target, plan, request.name, new Set<string>(), exec?.signal)
   const record = host.worktreeOf(target.sessionId)
-  const extras = record === undefined ? [] : record.extras
   return {
-    primary: outcome.primary,
-    extras,
+    primary: await resolvePrimary(record?.primary ?? null, outcome.entered),
+    entered: outcome.entered,
+    extras: record === undefined ? [] : record.extras,
     failures: outcome.failures,
     warnings: outcome.warnings,
     becamePrimary: outcome.becamePrimary,
   }
+}
+
+/**
+ * 主检出的完整结果：本次进入的那条直接用它的结果，否则补读一次 HEAD 与仓库根
+ * （记录里只有路径/分支/源目录）。
+ * @param primary - 记录里的主检出。
+ * @param entered - 本次进入的检出。
+ * @returns 主检出结果；没有主检出时为 null。
+ */
+async function resolvePrimary(
+  primary: WorkspaceWorktreeCheckout | null,
+  entered: WorktreeIntoResult,
+): Promise<WorktreeIntoResult | null> {
+  if (primary === null) return null
+  if (samePath(primary.path, entered.path)) return entered
+  const baseCommit = await gitLine(primary.path, ['rev-parse', 'HEAD']) ?? ''
+  const repositoryRoot = await repositoryRootOf(primary.source) ?? primary.source
+  return { path: primary.path, branch: primary.branch, baseCommit, repositoryRoot, source: primary.source }
 }
 
 /**
@@ -899,7 +1111,7 @@ async function buildMany(
   const failures: Array<{ source: string; message: string }> = []
   const warnings: string[] = []
   const skipChildren = new Set(plans.map(plan => normalizeKey(plan.source)))
-  let primary: WorktreeIntoResult | undefined
+  let entered: WorktreeIntoResult | undefined
   let becamePrimary = false
   const extras: WorktreeDirBuilt[] = []
   for (const plan of plans) {
@@ -917,20 +1129,18 @@ async function buildMany(
     }
     failures.push(...outcome.failures)
     warnings.push(...outcome.warnings)
-    if (primary === undefined) {
-      primary = outcome.primary
-      becamePrimary = outcome.becamePrimary
-    } else {
-      extras.push({ path: outcome.primary.path, branch: outcome.primary.branch, source: outcome.primary.source })
-    }
+    if (entered === undefined) entered = outcome.entered
+    if (outcome.becamePrimary) becamePrimary = true
+    else extras.push({ path: outcome.entered.path, branch: outcome.entered.branch, source: outcome.entered.source })
   }
-  if (primary === undefined) {
+  if (entered === undefined) {
     const detail = failures.map(failure => `${failure.source}：${failure.message}`).join('；')
     throw fail(`没有建成任何 worktree：${detail}`, 'WORKTREE_FAILED')
   }
   const record = host.worktreeOf(target.sessionId)
   return {
-    primary,
+    primary: await resolvePrimary(record?.primary ?? null, entered),
+    entered,
     extras: record === undefined ? extras : record.extras,
     failures,
     warnings,
@@ -941,7 +1151,7 @@ async function buildMany(
 /**
  * 内部批量进入：对话框多选与 `session_create` 走这一条（模型工具只用
  * {@link worktreeInto} 单源）。先解析目标（必要时恢复冷会话），全部预检，
- * 再逐条进入并把首条定为主检出。
+ * 再逐条进入（只有主目录那条定为主检出并切 cwd，其余登记附加项）。
  * @param host - 宿主面。
  * @param sessionId - 目标会话。
  * @param request - 选中的源目录与原始分支名（`sources` 为空表示取默认）。
@@ -1024,37 +1234,42 @@ async function checkoutChildren(
 }
 
 /**
- * 迁回源目录：把会话的工作目录从主检出切回记录里的源目录，并清掉记录。
+ * 退出工作树模式：只清记录（以及主检出存在时把 cwd 切回源目录），不删检出、不动分支。
  *
- * 宿主 Stable 版没有 `exit_worktree`，所以这一半由本插件用 `workingDirectory.set`
- * 自己完成——只改目录，不删检出、不动分支（检出留着，可再进）。
+ * 只登记了附加检出（`primary === null`）时 cwd 本来就没动过，这里不碰工作目录。
+ * 宿主 Stable 版没有 `exit_worktree`，这一半由本插件用 `workingDirectory.set` 完成。
  * @param host - 宿主面。
  * @param sessionId - 目标会话。
  * @param exec - 工具执行上下文（调用方会话与取消信号）。
- * @returns 会话 id 与回源后的目录。
+ * @returns 会话 id、回源后的目录（cwd 未动时为 undefined）、是否动了 cwd 与清掉几条附加检出。
  */
 export async function worktreeRestore(
   host: WorktreeHost,
   sessionId: string,
   exec?: ToolExecution,
-): Promise<{ readonly sessionId: string; readonly path: string }> {
+): Promise<{ readonly sessionId: string; readonly path?: string; readonly moved: boolean; readonly attached: number }> {
   const record = host.worktreeOf(sessionId)
   if (record === undefined) {
     throw fail('该会话没有 worktree 记录（可能已经从源目录重新开始）', 'WORKTREE_NOT_IN')
   }
   const target = await resolveWorktreeTarget(host, sessionId, exec)
-  const workingDirectory = host.get('workingDirectory') as WorkingDirectoryLike | undefined
-  if (typeof workingDirectory?.set !== 'function') {
-    throw fail('这个 Host 不能移动会话工作目录（workingDirectory 缺失）', 'WORKTREE_UNAVAILABLE')
-  }
-  try {
-    await workingDirectory.set(target.agent, record.source, exec?.signal)
-  } catch (error) {
-    throw fail(`迁回源目录失败：${messageOf(error)}`, 'WORKTREE_RESTORE_FAILED')
+  const attached = record.extras.length
+  let path: string | undefined
+  if (record.primary !== null) {
+    const workingDirectory = host.get('workingDirectory') as WorkingDirectoryLike | undefined
+    if (typeof workingDirectory?.set !== 'function') {
+      throw fail('这个 Host 不能移动会话工作目录（workingDirectory 缺失）', 'WORKTREE_UNAVAILABLE')
+    }
+    try {
+      await workingDirectory.set(target.agent, record.primary.source, exec?.signal)
+    } catch (error) {
+      throw fail(`迁回源目录失败：${messageOf(error)}`, 'WORKTREE_RESTORE_FAILED')
+    }
+    path = record.primary.source
   }
   host.forgetWorktree(sessionId)
   host.refresh(target.session)
-  return { sessionId, path: record.source }
+  return { sessionId, ...path === undefined ? {} : { path }, moved: record.primary !== null, attached }
 }
 
 /** `git status --porcelain -z` 的一个条目：状态码与条目路径（相对检出根）。 */
@@ -1155,7 +1370,16 @@ interface ReclaimTarget {
 export async function worktreeReclaim(host: WorktreeHost, sessionId: string): Promise<WorktreeReclaimResult> {
   const record = host.worktreeOf(sessionId)
   if (record === undefined) return { status: 'skipped' }
-  const tops = [record, ...record.extras]
+  // 同一仓库的多条源目录（如主目录与子目录）各自进入同分支时会指向同一个物理检出：
+  // 清理按物理检出路径去重，否则第二条对已删检出再跑 `worktree remove` 必然失败。
+  const seenTop = new Set<string>()
+  const tops: WorkspaceWorktreeCheckout[] = []
+  for (const entry of record.primary === null ? record.extras : [record.primary, ...record.extras]) {
+    const key = normalizeKey(entry.path)
+    if (seenTop.has(key)) continue
+    seenTop.add(key)
+    tops.push(entry)
+  }
   const owners = [...new Set(tops.flatMap(top => host.worktreeOwnersOf(top.path)))].filter(owner => owner !== sessionId)
   if (owners.length > 0) return { status: 'retained', reason: `其它会话（${owners.join('、')}）的记录还指向这个检出` }
   const paths = tops.map(top => top.path)
@@ -1169,10 +1393,14 @@ export async function worktreeReclaim(host: WorktreeHost, sessionId: string): Pr
   }
   // 每条顶层检出都按源树补过子仓库检出：逐条找出来，先删最深的。
   const children: ReclaimTarget[] = []
+  const seenChild = new Set<string>()
   for (const top of tops) {
     for (const child of descendantRepos(top.source, new Set<string>(), host.worktreeDepthOf())) {
       const path = join(top.path, ...child.relative)
       if (!existsSync(join(path, '.git'))) continue
+      const key = normalizeKey(path)
+      if (seenChild.has(key)) continue
+      seenChild.add(key)
       children.push({ source: child.path, path, top: top.path, relative: child.relative, depth: child.depth })
     }
   }
@@ -1200,18 +1428,24 @@ export async function worktreeReclaim(host: WorktreeHost, sessionId: string): Pr
   return { status: 'removed' }
 }
 
-/** 迁回源目录的结果：源目录、离开的分支与仓库根。 */
+/** 退出工作树模式的结果：源目录、离开的分支与仓库根。 */
 export interface WorktreeExitResult {
-  /** 会话切回后的目录（记录的源目录）。 */
-  readonly path: string
-  /** 离开的检出分支。 */
+  /** 会话切回后的目录；只登记过附加检出（cwd 未动）时为 undefined。 */
+  readonly path?: string
+  /** 主检出的分支（没有主检出时取第一条附加检出）。 */
   readonly branch: string
+  /** 离开的全部去重分支名（主检出分支在前；多源不同分支时完整保留）。 */
+  readonly branches: readonly string[]
   /** 离开时检出所在的提交。 */
   readonly baseCommit: string
   readonly repositoryRoot: string
   readonly source: string
-  /** 离开时检出里的未提交文件数（含未跟踪）；0 表示干净。 */
+  /** 离开时所有去重检出里的未提交文件总数（含未跟踪）；0 表示全部干净。 */
   readonly dirty: number
+  /** 本次是否把会话 cwd 切回了源目录。 */
+  readonly moved: boolean
+  /** 一并清掉的附加检出条数（检出目录与分支都保留）。 */
+  readonly attached: number
 }
 
 /**
@@ -1231,12 +1465,35 @@ export async function worktreeExit(
 ): Promise<WorktreeExitResult> {
   const record = host.worktreeOf(sessionId)
   if (record === undefined) throw fail('该会话不在 worktree 里（没有可迁回的检出）', 'WORKTREE_NOT_IN')
-  const repositoryRoot = await repositoryRootOf(record.source) ?? record.source
-  const baseCommit = await gitLine(record.path, ['rev-parse', 'HEAD']) ?? ''
+  const current = record.primary ?? record.extras[0]
+  if (current === undefined) throw fail('该会话没有可迁回的检出', 'WORKTREE_NOT_IN')
+  const all = record.primary === null ? record.extras : [record.primary, ...record.extras]
+  const branches = [...new Set(all.map(entry => entry.branch))]
+  const uniquePaths: string[] = []
+  const seenPaths = new Set<string>()
+  for (const entry of all) {
+    const key = normalizeKey(entry.path)
+    if (seenPaths.has(key)) continue
+    seenPaths.add(key)
+    uniquePaths.push(entry.path)
+  }
+  const repositoryRoot = await repositoryRootOf(current.source) ?? current.source
+  const baseCommit = await gitLine(current.path, ['rev-parse', 'HEAD']) ?? ''
   // 退出前数一下未提交文件：检出留着，脏改动会留在那儿，提示一句免得忘。
-  const dirty = await dirtyCount(record.path)
+  const dirtyCounts = await Promise.all(uniquePaths.map(path => dirtyCount(path)))
+  const dirty = dirtyCounts.reduce((sum, count) => sum + count, 0)
   const restored = await worktreeRestore(host, sessionId, exec)
-  return { path: restored.path, branch: record.branch, baseCommit, repositoryRoot, source: record.source, dirty }
+  return {
+    ...restored.path === undefined ? {} : { path: restored.path },
+    branch: current.branch,
+    branches,
+    baseCommit,
+    repositoryRoot,
+    source: current.source,
+    dirty,
+    moved: restored.moved,
+    attached: restored.attached,
+  }
 }
 
 /** 对话框里一条源目录的状态。 */
@@ -1250,7 +1507,7 @@ export interface WorktreeDirInfo {
   readonly repositoryRoot: string | null
   /** 当前分支（游离 HEAD 时是短提交）；不是仓库为 null。 */
   readonly branch: string | null
-  /** 会话现在就在这条目录下（或 worktree 记录里的源目录是它）。 */
+  /** 会话当前的工作面：记录里有它的检出，或会话当前工作目录就在这条目录下。 */
   readonly current: boolean
   /** `group` = 工作组/工作区里登记的目录；`child` = 工作组的目录下发现的独立仓库。 */
   readonly kind: 'group' | 'child'
@@ -1271,10 +1528,19 @@ export interface WorktreeInfo {
   readonly dirs: readonly WorktreeDirInfo[]
 }
 
-/** 会话是否在这条目录下：记录里的源目录优先，其次看当前工作目录。 */
-function dirIsCurrent(cwd: string | undefined, path: string, record: WorkspaceWorktreeRecord | null): boolean {
-  if (record !== null && samePath(record.source, path)) return true
-  if (record !== null && record.extras.some(extra => samePath(extra.source, path))) return true
+/**
+ * 这条目录是否是会话当前的工作面：记录里有它的检出，或会话当前工作目录就在这条目录下。
+ * 主目录不算「当前」——会话的工作区是附加目录时，把主目录标成「当前」会与事实不符。
+ */
+function dirIsCurrent(
+  cwd: string | undefined,
+  path: string,
+  record: WorkspaceWorktreeRecord | null,
+): boolean {
+  if (record !== null) {
+    const checkouts = [...record.primary === null ? [] : [record.primary], ...record.extras]
+    if (checkouts.some(entry => samePath(entry.source, path) || samePath(entry.path, path))) return true
+  }
   return cwd !== undefined && insideDirectory(cwd, path)
 }
 
@@ -1344,11 +1610,16 @@ export function renderWorktreeContext(host: WorktreeHost, session: SessionLike):
   const sessionId = typeof session.id === 'string' ? session.id : ''
   const record = sessionId === '' ? undefined : host.worktreeOf(sessionId)
   if (record !== undefined) {
-    const extras = record.extras.length === 0 ? '' : `；另有 ${record.extras.length} 个仓库检出`
-    return `worktree：分支 ${record.branch}（共享 .git${extras}）`
+    if (record.primary !== null) {
+      const extras = record.extras.length === 0 ? '' : `；另有 ${record.extras.length} 个仓库检出`
+      return `worktree：分支 ${record.primary.branch}（共享 .git${extras}）`
+    }
+    // 只登记了附加检出：会话工作目录没动，检出按别名或绝对路径访问。
+    const branches = [...new Set(record.extras.map(extra => extra.branch))]
+    return `worktree：已登记 ${record.extras.length} 个检出（分支 ${branches.join('、')}；会话工作目录未动，按别名或绝对路径访问）`
   }
-  // 找池的目录与建检出同一份口径：工作组的目录，未绑定时是会话所属工作区（再退当前目录）。
-  const fallback = sessionId === '' ? undefined : workspacePathOf(host, sessionId) ?? host.cwdOf(session)
+  // 找池的目录与建检出同一份口径：工作组的目录，未绑定时是会话主目录（工作区）。
+  const fallback = sessionId === '' ? undefined : host.primaryDirOf(sessionId, session)
   const bases = host.groupDirsOf(sessionId) ?? (fallback === undefined ? [] : [fallback])
   const pool = host.worktreeDirectoryOf()
   const poolPath = bases
@@ -1359,7 +1630,7 @@ export function renderWorktreeContext(host: WorktreeHost, session: SessionLike):
 }
 
 /**
- * 读对话框要展示的状态。未绑定工作组的会话退回它所属工作区（或当前目录）一条，
+ * 读对话框要展示的状态。未绑定工作组的会话退回它所属工作区（再退会话头 cwd）一条，
  * 这样「工作区」与「工作组」两种形态共用同一个对话框。
  *
  * 工作组的目录本身是仓库时，还会递归列出它下面的独立仓库（多仓库项目：`dsh-plugins` 下每个
@@ -1372,8 +1643,8 @@ export function renderWorktreeContext(host: WorktreeHost, session: SessionLike):
 export async function worktreeInfo(host: WorktreeHost, sessionId: string): Promise<WorktreeInfo> {
   const agents = host.get('agents') as AgentsLike | undefined
   const live = agents?.get?.(sessionId)
-  const session = live?.session ?? null
-  const cwd = session !== null ? host.cwdOf(session) : undefined
+  const session = live?.session ?? undefined
+  const cwd = session !== undefined ? host.cwdOf(session) : undefined
   const record = host.worktreeOf(sessionId) ?? null
   const profileName = host.groupNameOf(sessionId) ?? null
   const depth = host.worktreeDepthOf()
@@ -1395,7 +1666,8 @@ export async function worktreeInfo(host: WorktreeHost, sessionId: string): Promi
       })
     }
   } else {
-    const fallback = workspacePathOf(host, sessionId) ?? cwd
+    // 候选与进入侧同一份口径（`candidateDirs` 也只认主目录）：对话框列得出的目录，进入时一定认。
+    const fallback = host.primaryDirOf(sessionId, session)
     if (fallback !== undefined) {
       const probe = await probeRepo(fallback)
       dirs.push({
@@ -1404,7 +1676,7 @@ export async function worktreeInfo(host: WorktreeHost, sessionId: string): Promi
         repo: probe.repositoryRoot !== undefined,
         repositoryRoot: probe.repositoryRoot ?? null,
         branch: probe.branch ?? null,
-        current: true,
+        current: dirIsCurrent(cwd, fallback, record),
         kind: 'group',
         parent: null,
       })

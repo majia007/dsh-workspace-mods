@@ -35,20 +35,21 @@ export interface ResolvedSessionView {
   readonly name?: string
 }
 
-/** 多选时为其余仓库建的检出（与 Host 同形）。 */
-export interface WorktreeExtraView {
+/** 一条检出（主检出或附加检出，与 Host 同形）。 */
+export interface WorktreeCheckoutView {
   readonly path: string
   readonly branch: string
   readonly source: string
 }
 
-/** 一条 worktree 记录（与 Host 同形）。 */
+/**
+ * 一条 worktree 记录（与 Host 同形）：主检出可空——只登记了附加检出时，会话工作目录
+ * 并没有被切走。
+ */
 export interface WorktreeRecordView {
-  readonly path: string
-  readonly branch: string
-  readonly source: string
+  readonly primary: WorktreeCheckoutView | null
   readonly createdAt: string
-  readonly extras: readonly WorktreeExtraView[]
+  readonly extras: readonly WorktreeCheckoutView[]
 }
 
 /** 对话框里一条源目录的状态。 */
@@ -62,7 +63,7 @@ export interface WorktreeDirView {
   readonly repositoryRoot: string | null
   /** 当前分支（游离 HEAD 时是短提交）；不是仓库为 null。 */
   readonly branch: string | null
-  /** 会话现在就在这条目录下。 */
+  /** 会话当前的工作面：记录里有它的检出，或会话当前工作目录就在这条目录下。 */
   readonly current: boolean
   /** `group` = 工作组/工作区里登记的目录；`child` = 工作组的目录下发现的独立仓库。 */
   readonly kind: 'group' | 'child'
@@ -120,34 +121,44 @@ export class ProfilesRequestError extends Error {
   }
 }
 
-/** 只保留字段完整的 worktree 记录（Host 已归一化，这里防旧响应/手改快照）。 */
+/** 只保留字段完整的检出（Host 已归一化，这里防旧响应/手改快照）。 */
+function normalizeCheckoutView(raw: unknown): WorktreeCheckoutView | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const item = raw as Record<string, unknown>
+  const path = typeof item['path'] === 'string' ? item['path'] : ''
+  const branch = typeof item['branch'] === 'string' ? item['branch'] : ''
+  const source = typeof item['source'] === 'string' ? item['source'] : ''
+  if (path === '' || branch === '' || source === '') return undefined
+  return { path, branch, source }
+}
+
+/** 归一化单条 worktree 记录；旧响应把主检出写在顶层字段，一并读入并升级。 */
+export function normalizeWorktreeRecord(raw: unknown): WorktreeRecordView | null {
+  if (typeof raw !== 'object' || raw === null) return null
+  const item = raw as Record<string, unknown>
+  const primary = 'primary' in item
+    ? normalizeCheckoutView(item['primary']) ?? null
+    : normalizeCheckoutView(item) ?? null
+  const extras: WorktreeCheckoutView[] = []
+  for (const rawExtra of Array.isArray(item['extras']) ? item['extras'] : []) {
+    const extra = normalizeCheckoutView(rawExtra)
+    if (extra !== undefined) extras.push(extra)
+  }
+  if (primary === null && extras.length === 0) return null
+  return {
+    primary,
+    createdAt: typeof item['createdAt'] === 'string' ? item['createdAt'] : '',
+    extras,
+  }
+}
+
+/** 只保留字段完整的 worktree 记录；旧响应把主检出写在顶层字段，一并读入。 */
 function normalizeWorktrees(raw: unknown): Record<string, WorktreeRecordView> {
   const source = typeof raw === 'object' && raw !== null ? raw as Record<string, unknown> : {}
   const worktrees: Record<string, WorktreeRecordView> = {}
   for (const [sessionId, value] of Object.entries(source)) {
-    if (typeof value !== 'object' || value === null) continue
-    const item = value as Record<string, unknown>
-    const path = typeof item['path'] === 'string' ? item['path'] : ''
-    const branch = typeof item['branch'] === 'string' ? item['branch'] : ''
-    const dir = typeof item['source'] === 'string' ? item['source'] : ''
-    if (path === '' || branch === '' || dir === '') continue
-    const extras: WorktreeExtraView[] = []
-    for (const rawExtra of Array.isArray(item['extras']) ? item['extras'] : []) {
-      if (typeof rawExtra !== 'object' || rawExtra === null) continue
-      const extra = rawExtra as Record<string, unknown>
-      const extraPath = typeof extra['path'] === 'string' ? extra['path'] : ''
-      const extraBranch = typeof extra['branch'] === 'string' ? extra['branch'] : ''
-      const extraSource = typeof extra['source'] === 'string' ? extra['source'] : ''
-      if (extraPath === '' || extraBranch === '' || extraSource === '') continue
-      extras.push({ path: extraPath, branch: extraBranch, source: extraSource })
-    }
-    worktrees[sessionId] = {
-      path,
-      branch,
-      source: dir,
-      createdAt: typeof item['createdAt'] === 'string' ? item['createdAt'] : '',
-      extras,
-    }
+    const normalized = normalizeWorktreeRecord(value)
+    if (normalized !== null) worktrees[sessionId] = normalized
   }
   return worktrees
 }
@@ -225,7 +236,7 @@ export async function fetchWorktreeInfo(sessionId: string): Promise<WorktreeInfo
     profileName: info.profileName ?? null,
     // 目录与深度走同一份归一化：Host 已归一过，这里只防旧响应/手改数据，不另抄默认值。
     ...normalizeWorktree({ directory: info.directory, depth: info.depth }),
-    worktree: info.worktree ?? null,
+    worktree: normalizeWorktreeRecord(info.worktree),
     dirs: Array.isArray(info.dirs) ? info.dirs : [],
   }
 }

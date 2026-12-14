@@ -125,8 +125,19 @@ export function apply(ctx: Context): void {
     worktreeOwnersOf: (path) => {
       const records = runtime.state().worktrees ?? {}
       return Object.entries(records)
-        .filter(([, record]) => insideDirectory(record.path, path) && insideDirectory(path, record.path))
+        .filter(([, record]) => {
+          const checkouts = [...record.primary === null ? [] : [record.primary], ...record.extras]
+          return checkouts.some(entry => insideDirectory(entry.path, path) && insideDirectory(path, entry.path))
+        })
         .map(([sessionId]) => sessionId)
+    },
+    primaryDirOf: (sessionId, session) => {
+      const profile = runtime.resolveFor({ id: sessionId })
+      if (profile !== undefined) return profile.root
+      const workspace = runtime.workspaceOf(sessionId)
+      if (workspace !== undefined) return workspace
+      const recorded = session?.header?.cwd
+      return typeof recorded === 'string' && recorded !== '' ? recorded : undefined
     },
     recordWorktree: (sessionId, record) => runtime.setWorktree(sessionId, record),
     forgetWorktree: sessionId => runtime.setWorktree(sessionId, null),
@@ -134,9 +145,9 @@ export function apply(ctx: Context): void {
     worktreeDepthOf: () => runtime.state().worktree.depth,
   }
 
-  // 每次装配前把会话的 worktree 记录与磁盘对账：主检出被外部删掉就退出 worktree 模式
-  // （切回源目录、清记录）并在上下文留一行提示，要再进就重新调用 session_worktree（会按
-  // 分支重建）；只是附加检出被删时会话仍在主检出里，把死目录从记录里摘掉即可。
+  // 每次装配前把会话的 worktree 记录与磁盘对账：主检出被外部删掉就把 cwd 切回源目录
+  // 并在上下文留一行提示（要再进就重新调用 session_worktree）；附加检出被删只从记录里
+  // 摘掉——它们不影响 cwd，也不需要通知模型。
   const missingNotices = new Map<string, string>()
   const retireMissingWorktree = async (agent: AgentLike | undefined): Promise<void> => {
     const session = agent?.session
@@ -144,28 +155,33 @@ export function apply(ctx: Context): void {
     if (session === undefined || session === null || sessionId === '') return
     const record = runtime.worktreeOf(sessionId)
     if (record === undefined) return
-    if (existsSync(record.path)) {
-      const extras = record.extras.filter(extra => existsSync(extra.path))
-      if (extras.length === record.extras.length) return
-      runtime.setWorktree(sessionId, { ...record, extras })
+    const extras = record.extras.filter(extra => existsSync(extra.path))
+    const livePrimary = record.primary !== null && existsSync(record.primary.path)
+    if (livePrimary && extras.length === record.extras.length) return
+    if (record.primary !== null && !livePrimary) {
+      const workingDirectory = ctx.get('workingDirectory') as {
+        set?: (agent: unknown, path: string, signal?: AbortSignal) => Promise<unknown>
+      } | undefined
+      try {
+        await workingDirectory?.set?.(agent, record.primary.source)
+      } catch (error) {
+        note('worktree 检出消失后切回源目录', error)
+      }
+      runtime.setWorktree(sessionId, extras.length === 0 ? null : {
+        primary: null,
+        createdAt: record.createdAt,
+        extras,
+      })
       runtime.refresh(session)
+      missingNotices.set(
+        sessionId,
+        `worktree 已退出：主检出 ${record.primary.path}（分支 ${record.primary.branch}）不存在了，会话已切回源目录 ${record.primary.source}；需要时重新调用 session_worktree 创建。`,
+      )
+      note('worktree 检出消失', new Error(record.primary.path))
       return
     }
-    const workingDirectory = ctx.get('workingDirectory') as {
-      set?: (agent: unknown, path: string, signal?: AbortSignal) => Promise<unknown>
-    } | undefined
-    try {
-      await workingDirectory?.set?.(agent, record.source)
-    } catch (error) {
-      note('worktree 检出消失后切回源目录', error)
-    }
-    runtime.setWorktree(sessionId, null)
+    runtime.setWorktree(sessionId, extras.length === 0 && !livePrimary ? null : { ...record, extras })
     runtime.refresh(session)
-    missingNotices.set(
-      sessionId,
-      `worktree 已退出：检出 ${record.path}（分支 ${record.branch}）不存在了，会话已切回源目录 ${record.source}；需要时重新调用 session_worktree 创建。`,
-    )
-    note('worktree 检出消失', new Error(record.path))
   }
 
   // 会话工具：跨会话召回（只读）与跨工作区/工作组创建。`tools` 是基础组合的必需
@@ -257,8 +273,10 @@ export function apply(ctx: Context): void {
       const sessionId = typeof target.id === 'string' ? target.id : ''
       const notice = sessionId === '' ? undefined : missingNotices.get(sessionId)
       if (notice !== undefined) {
-        // 重新进入 worktree 后提示自动消失；没再进就一直留这一行。
-        if (runtime.worktreeOf(sessionId) === undefined) parts.push(notice)
+        // 重新有了主检出后提示自动消失；没再进就一直留这一行——只剩附加检出（记录还在、
+        // primary 为 null）同样算没再进：cwd 已经回到源目录，模型得知道。
+        const record = runtime.worktreeOf(sessionId)
+        if (record === undefined || record.primary === null) parts.push(notice)
         else missingNotices.delete(sessionId)
       }
       return parts.filter(part => part !== '').join('\n\n')

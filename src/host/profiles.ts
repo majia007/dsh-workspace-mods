@@ -41,31 +41,30 @@ export interface WorkspaceProfile {
   readonly extras: readonly WorkspaceExtra[]
 }
 
-/** 一条附加检出（多选时为其余仓库建的 worktree）。 */
-export interface WorkspaceWorktreeExtra {
+/** 一条检出（主检出或附加检出）：检出目录、分支名、源目录。 */
+export interface WorkspaceWorktreeCheckout {
   /** 检出目录（绝对路径）。 */
   readonly path: string
-  /** 分支名（与主检出同名）。 */
+  /** 该源目录上检出的分支名；不同源目录可以不同（server 用 `dev/`、admin 用 `feature/`）。 */
   readonly branch: string
-  /** 源目录：绑定工作组里被选中的那条。 */
+  /** 源目录：绑定工作组/会话工作区里被选中的那条（退出时回到这里）。 */
   readonly source: string
 }
 
-/** 一条 worktree 记录：会话迁到哪、从哪来、什么时候建的。 */
+/**
+ * 一条 worktree 记录：主检出（会话 cwd 所在，可空）+ 附加检出。
+ *
+ * 只有**主目录**（绑定工作组时是组主目录，未绑定时是会话工作区/工作目录）的检出会把
+ * 会话 cwd 切进检出；其余源目录的检出只登记为附加项——它们进可写根与 `@` 补全，但
+ * 不动 cwd，所以宿主的「工作目录变了」通知与根 `AGENTS.md` 重发只在主目录切换时发生。
+ */
 export interface WorkspaceWorktreeRecord {
-  /** 主检出：会话工作目录切到的那一个。 */
-  readonly path: string
-  /** 分支名（与检出目录名一致）。 */
-  readonly branch: string
-  /** 源目录：绑定工作组里被选中的那条（迁回时回到这里）。 */
-  readonly source: string
+  /** 主检出：会话工作目录切过去的那一个；只登记了附加检出（cwd 未动）时为 null。 */
+  readonly primary: WorkspaceWorktreeCheckout | null
   /** 创建时间（ISO）；只用于展示与诊断。 */
   readonly createdAt: string
-  /**
-   * 多选时其余仓库的检出。会话 cwd 只在主检出里，但这些目录登记为可写根并进 `@`
-   * 补全——跨仓库改动要走它们。
-   */
-  readonly extras: readonly WorkspaceWorktreeExtra[]
+  /** 其余源目录的检出：可写根、`@` 补全与工作组说明都按它们展开，但 cwd 不跟着走。 */
+  readonly extras: readonly WorkspaceWorktreeCheckout[]
 }
 
 /** 持久化状态；`sessions` 是会话 → 工作组的显式绑定。 */
@@ -284,8 +283,25 @@ export function normalizeProfileState(raw: unknown, platform: NodeJS.Platform = 
 }
 
 /**
- * 还原 worktree 记录：字段不完整或路径不是绝对路径的整条丢弃（坏记录不该让面板报错，
+ * 还原一条检出：字段不完整或路径不是绝对路径的整条丢弃（坏记录不该让面板报错，
  * 也不该让它显示一个不存在的检出）。
+ * @param value - 文件里的检出对象。
+ * @param platform - 可注入平台。
+ * @returns 归一化后的检出，或 `undefined`（丢掉）。
+ */
+function normalizeCheckout(value: unknown, platform: NodeJS.Platform): WorkspaceWorktreeCheckout | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const item = value as Record<string, unknown>
+  const path = typeof item['path'] === 'string' ? item['path'].trim() : ''
+  const branch = typeof item['branch'] === 'string' ? item['branch'].trim() : ''
+  const sourceDir = typeof item['source'] === 'string' ? item['source'].trim() : ''
+  if (!isAbsolutePath(path, platform) || !isAbsolutePath(sourceDir, platform) || branch === '') return undefined
+  return { path, branch, source: sourceDir }
+}
+
+/**
+ * 还原 worktree 记录：主检出可空（只登记了附加检出），旧版本把主检出写在顶层
+ * `path`/`branch`/`source`，这里按同一形状读入并升级。
  * @param raw - 文件里的 `worktrees` 段。
  * @param platform - 可注入平台。
  * @returns 归一化后的记录表。
@@ -294,25 +310,17 @@ function normalizeWorktrees(raw: unknown, platform: NodeJS.Platform): Record<str
   const source = typeof raw === 'object' && raw !== null ? raw as Record<string, unknown> : {}
   const worktrees: Record<string, WorkspaceWorktreeRecord> = {}
   for (const [sessionId, value] of Object.entries(source)) {
-    if (typeof value !== 'object' || value === null) continue
+    if (sessionId === '' || typeof value !== 'object' || value === null) continue
     const item = value as Record<string, unknown>
-    const path = typeof item['path'] === 'string' ? item['path'].trim() : ''
-    const branch = typeof item['branch'] === 'string' ? item['branch'].trim() : ''
-    const sourceDir = typeof item['source'] === 'string' ? item['source'].trim() : ''
-    if (sessionId === '' || !isAbsolutePath(path, platform) || !isAbsolutePath(sourceDir, platform)) continue
-    if (branch === '') continue
     const createdAt = typeof item['createdAt'] === 'string' ? item['createdAt'] : ''
-    const extras: WorkspaceWorktreeExtra[] = []
+    const primary = 'primary' in item ? normalizeCheckout(item['primary'], platform) ?? null : normalizeCheckout(item, platform) ?? null
+    const extras: WorkspaceWorktreeCheckout[] = []
     for (const rawExtra of Array.isArray(item['extras']) ? item['extras'] : []) {
-      if (typeof rawExtra !== 'object' || rawExtra === null) continue
-      const extra = rawExtra as Record<string, unknown>
-      const extraPath = typeof extra['path'] === 'string' ? extra['path'].trim() : ''
-      const extraSource = typeof extra['source'] === 'string' ? extra['source'].trim() : ''
-      const extraBranch = typeof extra['branch'] === 'string' ? extra['branch'].trim() : ''
-      if (!isAbsolutePath(extraPath, platform) || !isAbsolutePath(extraSource, platform) || extraBranch === '') continue
-      extras.push({ path: extraPath, branch: extraBranch, source: extraSource })
+      const extra = normalizeCheckout(rawExtra, platform)
+      if (extra !== undefined) extras.push(extra)
     }
-    worktrees[sessionId] = { path, branch, source: sourceDir, createdAt, extras }
+    if (primary === null && extras.length === 0) continue
+    worktrees[sessionId] = { primary, createdAt, extras }
   }
   return worktrees
 }

@@ -239,4 +239,33 @@ test('worktree 记录：字段不完整的整条丢弃，合法记录原样保�
   }, WIN)
   assert.deepEqual(Object.keys(state.worktrees).sort(), ['s1', 's4'])
   assert.equal(state.worktrees['s4'].createdAt, '2026-01-01T00:00:00.000Z')
+  assert.deepEqual(state.worktrees['s4'].primary, { path: 'D:\\work\\a', branch: 'fix', source: 'D:\\work\\a' })
+  assert.deepEqual(state.worktrees['s4'].extras, [])
+})
+
+test('worktree 记录：支持 primary 为 null 的纯附加检出，并丢弃全空或坏项', () => {
+  const state = normalizeProfileState({
+    profiles: [],
+    sessions: {},
+    worktrees: {
+      's-extras-only': {
+        primary: null,
+        createdAt: '2026-02-01T00:00:00.000Z',
+        extras: [
+          { path: 'D:\\work\\api\\.worktrees\\dev', branch: 'dev', source: 'D:\\work\\api' },
+          { path: 'relative\\bad', branch: 'dev', source: 'D:\\work\\bad' },
+        ],
+      },
+      's-empty': { primary: null, createdAt: '', extras: [] },
+      's-new-primary': {
+        primary: { path: 'D:\\work\\app\\.worktrees\\fix', branch: 'fix', source: 'D:\\work\\app' },
+        createdAt: '',
+        extras: [],
+      },
+    },
+  }, WIN)
+  assert.deepEqual(Object.keys(state.worktrees).sort(), ['s-extras-only', 's-new-primary'])
+  assert.equal(state.worktrees['s-extras-only'].primary, null)
+  assert.equal(state.worktrees['s-extras-only'].extras.length, 1)
+  assert.equal(state.worktrees['s-new-primary'].primary.branch, 'fix')
 })
