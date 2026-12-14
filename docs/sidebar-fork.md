@@ -1,6 +1,6 @@
 # 侧栏浏览区 fork（模块文档）
 
-范围：`src/client/index.ts`、`src/client/{rows,tree,stores,drafts,aborts,contract,vendor}/`、`src/client/WorkspacePicker.tsx`、`src/client/WorkspacePicker.module.css`、`src/client/path-suffix.ts`、`src/activity.ts`、`src/host/activity.ts`、`upstream.json`、`scripts/upstream-check.mjs`、`tests/{group-status,session-recency,drafts,aborts}.test.mjs`。全局约定、构建、样式与模块表见 `../AGENTS.md`；工作组见 `workgroups.md`。
+范围：`src/client/index.ts`、`src/client/{rows,tree,stores,drafts,aborts,contract,vendor}/`、`src/client/width-preference.ts`、`src/client/WorkspacePicker.tsx`、`src/client/WorkspacePicker.module.css`、`src/client/path-suffix.ts`、`src/activity.ts`、`src/host/activity.ts`、`upstream.json`、`scripts/upstream-check.mjs`、`tests/{group-status,session-recency,drafts,aborts,sidebar-width}.test.mjs`。全局约定、构建、样式与模块表见 `../AGENTS.md`；工作组见 `workgroups.md`。
 
 把宿主 `sidebar.workspaces` 槽的注册项**就地替换**成上游 `ui-workspace` 浏览区的 fork，并补十七处行为改动。`rows/` 五文件必须与上游保持 1:1 结构（方便 diff 与跟进），不按域重拆、不重命名；任何新增行为改动要同步下面的清单。
 
@@ -20,7 +20,7 @@
 10. 标题栏不再常驻搜索按钮：全文本会话搜索只由折叠成图标栏时的放大镜打开；宿主的 `session.search` 快捷键（Ctrl+K）改为聚焦常驻名称筛选框（宽态直接聚焦，图标栏/收起态先展开再聚焦，不一并打开搜索）。动作簇按钮之间不再留 gap，各自保留 28px 命中框。
 11. 动作簇最左新增「折叠全部」按钮：一键把全部工作区、工作组与未分组组收成行（`groupExpansion` 逐键写显式 false，折叠意图跨重载保留），并清掉各组抬高的会话水位——与点工作区行折叠同口径，重新展开回到基础条数（注意力必显项仍会自己抬高）；折叠后把浏览区列表滚回顶部（组多时折叠完列表仍可能高于一屏，停在原处会看到收起后的中间一段）。
 12. 空白会话若已有钉住的标题（插件在空白会话里钉的名字，如「运行 /xxx」），占位行直接显示该标题，不再等第一个 turn 才露出名字；`blank` 位本身仍只由 `turn/start` 清除，这一条只改显示。
-13. 工作组行有了与工作区行同款的「...」菜单（宿主 `contextMenu.button` 触发器 + 共享覆盖层，自注册目标族 `workgroup`）：「编辑工作组…」把原来的行内铅笔按钮收进菜单，另加「按时间归档…」；工作区行菜单里也多一条同款「按时间归档…」（宿主 `workspace` 目标族 `order: 200`，夹在重命名与宿主「归档所有会话」250 之间；两条并存是不同能力：宿主那条一次归档全部、点了即执行且任一在跑就整批拒绝，本插件这条按天数阈值筛选、先列候选再逐条执行）。归档判定在客户端（行时间同一口径）、执行在 Host，机制见 `quick-archive.md`。
+13. 工作组行有了与工作区行同款的「...」菜单（宿主 `contextMenu.button` 触发器 + 共享覆盖层，自注册目标族 `workgroup`）：「编辑工作组…」把原来的行内铅笔按钮收进菜单，另加「按时间归档…」；工作区行菜单里也多一条同款「按时间归档…」（宿主 `workspace` 目标族 `order: 200`，0.3.0 起夹在重命名与宿主「归档所有会话」250 之间、两条并存是不同能力（0.2.2 没有宿主那条，夹在重命名与删除工作区之间）：宿主那条一次归档全部、点了即执行且任一在跑就整批拒绝，本插件这条按天数阈值筛选、先列候选再逐条执行）。归档判定在客户端（行时间同一口径）、执行在 Host，机制见 `quick-archive.md`。
 14. 标题栏把「添加工作区」「配置工作组」与整栏「按时间归档…」收进一个「管理项目」菜单（齿轮图标，动作簇最右；图标栏里也只有这一枚）：菜单三行依次是添加工作区（有目录选择流程时才出现，行尾带快捷键）、配置工作组、分隔线后的按时间归档…。按时间归档的范围是整个侧栏——所有工作区、工作组绑定与未分组成员（判定口径与行菜单一致，不设条数上限），机制见 `quick-archive.md`。
 15. 每组默认画出的会话条数与「自动折叠早于 N 小时」改为可在组合包详情页配置（`plugins.bundle.config`，key 是包名）：超出条数、或行时间早于阈值且没有注意力标记的行，都收进同一个「展开其余 N 个会话」；点开后按同一条水位放出，不是归档。默认 5 条、不按时间折叠，与上游一致；运行中/等用户/有草稿/当前/被要求露出/异常中止/未读完成的行不受时间阈值影响。机制、数据与真机核对见 `display-config.md`。
 16. 组行（工作区/工作组/未分组）有未读完成或异常中止徽标时多一枚「已读」文本按钮（徽标同款空心胶囊：灰边灰字，悬停填底；排在行操作最前，随行悬停与「...」、新建会话一起出现），点一次清掉本组两类通知：异常中止进第 7 条的本机已读记录，已完成未读另有一份按行时间记的本机已读记录（同一会话下次跑完行时间推进后重新亮起）。待答不算通知，不在清除范围；不写宿主阅读状态，与第 7 条同为「只记本机浏览器」。机制见「组行一键已读」。
@@ -136,6 +136,15 @@
 - **未分组不受影响**：它只在有可见散会话时由 `deriveGroups` 建出来，从来不会是空组。
 - **切过滤值同时换 `AnimatedRows` 的 `resetKey`**（`viewResetKey`）：整行消失不该播位移动画，与归档过滤切换同口径。
 
+## 侧栏宽度：两个存档的取值顺序
+
+侧栏拖出来的宽度有两个存档：宿主 0.3.0 自己写 `dsh.layout.widths`（`ui-layout` 的 `saveLayoutWidths`，形状 `{ sidebar, rightbar }`，store 创建时恢复），本插件写 `dsh-workspace-sidebar:sidebar-width`（0.2.2 没有官方持久化，它是唯一真源）。挂载恢复时按 `width-preference.ts` 的顺序取值：**官方键优先、插件键兜底**，两处都没有合法正数就不动。
+
+- **为什么官方优先**：插件被禁用/卸载期间用户拖过宽度时只有官方键在前进，此时拿旧插件键写回 store 会把用户更新的宽度覆盖掉。官方键不是正数（0.3.0 折叠会把它写成 0，宿主恢复时按默认宽度处理）或 JSON 坏掉时按「没有」处理，回落插件键。
+- **为什么插件键照写、挂载时还对齐一次**：折叠后官方键是 0，下一次启动只能靠插件键恢复宽度；挂载时把最终采用的正数宽度（`setSidebar` 被 clamp 之后的读数）同步写回插件键，插件键才不会停在「禁用前的旧值」。
+- **两版都保留折叠/重开的拦截**：0.3.0 虽然持久化宽度，`toggleSidebar` 重开仍写回契约默认值（checkout 的 `packages/client/ui-layout/src/client/stores.ts`），所以「收起只记关着、重开后第一个正向宽度换回记住的宽度」这段逻辑两版都需要，不能因为「官方已经持久化」而删掉。
+- 取值是纯函数，`tests/sidebar-width.test.mjs` 直读；宿主改存档键或形状时按 checkout 复核。
+
 ## 滚动归属：只有列表滚
 
 宿主的侧栏导航区（`.scrollArea`，`overflow-y: auto` + `container-type: scroll-state`）是**整列**的滚动体：品牌、新会话、面板入口（插件/自动化任务/…）、工作区标题都在它的内容里。上游的交接设计是「导航先滚、滚到底再让列表滚」——列表用 `@container scroll-state(scrollable: bottom)` 在导航还能滚时把 `overflow-y` 关掉，滚到底再交还。这套在长列表上有两个可见问题：整条侧栏跟着上下移动；`overflow-y` 翻转时 `scrollTop` 被夹回 0，往回滚的瞬间跳回顶部。
@@ -167,7 +176,8 @@
 
 | 文件 | 职责 |
 |---|---|
-| `src/client/index.ts` | 换组件 + nudge + 错误边界回退 + locale 命名空间 `workspace-sidebar`（`ctx.locale.bind` 活翻译）+ 侧栏宽度持久化（经 `root` 槽 entry 的 layout store 读写；宽度 0=折叠不持久化，收起后重开来回记住的宽度——宿主重开会把宽度写回契约默认值，不能当普通变化记录）+ `ctx.inject(['sessions'])` 装分叉继承（`profiles/fork-inherit.ts`，机制见 `workgroups.md`）+ 菜单贡献（工作区行 `order: 200` 的「按时间归档…」、自注册目标族 `workgroup` 的编辑/归档两条）与两个菜单图标键 |
+| `src/client/index.ts` | 换组件 + nudge + 错误边界回退 + locale 命名空间 `workspace-sidebar`（`ctx.locale.bind` 活翻译）+ 侧栏宽度持久化（经 `root` 槽 entry 的 layout store 读写；取值官方存档 `dsh.layout.widths` 优先、插件键兜底，见 `width-preference.ts` 与「侧栏宽度」条；宽度 0=折叠不持久化，收起后重开来回记住的宽度——宿主重开会把宽度写回契约默认值，不能当普通变化记录）+ `ctx.inject(['sessions'])` 装分叉继承（`profiles/fork-inherit.ts`，机制见 `workgroups.md`）+ 菜单贡献（工作区行 `order: 200` 的「按时间归档…」、自注册目标族 `workgroup` 的编辑/归档两条）与两个菜单图标键 |
+| `src/client/width-preference.ts` | 侧栏宽度取值顺序（纯函数）：0.3.0 官方存档优先、插件键兜底（插件被禁用期间只有官方键在前进）；`tests/sidebar-width.test.mjs` 直读 |
 | `src/client/rows/WorkspaceBrowser.tsx` | fork 主组件（浏览区）；视图选项菜单（`ViewOptionsMenu`：分组/排序/归档过滤/空项目过滤）与「隐藏空项目」在派生前的项目过滤（`dropEmptyProjectGroups`）；悬停冻结排序；异常中止与已完成两份本机已读记录的写入口（组行一键已读）；`useAvailableHeight` 让列表成为唯一滚动体；会话模式传 `sessionWorkspace`/`sessionTitleOf` 给工作组对话框；`archiveSessionsOf` 给快速归档算成员与最后活动时间（排除已归档；`all` 取三份名单的并集）；标题栏「管理项目」菜单（`ManageMenu`）；挂载 `ArchiveDialog` |
 | `src/client/rows/Rows.tsx` | 工作区行/会话行（待答 chip「待回答/待审批/计划待审」、折叠组转圈/后台图标与计数徽标、行首异常中止红点与角标、工作组行图标、「...」菜单触发器/右键目标、组行「已读」文本按钮（空心灰边胶囊）） |
 | `src/client/tree.ts` | 树派生（分组/排序/搜索，含工作组组 `profileGroupKey()`/`owningGroupKeyWithProfiles()`）+ `sessionUpdatedAt()`（行时间唯一口径）+ `sessionAbortOf()` 与已读过滤 + `newestGroupRecency()`（组间名次只按本组自己的行）+ `dropEmptyProjectGroups()`（空项目过滤，调用方给行可见性）+ 悬停冻结快照 + `GroupStatusSummary`（含两类已读条目） |
@@ -217,11 +227,11 @@
 - 折叠全部 + 会话水位（已实测）：先点某组的「展开其余 N 个会话」把水位抬高，再点「折叠全部」，重新展开该组应回到默认条数（默认 5）+ 同一个「展开其余 N 个会话」（抬高的水位随折叠一起丢，与点行折叠一致）；折叠前把列表滚到中段再点，`[data-sidebar-list-area]` 的 `scrollTop` 应回到 0。
 - `session.search`（已实测，直接调 `requestSearch` 座位）：请求后焦点落到 `.dsws-filterInput`，`.dsws-searchSlot` 不出现、动作簇不收起；若当时全文本搜索开着，先收起搜索并清空查询（列表回到工作区树），再聚焦筛选框——请求只驱动聚焦，不打开全文本搜索。
 - 图标栏搜索（已实测）：收起侧栏后点 rail 的放大镜，侧栏展开、搜索框挂载并接住焦点（这条入口走组件本地状态，不经过 `session.search`）。
-- 侧栏宽度（已实测）：拖宽后折叠→展开回到记住的宽度，`dsh-workspace-sidebar:sidebar-width` 不被默认值覆盖；重载/重启按存档恢复。
+- 侧栏宽度（已实测）：拖宽后折叠→展开回到记住的宽度，`dsh-workspace-sidebar:sidebar-width` 不被默认值覆盖；重载/重启按存档恢复。0.3.0 上以官方存档 `dsh.layout.widths` 为准（插件禁用期间拖拽后的新值不被旧插件键覆盖），挂载时把最终采用的正数宽度同步写回插件键，防止随后未拖拽直接折叠重启时丢失。
 - 滚动归属（已实测）：`.dsws-root` 的行内 `max-height` 是量出来的可用高度（例：871px），宿主导航滚区 `.scrollArea` 的 `scrollHeight === clientHeight`（强行写 `scrollTop` 会被夹回 0），`[data-sidebar-list-area]` 的 `overflow-y` 恒为 `auto`，`scrollTop` 可停在任意位置且回顶不重置。
 - 空白会话已钉标题（待真机核对）：插件在空白会话上钉标题后，占位行标题文本应为该标题而不是「新会话」，行上仍没有时间与操作条（`blank` 位未变）。`dsh-skill-mcp-command-manager` 现在会补一对空 turn，触发命令后会话不再空白，不能用它验这条；宿主内置命令不钉标题，行仍显示「新会话」。
 - 行时间不计 inbox 排队（待真机核对）：在绑定了工作组、已聊过的会话上，用 `set_plugin` 把本插件关→开（`application: applied`），侧栏行的相对时间不得变成「刚刚」。`dsh-skill-mcp-command-manager` 会在这时往会话里注入一条「命令命名已按工作组重新锚定」——日志尾部出现 `agent/inbox/spliced`（`data.inserted[0].source.kind === 'smcm-command-anchors'`），投影跳过该事件。宿主侧升到 v5 后旧 checkpoint 失效：重载后热会话按新口径重折，冷会话在被读到前回退 `updatedAt`（宿主最后一次人类 prompt 时间，不是此刻）。
 - 行时间不计设置切换（待真机核对）：打开一个聊完的旧会话，不发消息切换模型、权限预设或沙箱模式，行时间与排序不得变，更不得刷成「刚刚」。重载本插件 Host 行（`set_plugin` 关→开，`application: applied`）后旧 checkpoint 按 v7 重折，行时间应回落到最后一条真实事件（如 `turn/end`）的时刻；连点切换几次再看，行时间仍停在该时刻；在该会话发送一条消息，行时间应立即变（不等回复落盘）。
 - 组行「已读」按钮（待真机核对）：有未读完成/异常中止徽标的组行，徽标右侧出现「已读」文本按钮（空心灰边胶囊，悬停填底并加深；`aria-label` 以可见文字「已读」开头（后接「一键清除本组通知」），只在行悬停或菜单打开时出现，和「...」、新建会话同组）；点一次两类徽标同时消失、组内会话行的绿点/红点同步消失，`dsh-workspace-sidebar:seen-completions` 出现该组会话条目、异常中止同时进 `dsh-workspace-sidebar:seen-aborts`；只有待答徽标时没有这枚按钮；该会话再跑完一轮，徽标按新行时间重现。
-- 工作组行的「...」菜单与按时间归档（待真机核对）：工作组行右侧与工作区行同款的省略号按钮，菜单含「编辑工作组…」「按时间归档…」；右键该行打开同一个菜单。打开时该行带 `.dsws-menuOpen`（opener 命中本行），同类目标的另一行不亮。工作区行菜单里另有一条宿主自带的「归档所有会话」，两条并存是不同能力（见 `quick-archive.md`「菜单」节）。归档弹窗与判定口径的核对步骤见 `quick-archive.md`「真机核对」。
+- 工作组行的「...」菜单与按时间归档（待真机核对）：工作组行右侧与工作区行同款的省略号按钮，菜单含「编辑工作组…」「按时间归档…」；右键该行打开同一个菜单。打开时该行带 `.dsws-menuOpen`（opener 命中本行），同类目标的另一行不亮。0.3.0 上工作区行菜单里另有一条宿主自带的「归档所有会话」，两条并存是不同能力（见 `quick-archive.md`「菜单」节）。归档弹窗与判定口径的核对步骤见 `quick-archive.md`「真机核对」。
 - 空项目过滤（待真机核对）：勾上视图选项 →「隐藏空项目」后，没有可见会话的工作区/工作组行从树里消失（`.dsws-root` 里 `.dsws-groupSection` 数量下降），菜单里该行右侧出现勾；在筛选框输入这个项目的名字（或它唯一的归档会话名），该行以同一形态重新出现（按名字命中时整行带出，不再被过滤）；清空筛选后它又消失。`localStorage['dsh-workspace-sidebar:hide-empty-projects']` 为 `'1'`，重载后仍保持；取消勾选时该键被删除。

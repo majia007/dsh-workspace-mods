@@ -158,6 +158,7 @@ import { runWorktreeAction } from './profiles/api.ts'
 import { installPendingPromptTrigger } from './profiles/worktree-pending.ts'
 import { installStartInheritance, readMainSelectionSessionId } from './profiles/start-inherit.ts'
 import { samePath } from './profiles/paths.ts'
+import { preferredSidebarWidth } from './width-preference.ts'
 import { bindProfileSession, ensureProfilesLoaded, openProfiles, profileRootOf, refreshProfilesQuietly, sessionProfileOf } from './profiles/ui.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import type { OpenWorkspace } from './contract/slots.ts'
@@ -533,6 +534,8 @@ export function apply(ctx: Context): void {
 
 /** Browser-storage key holding the last expanded sidebar width. */
 const SIDEBAR_WIDTH_KEY = 'dsh-workspace-sidebar:sidebar-width'
+/** 宿主 0.3.0 的宽度存档键（`ui-layout` 的 `LAYOUT_WIDTHS_STORAGE_KEY`，形状 `{ sidebar, rightbar }`）。 */
+const LAYOUT_WIDTHS_KEY = 'dsh.layout.widths'
 
 /** The frame registration's singleton layout store instance, once it exists. */
 interface LayoutInstance {
@@ -544,11 +547,14 @@ interface LayoutInstance {
 /**
  * Remember the expanded sidebar width across app restarts.
  *
- * The frame's layout store is deliberately transient (closing the sidebar
- * forgets its drag width and reopens at the contract default). This keeps the
- * drag width in browser storage and re-applies it on the next start. A
- * collapsed sidebar (width 0) is never persisted, so a restart still opens
- * expanded unless the user left it open.
+ * The frame's layout store drops the drag width on close and reopens at the
+ * contract default (0.3.0 also persists `dsh.layout.widths`, but a collapse
+ * writes 0 there, which its restore treats as "default"). This keeps the
+ * last expanded width in browser storage and restores it across restarts
+ * and collapse/reopen. Width 0 is never stored, and both versions start with
+ * the sidebar open, so a restart is exactly when the remembered width is
+ * reapplied; a plugin reload while the sidebar is closed only records the
+ * width and never reopens it.
  *
  * 收起后再打开是宿主的「忘掉拖拽宽度」路径：它把宽度写回契约默认值。若按普通
  * 变化记下来，一次折叠/展开就把存档覆盖成默认值——之后重载、重启都变窄。所以
@@ -586,17 +592,29 @@ function persistSidebarWidth(ctx: Context): () => void {
     if (!applied) {
       applied = true
       try {
-        const saved = Number(window.localStorage.getItem(SIDEBAR_WIDTH_KEY) ?? '')
-        if (Number.isFinite(saved) && saved > 0) {
+        // 两版宿主并存：0.3.0 自己持久化宽度（store 创建时已恢复），0.2.2 没有这层。
+        // 官方键优先——插件被禁用/卸载期间用户拖过宽度时只有官方键是新的，用插件键
+        // 会把用户更新的宽度覆盖掉。插件键继续写（0.2.2 的唯一真源）。
+        const pluginRaw = window.localStorage.getItem(SIDEBAR_WIDTH_KEY) ?? undefined
+        const saved = preferredSidebarWidth({
+          officialRaw: window.localStorage.getItem(LAYOUT_WIDTHS_KEY) ?? undefined,
+          pluginRaw,
+        })
+        if (saved !== undefined) {
           remembered = saved
           // 收起时只记宽度：插件重载不该替用户把侧栏展开。
-          if (!closed) {
+          if (!closed && last !== saved) {
             store.actions?.setSidebar?.(saved)
             const restored = read()
             if (restored !== undefined && restored > 0) {
               remembered = restored
               last = restored
             }
+          }
+          // 把最终采用的正数宽度同步到插件键：0.3.0 折叠会把官方键写成 0，不趁挂载
+          // 对齐时，之后未拖拽就折叠并重启会回落到禁用前的旧插件键或丢失宽度。
+          if (pluginRaw !== String(remembered)) {
+            window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(remembered))
           }
         } else if (last !== undefined && last > 0) {
           // First run with no stored width: capture the width the shell opened

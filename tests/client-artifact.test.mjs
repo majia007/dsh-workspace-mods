@@ -162,6 +162,9 @@ test('swaps the shipped workspace browser entry in place, keeping the safety net
 test('persists the sidebar width under the plugin storage key', () => {
   assert.match(bundle, /SIDEBAR_WIDTH_KEY = "dsh-workspace-sidebar:sidebar-width"/)
   assert.match(bundle, /localStorage\.getItem\(SIDEBAR_WIDTH_KEY\)/)
+  // 0.3.0 的官方宽度存档优先于插件键：键名写错不会报错，只会静默回落旧值。
+  assert.match(bundle, /LAYOUT_WIDTHS_KEY = "dsh\.layout\.widths"/)
+  assert.match(bundle, /localStorage\.getItem\(LAYOUT_WIDTHS_KEY\)/)
 })
 
 test('collapse all returns the list scroller to the top', () => {
