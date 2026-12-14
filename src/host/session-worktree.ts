@@ -1,17 +1,19 @@
 /**
- * 会话工具 `session_worktree`：把一个会话迁进 Git worktree，或切回源目录。
+ * 会话工具 `session_worktree`：把一个会话迁进某条源目录上已存在分支的
+ * Git worktree，或切回源目录。一次调用只负责一个源目录；要给多个仓库
+ * 建同分支检出，多调几次（首次进入成为会话工作目录，其后登记为附加检出）。
  *
- * 与 `session_create` 的 `worktree` 参数共用 `host/worktree.ts` 的同一个例程——两个入口
- * 只差「目标会话从哪来」：创建时是新会话，这里可以是调用方自己、也可以是任意主会话。
+ * 与 `session_create` 的 `worktree` 参数共用 `host/worktree.ts` 的进入例程——
+ * 工具只用已建分支、不建分支、不选基准；创建时是新会话，这里是已有会话。
  *
- * 迁移只改会话的工作目录投影，不改 header.cwd：会话仍属于源工作区，工作组绑定、侧栏
- * 行位置、可写根都按原规则继续生效。对运行中的其他会话拒绝（换目录会让在跑轮次的相对
- * 路径假设失效），对冷会话先恢复（与 `session_send` 同路径）。
+ * 迁移只改会话的工作目录投影，不改 header.cwd：会话仍属于源工作区，工作组绑定、
+ * 侧栏行位置都按原规则继续生效。对运行中的其他会话拒绝（换目录会让在跑轮次的
+ * 相对路径假设失效），对冷会话先恢复（与 `session_send` 同路径）。
  * @module host/session-worktree
  */
 import { fail } from './tool-errors.ts'
 import type { ToolDefinition, ToolExecution } from './recall/types.ts'
-import { worktreeExit, worktreeIntoMany, type WorktreeExitResult, type WorktreeHost, type WorktreeManyResult } from './worktree.ts'
+import { worktreeExit, worktreeInto, type WorktreeExitResult, type WorktreeHost, type WorktreeManyResult } from './worktree.ts'
 
 /** 工具返回：目标会话、动作、检出/源目录、分支与源仓库。 */
 export interface SessionWorktreeResult {
@@ -47,7 +49,7 @@ function readAction(value: unknown): 'enter' | 'exit' {
 // 描述只留 schema 表达不了的东西（规范见 docs/session-tools.md「工具定义描述规范」）：
 // 各参数的缺省与取值范围都在参数说明里，谁来跑 git 是实现，模型不需要知道。
 const DESCRIPTION = [
-  '在 Git worktree 与源目录之间切换会话的工作目录。',
+  '进入或创建 Git worktree 检出，或切回源目录。',
   '只改工作目录：不提交、不删除检出，工作区归属不变。',
 ].join('')
 
@@ -67,7 +69,7 @@ export function createSessionWorktreeTool(host: WorktreeHost): ToolDefinition<Se
         action: {
           type: 'string',
           enum: ['enter', 'exit'],
-          description: 'enter（默认）进入或创建工作树检出；exit 切回记录的源目录。',
+          description: 'enter（默认）进入一条源目录上已存在分支的检出；exit 切回记录的源目录。',
         },
         session_id: {
           type: 'string',
@@ -75,17 +77,14 @@ export function createSessionWorktreeTool(host: WorktreeHost): ToolDefinition<Se
         },
         source: {
           type: 'string',
-          description: '可用目录的绝对路径（绑定工作组时取工作组的目录，未绑定时取工作区目录）；省略时取该会话全部可用的 Git 仓库目录（工作组里每个仓库各一条，子仓库随父检出自动跟随）。',
+          description: '一条源目录的绝对路径（绑定工作组时取工作组的目录，未绑定时取工作区目录）；省略时取会话当前工作目录所在的那条。一次调用只负责一个目录，要给多个仓库建检出就多调几次。',
         },
         name: {
           type: 'string',
-          description: '分支名（也是检出目录名）；省略时自动生成。该分支已存在时直接检出它，已有检出时直接切回。',
-        },
-        from: {
-          type: 'string',
-          description: '基准：本地 commit、分支或 tag；省略使用源仓库的 HEAD。',
+          description: '原始分支名（不要预先 URL 编码，工具内统一编码成检出目录名）；分支须事先在该仓库存在，工具不建分支。检出在源仓库池目录中、已有检出时切回它；检出在池外或分支不存在时报错并不创建。首次进入成为会话工作目录，其后每次调用登记为附加检出（可写根与 @ 补全随之并入）。',
         },
       },
+      required: ['name'],
     },
     output: {
       schema: {
@@ -138,13 +137,14 @@ export function createSessionWorktreeTool(host: WorktreeHost): ToolDefinition<Se
       }
       const source = readText(args?.['source'], 'source')
       const name = readText(args?.['name'], 'name')
-      const from = readText(args?.['from'], 'from')
+      if (name === undefined) {
+        throw fail('enter 必须给出分支名（name）；分支须事先在目标仓库存在', 'SESSION_WORKTREE_INVALID_ARGS')
+      }
       let result: WorktreeManyResult
       try {
-        result = await worktreeIntoMany(host, sessionId, {
-          sources: source === undefined ? [] : [source],
-          ...name === undefined ? {} : { name },
-          ...from === undefined ? {} : { from },
+        result = await worktreeInto(host, sessionId, {
+          ...source === undefined ? {} : { source },
+          name,
         }, exec)
       } catch (error) {
         // 已带错误码的失败原样上抛；其余包装成 WORKTREE_FAILED 并保留原文。
@@ -153,9 +153,13 @@ export function createSessionWorktreeTool(host: WorktreeHost): ToolDefinition<Se
       }
       const primary = result.primary
       const notes = [
-        ...result.failures.map(failure => `${failure.source} 没建成：${failure.message}`),
+        ...result.failures.map(failure => failure.message),
         ...result.warnings,
       ]
+      // 回执按「是否成为主检出」分流：附加条目不动 cwd，别把它说成迁移。
+      const lead = result.becamePrimary === false
+        ? `已把源目录 ${primary.source} 的检出 ${primary.path} 登记为附加检出（分支 ${primary.branch}），会话工作目录仍在主检出。`
+        : `已把会话 ${sessionId} 迁到 worktree ${primary.path}（分支 ${primary.branch}，源仓库 ${primary.repositoryRoot}）。`
       return {
         action: 'enter',
         session_id: sessionId,
@@ -164,7 +168,7 @@ export function createSessionWorktreeTool(host: WorktreeHost): ToolDefinition<Se
         base_commit: primary.baseCommit,
         repository_root: primary.repositoryRoot,
         source: primary.source,
-        message: `已把会话 ${sessionId} 迁到 worktree ${primary.path}（分支 ${primary.branch}，源仓库 ${primary.repositoryRoot}）。`
+        message: lead
           + (notes.length === 0 ? '' : ` ${notes.join('；')}。`)
           + '会话的工作区归属与工作组绑定不变。',
       }

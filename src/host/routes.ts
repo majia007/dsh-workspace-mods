@@ -246,13 +246,13 @@ export function createRoutes(
                 ? payload['source'].trim()
                 : undefined
               const sources = listed.length > 0 ? listed : single === undefined ? [] : [single]
-              const name = typeof payload['name'] === 'string' && payload['name'].trim() !== ''
-                ? payload['name'].trim()
-                : undefined
-              const request: WorktreeManyRequest = {
-                sources,
-                ...name === undefined ? {} : { name },
+              const name = typeof payload['name'] === 'string' ? payload['name'].trim() : ''
+              if (name === '') {
+                const error = new Error('分支名不能为空：分支须事先在目标仓库存在，工具不建分支') as Error & { code?: string }
+                error.code = 'WORKTREE_INVALID_BRANCH'
+                throw error
               }
+              const request: WorktreeManyRequest = { sources, name }
               const result = await worktree.create(sessionId, request)
               // 部分成功也回 200：失败明细随快照一起带回，客户端提示「N 个仓库没建成」。
               sendJson(response, 200, {

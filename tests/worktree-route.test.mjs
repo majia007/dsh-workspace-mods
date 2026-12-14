@@ -108,7 +108,7 @@ test("worktree restore 转给装配层；业务失败回 400 + 错误码", async
     },
   }))
   const failed = fakeResponse()
-  await failing.handleProfiles(post({ action: 'worktree', op: 'create', sessionId: 's1', source: 'D:/repo' }), failed)
+  await failing.handleProfiles(post({ action: 'worktree', op: 'create', sessionId: 's1', source: 'D:/repo', name: 'wt-1' }), failed)
   assert.equal(failed.out.status, 400)
   assert.deepEqual(JSON.parse(failed.out.body), { ok: false, error: '目标会话正在运行', code: 'WORKTREE_TARGET_BUSY' })
 })

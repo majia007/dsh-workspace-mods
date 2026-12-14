@@ -35,36 +35,59 @@ function sameDirectory(left: string, right: string): boolean {
   return insideDirectory(left, right) && insideDirectory(right, left)
 }
 
+/** 映射键：分隔符归一，win32 才忽略大小写（posix 大小写敏感，不能整体小写）。 */
+function sourceKey(path: string): string {
+  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '')
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+}
+
 /**
  * 渲染一份配置的模型可见文本。
  *
  * 已绑定就总有内容：别名表本身就是要告诉模型的信息（含会话自己那条目录），
  * 不因目录都落在工作目录下而省略。
+ *
+ * `effective` 是「源目录 → 会话实际应操作的检出目录」映射（worktree 记录）：
+ * 命中的行直接指向检出并标注源，按别名展开路径即落在检出上，不会写回源目录。
  * @param profile - 命中当前会话的配置。
  * @param cwd - 会话当前工作目录；拿不到时不标「当前工作目录」、解析纪律也不提相对路径。
+ * @param effective - 源目录到检出目录的对应（无记录时为空）。
  * @returns 注入文本。
  */
-export function renderProfileContext(profile: WorkspaceProfile, cwd?: string): string {
+export function renderProfileContext(
+  profile: WorkspaceProfile,
+  cwd?: string,
+  effective: ReadonlyArray<{ readonly source: string; readonly path: string }> = [],
+): string {
   const dirs = [
     { alias: profile.rootAlias, path: profile.root },
     ...profile.extras.map(extra => ({ alias: extra.alias, path: extra.path })),
   ]
+  const bySource = new Map(effective.map(entry => [sourceKey(entry.source), entry.path]))
+  const resolved = dirs.map(dir => {
+    const path = bySource.get(sourceKey(dir.path)) ?? dir.path
+    return { alias: dir.alias, path, source: path === dir.path ? undefined : dir.path }
+  })
   // 标题固定叫「工作组」：叫「工作区」会与宿主的单目录工作区同名（模型会把工作组名填进
   // session_create 的 workspace）；不写目录数量，单目录的工作组（会话 cd 到工作组外）也成立。
   const header = `工作组「${profile.name}」的目录`
   const lines = [
     cwd === undefined ? `${header}：` : `${header}（当前工作目录：${cwd}）：`,
-    ...dirs.map(dir => {
+    ...resolved.map(dir => {
       const current = cwd !== undefined && sameDirectory(dir.path, cwd)
-      // worktree 会话的 cwd 落在源仓库之下：标出「在其下」，避免模型以为自己不在任何
-      // 工作组的目录里（worktree 检出不在目录表上，只标相等会漏掉这一层归属）。
-      const below = !current && cwd !== undefined && insideDirectory(cwd, dir.path)
-      const mark = current ? '（当前工作目录）' : below ? '（当前工作目录在其下）' : ''
+      // 未被检出覆盖的源目录行：cwd 落在其下时标「在其下」，避免模型以为自己不在任何
+      // 工作组的目录里（手动 cd 进源仓库子目录的情形）。
+      const below = !current && cwd !== undefined && dir.source === undefined && insideDirectory(cwd, dir.path)
+      const marks: string[] = []
+      if (current) marks.push('当前工作目录')
+      else if (below) marks.push('当前工作目录在其下')
+      if (dir.source !== undefined) marks.push(`源 ${dir.source}`)
+      const mark = marks.length === 0 ? '' : `（${marks.join('；')}）`
       return `- ${dir.alias} → ${dir.path}${mark}`
     }),
   ]
   // 解析纪律只针对需要展开绝对路径的目录：全都在工作目录下时这句话没有约束对象。
-  const hasOutside = cwd === undefined || dirs.some(dir => !insideDirectory(dir.path, cwd))
+  const hasOutside = cwd === undefined || resolved.some(dir => !insideDirectory(dir.path, cwd))
   if (hasOutside) {
     lines.push(cwd === undefined
       ? '提到这些目录时按别名对应到绝对路径，引用一律使用绝对路径，不要猜测未列出的路径。'

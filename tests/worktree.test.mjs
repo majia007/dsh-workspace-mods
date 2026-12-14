@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { renderWorktreeContext, resolveWorktreeTarget, worktreeExit, worktreeInfo, worktreeIntoMany, worktreeReclaim, worktreeRestore } from '../src/host/worktree.ts'
+import { renderWorktreeContext, resolveWorktreeTarget, worktreeExit, worktreeInfo, worktreeInto, worktreeIntoMany, worktreeReclaim, worktreeRestore } from '../src/host/worktree.ts'
 import { createSessionWorktreeTool } from '../src/host/session-worktree.ts'
 import { createSessionCreateTool } from '../src/host/session-create.ts'
 import { assertHostOutputSchema } from './host-schema.mjs'
@@ -36,10 +36,14 @@ function git(cwd, args) {
   ).trim()
 }
 
-/** 建一个有初始提交的仓库（worktree 需要至少一个 commit）。 */
+/** 测试里常用的已存在分支（工具只用已建分支，须事先存在）。 */
+const PRE_BRANCHES = ['dev', 'dev2', 'fix-login', 'wt-1', 'wt-ok', 'wt-ws', 'wt-bare', 'wt-archive', 'wt-dirty', 'wt-shared', 'wt-recreate', 'feature/x', 'a%b', 'other-branch']
+
+/** 建一个有初始提交的仓库（worktree 需要至少一个 commit），并预建常用分支。 */
 function initRepo(directory) {
   execFileSync('git', ['init', '-q', directory], { stdio: 'ignore' })
   git(directory, ['commit', '-q', '--allow-empty', '-m', 'init'])
+  for (const branch of PRE_BRANCHES) git(directory, ['branch', branch])
 }
 
 /** 两个路径是否同一个目录（git 输出用正斜杠、Windows 大小写不敏感）。 */
@@ -165,7 +169,7 @@ test('检出建好后会话切过去；创建失败时目录不动', async () =>
     const failing = makeHost(options)
     await assert.rejects(
       worktreeIntoMany(failing.host, SESSION_ID, { sources: [repo], name: 'bad..name' }, exec()),
-      error => error.code === 'WORKTREE_FAILED' && /not a valid branch name/.test(error.message),
+      error => error.code === 'WORKTREE_INVALID_BRANCH' && /分支名不合法/.test(error.message),
     )
     assert.deepEqual(failing.calls.sets, [], '创建失败不应移动会话目录')
   })
@@ -194,7 +198,7 @@ test('未绑定工作组的会话按它自己的工作区建检出（再退当�
 test('source 必须是可用目录里的一条，否则列出来', async () => {
   const { host } = makeHost({ dirs: ['D:/repo', 'D:/api'] })
   await assert.rejects(
-    worktreeIntoMany(host, SESSION_ID, { sources: ['D:/elsewhere'] }, exec()),
+    worktreeIntoMany(host, SESSION_ID, { sources: ['D:/elsewhere'], name: 'dev' }, exec()),
     error => error.code === 'WORKTREE_SOURCE_NOT_IN_GROUP'
       && /D:\/repo/.test(error.message) && /D:\/api/.test(error.message),
   )
@@ -309,7 +313,7 @@ test('session_create：worktree 失败只回 warning，会话保留；无入口�
       workgroups: { state: () => ({ profiles }), bind: () => ({ ok: true }) },
       worktree: async () => { throw new Error('worktree service unavailable') },
     })
-    const failed = await failing.execute({ workgroup: '组一', prompt: '做一下', worktree: {} }, exec())
+    const failed = await failing.execute({ workgroup: '组一', prompt: '做一下', worktree: { name: 'wt-1' } }, exec())
     assert.equal(failed.session_id, 's-new')
     assert.equal(failed.worktree, undefined)
     assert.match(failed.warning, /worktree service unavailable/)
@@ -335,11 +339,23 @@ test('session_create：worktree 与首轮投递都失败时，两条提示都留
       workgroups: { state: () => ({ profiles }), bind: () => ({ ok: true }) },
       worktree: async () => { throw new Error('disk full') },
     })
-    const result = await tool.execute({ workgroup: '组一', prompt: '做一下', worktree: {} }, exec())
+    const result = await tool.execute({ workgroup: '组一', prompt: '做一下', worktree: { name: 'wt-1' } }, exec())
     assert.equal(result.prompted, false)
     assert.match(result.warning, /disk full/)
     assert.match(result.warning, /首轮提示投递失败/)
   })
+})
+
+test('session_create：worktree 未给分支名时整单拒绝（不建会话）', async () => {
+  const profiles = [{ id: 'g1', name: '组一', root: 'D:/repo' }]
+  const tool = createSessionCreateTool({
+    get: () => ({}),
+    workgroups: { state: () => ({ profiles }), bind: () => ({ ok: true }) },
+  })
+  await assert.rejects(
+    tool.execute({ workgroup: '组一', prompt: '做一下', worktree: {} }, exec()),
+    error => error.code === 'SESSION_CREATE_INVALID_ARGS' && /分支须事先/.test(error.message),
+  )
 })
 
 test('session_create 的 worktree 参数必须是对象', async () => {
@@ -486,7 +502,7 @@ test('子仓库已有同名分支时检出它，不从 HEAD 新建', async () =>
     initRepo(parent)
     initRepo(child)
     const baseBranch = git(child, ['rev-parse', '--abbrev-ref', 'HEAD'])
-    git(child, ['checkout', '-q', '-b', 'dev'])
+    git(child, ['checkout', '-q', 'dev'])
     git(child, ['commit', '-q', '--allow-empty', '-m', 'dev work'])
     const devCommit = git(child, ['rev-parse', 'HEAD'])
     git(child, ['checkout', '-q', baseBranch])
@@ -509,7 +525,7 @@ test('子仓库检出失败只进 failures，父检出照常返回', async () =>
     initRepo(parent)
     initRepo(child)
     // 子仓库的 dev 分支已经在别处检出：父检出建好后，子仓库这一步会被 git 拒绝。
-    execFileSync('git', ['-C', child, 'worktree', 'add', '-q', '-b', 'dev', join(root, 'child-occupied')], { stdio: 'ignore' })
+    execFileSync('git', ['-C', child, 'worktree', 'add', '-q', join(root, 'child-occupied'), 'dev'], { stdio: 'ignore' })
     const { host } = makeHost({ cwd: parent, dirs: [parent] })
     const checkout = join(parent, POOL, 'dev')
 
@@ -567,7 +583,7 @@ test('worktreeExit：报告检出里的未提交文件数', async () => {
     initRepo(repo)
     const checkout = join(repo, POOL, 'dev')
     await mkdir(join(repo, POOL), { recursive: true })
-    execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', '-b', 'dev', checkout], { stdio: 'ignore' })
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', checkout, 'dev'], { stdio: 'ignore' })
     await writeFile(join(checkout, 'dirty.txt'), 'x', 'utf8')
     await writeFile(join(checkout, '中文 文件.txt'), 'x', 'utf8')
     const record = { path: checkout, branch: 'dev', source: repo, createdAt: '2026-01-02T03:04:05.000Z', extras: [] }
@@ -604,7 +620,7 @@ test('切回其它会话已占用的检出时给出共享提示', async () => {
     initRepo(repo)
     const checkout = join(repo, POOL, 'dev')
     await mkdir(join(repo, POOL), { recursive: true })
-    execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', '-b', 'dev', checkout], { stdio: 'ignore' })
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', checkout, 'dev'], { stdio: 'ignore' })
     const { host } = makeHost({
       cwd: repo,
       registry: [{ path: repo, sessionIds: [SESSION_ID] }],
@@ -631,6 +647,8 @@ test('分支名带 / 或 % 时检出目录用 URL 编码成单段，再进入切
     const again = await worktreeIntoMany(host, SESSION_ID, { sources: [repo], name: 'feature/x' }, exec())
     assert.equal(sameDir(again.primary.path, result.path), true, '同名分支再进入应切回同一检出')
 
+    // 换分支须先 exit（记录已在 feature/x）：退出后再进 a%b。
+    await worktreeExit(host, SESSION_ID, exec())
     const percent = await worktreeIntoMany(host, SESSION_ID, { sources: [repo], name: 'a%b' }, exec())
     assert.equal(sameDir(percent.primary.path, join(repo, POOL, 'a%25b')), true)
   })
@@ -643,7 +661,7 @@ test('同名分支已有检出时切回它，不再新建（退出后再次进�
     initRepo(repo)
     const checkout = join(repo, POOL, 'dev')
     await mkdir(join(repo, POOL), { recursive: true })
-    execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', '-b', 'dev', checkout], { stdio: 'ignore' })
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', checkout, 'dev'], { stdio: 'ignore' })
     const { host, calls } = makeHost({ cwd: repo, registry: [{ path: repo, sessionIds: [SESSION_ID] }] })
     const result = (await worktreeIntoMany(host, SESSION_ID, { sources: [repo], name: 'dev' }, exec())).primary
     assert.equal(sameDir(result.path, checkout), true)
@@ -659,18 +677,19 @@ test('同名分支已有检出时切回它，不再新建（退出后再次进�
   })
 })
 
-test('给了 from 但同名分支已有检出时同样切回它（from 只在新建分支时有意义）', async () => {
-  await withRoot('dshwm-wt-reenter-from-', async (root) => {
+test('同名分支已有池内检出时切回它（不论谁建的，只要在池内预期位置）', async () => {
+  await withRoot('dshwm-wt-reenter-pool-', async (root) => {
     const repo = join(root, 'repo')
     await mkdir(repo, { recursive: true })
     initRepo(repo)
     const checkout = join(repo, POOL, 'dev')
     await mkdir(join(repo, POOL), { recursive: true })
-    execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', '-b', 'dev', checkout], { stdio: 'ignore' })
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', checkout, 'dev'], { stdio: 'ignore' })
     const { host } = makeHost({ cwd: repo, registry: [{ path: repo, sessionIds: [SESSION_ID] }] })
-    const result = await worktreeIntoMany(host, SESSION_ID, { sources: [repo], name: 'dev', from: 'HEAD' }, exec())
+    const result = await worktreeIntoMany(host, SESSION_ID, { sources: [repo], name: 'dev' }, exec())
     assert.equal(sameDir(result.primary.path, checkout), true)
     assert.deepEqual(result.failures, [])
+    assert.equal(git(repo, ['worktree', 'list']).split('\n').filter(Boolean).length, 2, '没有再建第二条检出')
   })
 })
 
@@ -843,7 +862,7 @@ test('renderWorktreeContext：在检出里只给一行分支与源仓库', () =>
   }
   const { host } = makeHost({ worktree: record })
   const text = renderWorktreeContext(host, { id: SESSION_ID })
-  assert.equal(text, 'worktree：分支 fix（源 D:/repo，共享 .git；另有 1 个仓库检出）')
+  assert.equal(text, 'worktree：分支 fix（共享 .git；另有 1 个仓库检出）')
   assert.doesNotMatch(text, /action=exit/)
 })
 
@@ -866,18 +885,111 @@ test('renderWorktreeContext：既没有记录也没有池时为空', () => {
   assert.equal(renderWorktreeContext(unbound.host, { id: SESSION_ID }), '')
 })
 
-test('不给分支名时按 dsh- 前缀生成，检出落在池目录下', async () => {
-  await withRoot('dshwm-wt-direct-name-', async (root) => {
+test('分支不存在时拒绝且零副作用（不建池、不写记录、不切目录）', async () => {
+  await withRoot('dshwm-wt-no-branch-', async (root) => {
     const repo = join(root, 'repo')
     await mkdir(repo, { recursive: true })
     initRepo(repo)
     const { host, calls } = makeHost({ cwd: repo, registry: [{ path: repo, sessionIds: [SESSION_ID] }] })
-    const result = (await worktreeIntoMany(host, SESSION_ID, { sources: [repo] }, exec())).primary
-    assert.match(result.branch, /^dsh-[0-9a-f]{8}$/)
-    assert.equal(sameDir(result.path, join(repo, POOL, result.branch)), true)
-    assert.equal(git(result.path, ['rev-parse', '--abbrev-ref', 'HEAD']), result.branch)
-    assert.equal(calls.records[0].record.branch, result.branch)
+    await assert.rejects(
+      worktreeIntoMany(host, SESSION_ID, { sources: [repo], name: 'no-such-branch' }, exec()),
+      error => error.code === 'WORKTREE_BRANCH_NOT_FOUND'
+        && error.message.includes(repo.replace(/\\/g, '/')) && /请先.*建好同名分支/.test(error.message),
+    )
+    assert.equal(existsSync(join(repo, POOL)), false, '预检失败不建池目录')
+    assert.deepEqual(calls.records, [])
+    assert.deepEqual(calls.sets, [])
   })
+})
+
+test('形似预编码的分支名拒绝（工具内统一编码，不接受外部预编码）', async () => {
+  await withRoot('dshwm-wt-preencoded-', async (root) => {
+    const repo = join(root, 'repo')
+    await mkdir(repo, { recursive: true })
+    initRepo(repo)
+    const { host } = makeHost({ cwd: repo, registry: [{ path: repo, sessionIds: [SESSION_ID] }] })
+    await assert.rejects(
+      worktreeIntoMany(host, SESSION_ID, { sources: [repo], name: 'feature%2Fx' }, exec()),
+      error => error.code === 'WORKTREE_INVALID_BRANCH' && /疑似已 URL 编码/.test(error.message),
+    )
+  })
+})
+
+test('已有检出在池外时拒绝（不切换、不新建）', async () => {
+  await withRoot('dshwm-wt-outside-pool-', async (root) => {
+    const repo = join(root, 'repo')
+    const sibling = join(root, 'repo-dev')
+    await mkdir(repo, { recursive: true })
+    initRepo(repo)
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', sibling, 'dev'], { stdio: 'ignore' })
+    const { host, calls } = makeHost({ cwd: repo, registry: [{ path: repo, sessionIds: [SESSION_ID] }] })
+    await assert.rejects(
+      worktreeIntoMany(host, SESSION_ID, { sources: [repo], name: 'dev' }, exec()),
+      error => error.code === 'WORKTREE_CHECKOUT_OUTSIDE_POOL'
+        && error.message.includes(sibling.replace(/\\/g, '/')),
+    )
+    assert.deepEqual(calls.sets, [])
+    assert.deepEqual(calls.records, [])
+  })
+})
+
+test('子仓库缺同名分支时失败句带定位（子仓地址 + 父源 + 分支）', async () => {
+  await withRoot('dshwm-wt-child-missing-', async (root) => {
+    const parent = join(root, 'parent')
+    const child = join(parent, 'pkg-a')
+    await mkdir(child, { recursive: true })
+    initRepo(parent)
+    initRepo(child)
+    git(child, ['branch', '-D', 'dev'])
+    const { host } = makeHost({ cwd: parent, dirs: [parent] })
+    const result = await worktreeIntoMany(host, SESSION_ID, { sources: [parent], name: 'dev' }, exec())
+    assert.equal(sameDir(result.primary.path, join(parent, POOL, 'dev')), true, '父检出照常')
+    assert.equal(result.failures.length, 1)
+    assert.equal(sameDir(result.failures[0].source, child), true)
+    assert.match(result.failures[0].message, /子仓库未建/)
+    assert.ok(result.failures[0].message.includes(child), '失败句须带子仓绝对地址')
+    assert.ok(result.failures[0].message.includes(parent), '失败句须带父源目录')
+    assert.match(result.failures[0].message, /分支 dev/)
+    assert.match(result.failures[0].message, /没有同名分支/)
+  })
+})
+
+test('单源多次进入：首次定主检出、其后登记附加项、换名拒绝', async () => {
+  await withRoot('dshwm-wt-accumulate-', async (root) => {
+    const left = join(root, 'left')
+    const right = join(root, 'right')
+    await mkdir(left, { recursive: true })
+    await mkdir(right, { recursive: true })
+    initRepo(left)
+    initRepo(right)
+    const { host, calls } = makeHost({ cwd: left, dirs: [left, right], registry: [{ path: left, sessionIds: [SESSION_ID] }] })
+    const tool = createSessionWorktreeTool(host)
+    const first = await tool.execute({ source: left, name: 'dev' }, exec())
+    assert.match(first.message, /迁到 worktree/)
+    assert.equal(calls.sets.length, 1)
+    const second = await tool.execute({ source: right, name: 'dev' }, exec())
+    assert.match(second.message, /登记为附加检出/)
+    assert.equal(calls.sets.length, 1, '附加检出不动 cwd')
+    assert.equal(calls.records.at(-1).record.extras.length, 1)
+    assert.equal(sameDir(calls.records.at(-1).record.extras[0].source, right), true)
+    // 同源同分支重入幂等：不重复登记。
+    await tool.execute({ source: right, name: 'dev' }, exec())
+    assert.equal(calls.records.at(-1).record.extras.length, 1)
+    // 已在 dev 里时换分支名拒绝。
+    await assert.rejects(
+      tool.execute({ source: left, name: 'other-branch' }, exec()),
+      error => error.code === 'WORKTREE_ALREADY_IN',
+    )
+  })
+})
+
+test('未给分支名时拒绝（工具不自动生成）', async () => {
+  const { host } = makeHost({ dirs: ['D:/repo'] })
+  const tool = createSessionWorktreeTool(host)
+  await assert.rejects(
+    tool.execute({ source: 'D:/repo' }, exec()),
+    error => error.code === 'SESSION_WORKTREE_INVALID_ARGS',
+  )
 })
 
 test('worktreeExit：切回源目录、清记录并保留检出', async () => {

@@ -324,6 +324,59 @@ test('提示文本的别名表覆盖每条目录、只标注当前工作目录�
   assert.match(fromRoot, /提到不在当前工作目录下的目录时/)
 })
 
+test('worktree 记录在：工作组说明按有效目录渲染（别名指向检出并标注源）、对外服务同口径', () => {
+  const ctx = makeCtx({ workspaces: [{ path: 'D:\\work\\alpha', sessionIds: ['s1'] }] })
+  const store = makeStore({
+    version: 2,
+    profiles: [profile({ extras: [{ alias: 'beta', path: 'D:\\work\\beta' }] })],
+    sessions: { s1: 'p1' },
+    worktrees: {
+      s1: {
+        path: 'D:\\work\\alpha\\.worktrees\\dev', branch: 'dev', source: 'D:\\work\\alpha',
+        createdAt: '2026-01-02T03:04:05.000Z',
+        extras: [{ path: 'D:\\work\\beta\\.worktrees\\dev', branch: 'dev', source: 'D:\\work\\beta' }],
+      },
+    },
+  })
+  const runtime = createProfileRuntime(ctx, store, () => {})
+  const own = session('s1', 'D:\\work\\alpha\\.worktrees\\dev')
+
+  const text = runtime.contextFor(own)
+  assert.ok(text.includes('- alpha → D:\\work\\alpha\\.worktrees\\dev（当前工作目录；源 D:\\work\\alpha）'), text)
+  assert.ok(text.includes('- beta → D:\\work\\beta\\.worktrees\\dev（源 D:\\work\\beta）'), text)
+  assert.ok(!text.includes('同一分支还在'), '附加检出已进别名表，不再单独附录')
+
+  // 对外服务 workspaceGroups.directoriesFor 与说明同一口径（有效目录）。
+  const view = runtime.groups().directoriesFor('s1')
+  assert.deepEqual(view.dirs, ['D:\\work\\alpha\\.worktrees\\dev', 'D:\\work\\beta\\.worktrees\\dev'])
+  assert.equal(view.root, 'D:\\work\\alpha\\.worktrees\\dev')
+
+  // 可写根：被覆盖的源目录不登记（已是有效目录口径），未被覆盖的照常。
+  runtime.attach({ session: own })
+  assert.deepEqual(ctx.calls.filter(call => call.kind === 'register').map(call => call.directory), ['D:\\work\\beta\\.worktrees\\dev'])
+})
+
+test('setWorktree 写记录触发 onChange（enter/exit 后对外服务跟改）', () => {
+  const ctx = makeCtx({ workspaces: [{ path: 'D:\\work\\alpha', sessionIds: ['s1'] }] })
+  const store = makeStore({
+    version: 2,
+    profiles: [profile()],
+    sessions: { s1: 'p1' },
+    worktrees: {},
+  })
+  const runtime = createProfileRuntime(ctx, store, () => {})
+  let notified = 0
+  runtime.groups().onChange(() => { notified += 1 })
+  runtime.setWorktree('s1', {
+    path: 'D:\\work\\alpha\\.worktrees\\dev', branch: 'dev', source: 'D:\\work\\alpha',
+    createdAt: '2026-01-02T03:04:05.000Z', extras: [],
+  })
+  assert.ok(notified >= 1)
+  assert.deepEqual(runtime.groups().directoriesFor('s1').dirs, ['D:\\work\\alpha\\.worktrees\\dev'])
+  runtime.setWorktree('s1', null)
+  assert.deepEqual(runtime.groups().directoriesFor('s1').dirs, ['D:\\work\\alpha'])
+})
+
 test('单目录的工作组也写成「工作组…的目录」', () => {
   const ctx = makeCtx({ workspaces: [{ path: 'D:\\work\\alpha', sessionIds: ['s1'] }] })
   const store = makeStore({

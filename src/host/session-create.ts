@@ -118,17 +118,18 @@ function readText(value: unknown, field: string): string | undefined {
   return text.length === 0 ? undefined : text
 }
 
-/** 读取 worktree 参数：`{ name?, from? }`，全空视同省略。 */
+/** 读取 worktree 参数：`{ name }`（原始分支名，必填；分支须事先存在）。 */
 function readWorktreeRequest(value: unknown): WorktreeIntoRequest | undefined {
   if (value === undefined || value === null) return undefined
   if (typeof value !== 'object' || Array.isArray(value)) {
-    throw fail('worktree 必须是对象：{ name?, from? }', 'SESSION_CREATE_INVALID_ARGS')
+    throw fail('worktree 必须是对象：{ name }', 'SESSION_CREATE_INVALID_ARGS')
   }
   const record = value as Record<string, unknown>
   const name = readText(record['name'], 'worktree.name')
-  const from = readText(record['from'], 'worktree.from')
-  if (name === undefined && from === undefined) return {}
-  return { ...name === undefined ? {} : { name }, ...from === undefined ? {} : { from } }
+  if (name === undefined) {
+    throw fail('worktree.name 不能为空：分支须事先在目标仓库存在，工具不建分支', 'SESSION_CREATE_INVALID_ARGS')
+  }
+  return { name }
 }
 
 async function resolveTarget(host: SessionCreateHost, args: Record<string, unknown> | undefined): Promise<Target> {
@@ -347,10 +348,10 @@ export function createSessionCreateTool(host: SessionCreateHost): ToolDefinition
           type: 'object',
           additionalProperties: false,
           properties: {
-            name: { type: 'string', description: 'worktree 的分支名（也是检出目录名）；省略时自动生成。' },
-            from: { type: 'string', description: 'worktree 的基准：本地 commit、分支或 tag；省略用 HEAD。' },
+            name: { type: 'string', description: '原始分支名（不要预先 URL 编码）；分支须事先在目标仓库存在，工具不建分支。检出在源仓库池目录中，池外已有检出或分支不存在时失败（只记 warning、新会话不迁移）。' },
           },
-          description: '建好会话后立刻在目标工作组/工作区的仓库里进入或创建 worktree（每个仓库各一条，子仓库随父检出跟随），并把新会话的工作目录迁过去。',
+          required: ['name'],
+          description: '建好会话后立刻在目标工作组/工作区的仓库里进入已存在分支的 worktree（每个仓库各一条，子仓库随父检出跟随），并把新会话的工作目录迁过去。',
         },
         prompt: {
           type: 'string',

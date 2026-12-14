@@ -191,8 +191,7 @@ export function apply(ctx: Context): void {
         },
         worktree: (sessionId, request, signal) => worktreeIntoMany(worktreeHost, sessionId, {
           sources: request.source === undefined ? [] : [request.source],
-          ...request.name === undefined ? {} : { name: request.name },
-          ...request.from === undefined ? {} : { from: request.from },
+          name: request.name,
         }, { signal }),
       })),
     ]

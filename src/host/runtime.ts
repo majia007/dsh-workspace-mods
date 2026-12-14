@@ -66,9 +66,12 @@ export interface WorkspaceGroupView {
   readonly profileId: string
   /** 展示名。 */
   readonly name: string
-  /** 主目录（从工作组新建会话的落地目录）。 */
+  /**
+   * 首个有效目录（配置主目录，被检出覆盖时是其检出路径）：**不要**拿它当「从工作组
+   * 新建会话的落地目录」用——那个语义只有配置里的主目录有，需要时读本插件状态。
+   */
   readonly root: string
-  /** 全部目录，主目录在前，顺序即编辑器里的顺序。 */
+  /** 全部有效目录，配置主目录在前，顺序即编辑器里的顺序。 */
   readonly dirs: readonly string[]
 }
 
@@ -254,23 +257,37 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
     }
   }
 
+  const keyOf = (path: string): string => {
+    const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '')
+    return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+  }
+
   /**
-   * 该会话 worktree 记录里的附加检出目录（多选时其余仓库的检出）。它们既不是工作组的目录、
-   * 也不是会话 cwd，所以要单独并进可写根与 `@` 补全。
+   * 该会话的有效目录映射（源目录 → worktree 检出目录）：主检出与附加检出各一条。
+   * 可写根、`@` 补全、工作组说明与对外服务共用这同一份口径——被检出覆盖的源目录
+   * 不再作为操作面出现，按别名展开即落在检出上。
    */
-  const worktreeExtrasOf = (sessionId: string | undefined): string[] => {
+  const effectiveOf = (sessionId: string | undefined): Array<{ source: string; path: string }> => {
     if (sessionId === undefined) return []
-    return (store.state.worktrees?.[sessionId]?.extras ?? []).map(extra => extra.path)
+    const record = store.state.worktrees?.[sessionId]
+    if (record === undefined) return []
+    return [
+      { source: record.source, path: record.path },
+      ...record.extras.map(extra => ({ source: extra.source, path: extra.path })),
+    ]
+  }
+
+  /** 一份配置的有效目录集合（顺序同配置）：命中映射的源换成其检出，未命中原样。 */
+  const effectiveDirsOf = (profile: WorkspaceProfile, sessionId: string | undefined): string[] => {
+    const bySource = new Map(effectiveOf(sessionId).map(entry => [keyOf(entry.source), entry.path]))
+    return profileDirectories(profile).map(dir => bySource.get(keyOf(dir)) ?? dir)
   }
 
   const refresh = (session: SessionLike): void => {
     const cwd = cwdOf(session)
     const profile = resolveFor(session)
     const profileId = profile?.id ?? ''
-    const dirs = [
-      ...(profile === undefined ? [] : profileDirectories(profile)),
-      ...worktreeExtrasOf(sessionIdOf(session)),
-    ]
+    const dirs = profile === undefined ? [] : effectiveDirsOf(profile, sessionIdOf(session))
     const current = registrations.get(session)
     if (current !== undefined && current.profileId === profileId && current.cwd === cwd && sameDirs(current.dirs, dirs)) return
     if (current !== undefined) {
@@ -334,19 +351,23 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
     }
   }
 
-  const viewOf = (profile: WorkspaceProfile): WorkspaceGroupView => ({
-    profileId: profile.id,
-    name: profile.name,
-    root: profile.root,
-    dirs: profileDirectories(profile),
-  })
+  const viewOf = (profile: WorkspaceProfile, sessionId: string | undefined): WorkspaceGroupView => {
+    const dirs = effectiveDirsOf(profile, sessionId)
+    return {
+      profileId: profile.id,
+      name: profile.name,
+      root: dirs[0] ?? profile.root,
+      dirs,
+    }
+  }
 
   const groups: WorkspaceGroupsApi = {
     directoriesFor(sessionId) {
       if (typeof sessionId !== 'string' || sessionId === '') return undefined
-      // 复用运行时自己的解析（含「工作区已不在该组」的失效判定），不另抄一份规则。
+      // 复用运行时自己的解析（含「工作区已不在该组」的失效判定），不另抄一份规则；
+      // 目录已按该会话的 worktree 记录换成有效目录，消费方扫到的就是实际开发面。
       const profile = resolveFor({ id: sessionId })
-      return profile === undefined ? undefined : viewOf(profile)
+      return profile === undefined ? undefined : viewOf(profile, sessionId)
     },
     onChange(listener) {
       groupListeners.add(listener)
@@ -370,25 +391,13 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
       const profile = resolveFor(session)
       if (profile === undefined) return ''
       const cwd = cwdOf(session)
-      const text = renderProfileContext(profile, cwd)
-      // 多选建出的附加检出不在工作组的目录表里：单独列一行，否则模型只看到主仓库的检出，
-      // 跨仓库改动会写回源目录。
-      const record = store.state.worktrees?.[sessionIdOf(session) ?? '']
-      if (record === undefined || record.extras.length === 0) return text
-      const lines = [
-        text,
-        `本会话的同一分支还在其它仓库各有一个检出（跨仓库改动走这些绝对路径${cwd === undefined ? '' : `；当前工作目录是主检出 ${cwd}`}）：`,
-        ...record.extras.map(extra => `- ${extra.source} → ${extra.path}`),
-      ]
-      return lines.join('\n')
+      return renderProfileContext(profile, cwd, effectiveOf(sessionIdOf(session)))
     },
     completionRoots(session) {
       const cwd = cwdOf(session)
       const profile = resolveFor(session)
-      const sessionId = sessionIdOf(session)
-      const extras = worktreeExtrasOf(sessionId)
-      const base = profile === undefined ? [] : profileDirectories(profile)
-      const roots = [...base, ...extras].filter(dir => cwd === undefined || !insideDirectory(dir, cwd))
+      const base = profile === undefined ? [] : effectiveDirsOf(profile, sessionIdOf(session))
+      const roots = base.filter(dir => cwd === undefined || !insideDirectory(dir, cwd))
       return cwd === undefined ? { roots } : { cwd, roots }
     },
     refresh,
