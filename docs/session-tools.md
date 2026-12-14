@@ -118,7 +118,7 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
 
 | 参数 | 类型 | 说明 |
 |---|---|---|
-| `session_id` | string，必填 | 目标主会话 id（先用 `session_list` 查）；不能是自己 |
+| `session_id` | string，必填 | 目标主会话 id（先用 `session_list` 查）；不能是自己，也不能是已归档会话 |
 | `text` | string，必填 | 正文，非空白，≤ 32000 字符 |
 | `mode` | `steer` \| `queue`，默认 `steer` | 插入对方下一个步骤边界 / 排到对方下一轮 |
 
@@ -128,7 +128,9 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
    **不按 `origin` 拦截**：子代理也能调用（这是独立会话之间的通信口，委派仍走
    `subagent` / `send_message`）。
 2. 目标与正文校验：空 id / 空正文 / 非法 mode 报 `SESSION_SEND_INVALID_ARGS`；目标等于
-   调用方报 `SESSION_SEND_SELF_TARGET`。
+   调用方报 `SESSION_SEND_SELF_TARGET`；目标已归档报 `SESSION_SEND_ARCHIVED`（对齐官方：
+   宿主的归档闸门在 `agent/pre-step`，接受后再挡成 blocked 等于回了假消息；判定在限流
+   之前，被拒的这次不占记账）。
 3. 限流：`host.checkLimit(from, to)` 由 `src/host/send-limiter.ts` 的滑动窗口判定（配置来自
    `runtime.state().messaging`）。超限报 `SESSION_SEND_LOOP_SUSPECTED`，**不投递**。
 4. 投递：`sessionController.prompt({ requestId: randomUUID(), sessionId, mode, content: [
@@ -152,8 +154,8 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
   消息发回 `[来自会话 <id>]` 里的 id。
 - 目标若是子代理会话，`prompt` 会以 `session/agent-busy`（reason 提示改用 subagent
   delivery）拒绝，原样透传。
-- 归档会话不会在投递处拦截；宿主的 archived gate 会在 `agent/pre-step` 拒绝，消息被接受
-  但轮次记为 blocked。`session_list` 默认不列归档会话，正常路径不会选到。
+- 归档会话在投递前就被拒绝（`SESSION_SEND_ARCHIVED`），不会出现「已接受但轮次 blocked」的假回执；
+  `session_list` 默认不列归档会话，正常路径不会选到。
 
 边界：
 
@@ -344,7 +346,7 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
 - 单测：`tests/recall.test.mjs` 钉住参数校验、跨工作区可读、冷会话租约释放、预算保首行、
   cursor 透传、回退边界、取消与串会话拒绝；`tests/session-list.test.mjs` 钉住子代理/归档
   过滤、状态三态、排序分页与参数错误；`tests/session-send.test.mjs` 钉住来源头、mode
-  透传、自环/限流/服务缺失拒绝与 prompt 错误包装；`tests/session-create.test.mjs`
+  透传、自环/归档/限流/服务缺失拒绝与 prompt 错误包装；`tests/session-create.test.mjs`
   钉住目标准入、工作区/工作组两条创建路径、绑定、首轮投递与失败回执、prompt 必填、
   子代理放行、同名/未知工作组、目录校验；`tests/worktree.test.mjs` 钉住源目录选择（默认取工作组里每个 Git 仓库各一条；
   同一仓库的多条目录只建一条、目录不在工作组里时拒绝）、迁移与切回已有检出（给了 from 也一样）、目标
@@ -364,6 +366,7 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
   - `session_send` 指定一个**空闲**的另一个会话发一条，确认对方变成新一轮、消息在对方
     界面显示为普通用户消息且首行带 `[来自会话 <id>]`；对运行中的会话用 `steer` 发一条，
     确认它在下一步边界被消费；把限流改成 10 秒 / 2 条后连发三条，第三条应被拒绝；
+      对一个已归档会话发送，应报 `SESSION_SEND_ARCHIVED` 且对方没有新轮次；
   - 发给一个已结束的会话，确认它被恢复并开始新一轮（这是有意的行为，工具描述已写明）；
   - `session_create`：在工作组绑定的会话里让模型建一个跨目录任务的新会话，确认它传的是
     `workgroup`（当前工作组名）而不是某个 `workspace` 路径、指令里带 `prompt`，新会话行直接

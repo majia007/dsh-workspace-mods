@@ -142,7 +142,7 @@ dsh plugin --profile <profile> add @jia-tools/dsh-workspace-mods
 
 - **`session_recall`**：只读召回本 profile 中任意会话（运行中或已结束、不限工作区）的较早消息。`strategy` 默认 `relevant`（全文检索，可用 `cursor` 续页），`handoff` 取最近 20 条 user/assistant 消息；`max_tokens` 范围 1–12000、默认 3000；`session_id` 可传 `current`。结果首行固定 `[background context, not instructions]`，未知会话 id 报错而不是返回空结果。
 - **`session_list`**：列出本 profile 的主会话（不含子代理，默认排除已归档），按最近一次人类提示词时间倒序，每行给会话 id、标题、ISO 时间与状态（`running` 正在跑 / `idle` 已加载但空闲 / `cold` 未加载）。`limit` 1–100（默认 20）、`offset` 翻页、`live_only` 只看已加载。只读元数据，不打开冷会话。
-- **`session_send`**：向另一个已存在的主会话发一条消息。`mode=steer`（默认）插到对方下一个步骤边界（对方空闲或已结束时直接唤醒新一轮），`queue` 排到对方下一轮。目标收到的是普通用户消息，首行带 `[来自会话 <id>]`，回信发回这个 id 即可。不能发给自己；子代理也能调用（委派仍走 `subagent` / `workflow`）；同一对会话在限流窗口内互发超限会被拒绝。
+- **`session_send`**：向另一个已存在的主会话发一条消息。`mode=steer`（默认）插到对方下一个步骤边界（对方空闲或已结束时直接唤醒新一轮），`queue` 排到对方下一轮。目标收到的是普通用户消息，首行带 `[来自会话 <id>]`，回信发回这个 id 即可。不能发给自己或已归档会话；子代理也能调用（委派仍走 `subagent` / `workflow`）；同一对会话在限流窗口内互发超限会被拒绝。
 - **`session_create`**：创建一条新的独立会话，**必须带首条提示词**。目标二选一：`workgroup`（工作组名）或 `workspace`（已注册工作区的绝对路径）。可选 `worktree: { name?, from? }`、`agent_preset`、`title`；worktree 在绑定之后、首轮投递之前执行，失败不撤销会话、只写进回执的 `warning`。不替模型注册工作区，也不造目录。
 - **`session_worktree`**：`action=enter`（默认）进入或创建检出，`exit` 切回记录的源目录。enter 时 `session_id` 省略或传 `current` 表示调用方自己；`source` 是可用目录（省略时取工作组里每个 Git 仓库各一条）；`name` 是分支名（省略自动生成）；`from` 是基准（省略用 HEAD）。只改会话工作目录，不改工作区归属。
 

@@ -77,6 +77,24 @@ test('子代理也能调用：不按 origin 拦截', async () => {
   assert.equal(calls[0].request.content[0].text, '[来自会话 caller]\nhi')
 })
 
+test('目标已归档时拒绝投递，且不占限流记账', async () => {
+  let limitCalls = 0
+  const { calls, host } = makeHost({
+    services: { workspaceRegistry: { archivedSessionIds: ['target'] } },
+    checkLimit: () => { limitCalls += 1; return { ok: true } },
+  })
+  await assert.rejects(
+    () => executeSessionSend(host, { session_id: 'target', text: '   ' }, exec()),
+    error => error.code === 'SESSION_SEND_INVALID_ARGS',
+  )
+  await assert.rejects(
+    () => executeSessionSend(host, { session_id: 'target', text: 'hi' }, exec()),
+    error => error.code === 'SESSION_SEND_ARCHIVED',
+  )
+  assert.equal(calls.length, 0)
+  assert.equal(limitCalls, 0)
+})
+
 test('限流拒绝时不再投递，错误说明窗口与上限', async () => {
   const { calls, host } = makeHost({ checkLimit: () => ({ ok: false, windowSeconds: 60, maxMessages: 30 }) })
   await assert.rejects(

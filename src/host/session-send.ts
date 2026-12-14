@@ -13,7 +13,7 @@
  * - 这不改变目标的沙箱与审批：消息按目标自己的策略执行，发送方不会获得对方的权限。
  * - 对冷会话调用会恢复 Agent 并唤醒它，等于把历史会话叫醒；工具描述必须写明这一点。
  * - 限流只防死循环（见 `send-limiter.ts`），不是配额；协作完成后双方应停止互发。
- * - 只拒绝自发自收；子代理也能调用（独立会话之间的通信口，委派仍走 subagent /
+ * - 拒绝自发自收与已归档目标；子代理也能调用（独立会话之间的通信口，委派仍走 subagent /
  *   send_message）。目标若是子代理会话，`prompt` 会以 `session/agent-busy` 拒绝，
  *   原样透传。
  * @module host/session-send
@@ -61,6 +61,23 @@ function readText(value: unknown, field: string): string | undefined {
   return text.length === 0 ? undefined : text
 }
 
+/**
+ * 目标已归档时先拒绝。
+ *
+ * 宿主的归档闸门在 `agent/pre-step`，消息会被接受后再挡成 blocked——调用方却拿到了
+ * 「已投递」，等于报了个假消息。官方 `session_send_message` 同样在投递前拒绝归档目标，
+ * 这里对齐到同一语义；判定放在限流之前，被拒的这次不占限流记账。
+ * @param host - 宿主面。
+ * @param target - 目标会话 id。
+ */
+function assertUnarchived(host: SessionSendHost, target: string): void {
+  const registry = host.get('workspaceRegistry') as { archivedSessionIds?: unknown } | undefined
+  const archived = Array.isArray(registry?.archivedSessionIds) ? registry.archivedSessionIds : []
+  if (archived.includes(target)) {
+    throw fail(`会话 ${target} 已归档；先取消归档再发消息`, 'SESSION_SEND_ARCHIVED')
+  }
+}
+
 /** 读取投递模式；缺省为 steer（插队）。 */
 function readMode(value: unknown): SessionSendMode {
   if (value === undefined || value === null) return 'steer'
@@ -95,6 +112,7 @@ export async function executeSessionSend(
     throw fail(`text 超过 ${String(MAX_TEXT_LENGTH)} 个字符；请拆成多条或精简内容`, 'SESSION_SEND_INVALID_ARGS')
   }
   const mode = readMode(args?.['mode'])
+  assertUnarchived(host, target)
 
   const limit = host.checkLimit(callerId, target)
   if (!limit.ok) {
