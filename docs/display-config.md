@@ -135,7 +135,7 @@
   注意力豁免、展开后恢复、两种规则叠加；`tests/messaging.test.mjs` 覆盖限流配置归一化、
   表单脏检查、滑动窗口的放行/拒绝/逐条过期/方向独立/配置热更新；`tests/worktree-config.test.mjs`
   覆盖工作树配置默认值、目录归一化与深度夹取；`tests/worktree-pending.test.mjs` 覆盖客户端
-  待创建意图在 prompt 前创建/失败放回；`tests/profiles.test.mjs`
+  待引导意图在下一条 prompt 前追加指引、只消费一次；`tests/profiles.test.mjs`
   覆盖三个配置段的旧文件补默认与坏值夹紧；`tests/profile-runtime.test.mjs` 覆盖
   `saveDisplay` / `saveMessaging` / `saveWorktree` 保留工作组/绑定；`tests/host-archive.test.mjs`
   覆盖路由 `display` / `messaging` / `worktree-config` 动作与快照回包。

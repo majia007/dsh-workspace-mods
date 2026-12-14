@@ -59,7 +59,7 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
 | `session_list` | 范围（主会话、默认排归档）+ 排序口径（最近一次人类提示词时间）+ 返回字段与三态 | 条数与翻页归 `limit` / `offset`；「发送消息会唤醒冷会话」「列表用于 session_send」是 `session_send` 的规则；「先过滤后排序」「不打开冷会话、不激活 Agent」是实现 |
 | `session_send` | 协同用途、不是委派通道、唤醒已结束会话的副作用、显示为用户消息与回信 id、停止互发的纪律 | `mode` 语义（含「不打断正在执行的工具」）归 `mode` 参数；「不能发给自己」「互发过多会被拒绝」报错自解释 |
 | `session_create` | 独立会话、不是委派通道、工作组不存在时的处置 | 目标选择规则归 `workgroup` / `workspace` 参数；「必填」「可选」由 `required` 表达；「错误会列出可用的工作组名」「不接受任意目录」报错与「已注册工作区」已表达 |
-| `session_worktree` | 切换工作目录、非破坏性保证 | `action` / `session_id` / `source` / `name` / `from` 的缺省语义全在参数里；「由本插件自己跑 git」是实现 |
+| `session_worktree` | 进入/创建检出与切回、非破坏性保证（首句须含「创建」——延迟占位只带首句，不写会误判为只能切换已有的） | `action` / `session_id` / `source` / `name` 的缺省语义全在参数里；「由本插件自己跑 git」是实现 |
 
 改描述后同步 `tests/session-create.test.mjs` 对描述文本的正则断言（只保住必须在描述里的词）；
 `../README.md`「会话工具」节写的是行为，不抄描述，行为没变就不用动。
@@ -229,16 +229,15 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
 
 | 参数 | 类型 | 说明 |
 |---|---|---|
-| `action` | `enter` \| `exit`，可选 | `enter`（默认）进入或创建工作树检出；`exit` 切回记录的源目录 |
+| `action` | `enter` \| `exit`，可选 | `enter`（默认）进入一条源目录上已存在分支的检出；`exit` 切回记录的源目录 |
 | `session_id` | string，可选 | 目标主会话 id；省略或 `current` 表示调用方自己 |
-| `source` | string，可选 | 可用目录的绝对路径（绑定工作组时取工作组的目录，未绑定时取工作区目录）；省略时取该会话全部可用的 Git 仓库目录（工作组里每个仓库各一条） |
-| `name` | string，可选 | 分支名（也是检出目录名）；省略由宿主生成。同名分支已有检出时直接切回那个检出 |
-| `from` | string，可选 | 基准 commit/branch/tag；省略 HEAD |
+| `source` | string，可选 | 一条可用目录的绝对路径（绑定工作组时取工作组的目录，未绑定时取工作区目录）；省略时取会话当前工作目录所在的那条。一次调用只负责一个目录，要给多个仓库建检出就多调几次 |
+| `name` | string，必填 | 原始分支名（不要预先 URL 编码，工具内统一编码成检出目录名）；分支须事先存在，工具不建分支、不选基准 |
 
 执行顺序与取舍：
 
 1. 调用方必须是一个会话（`SESSION_WORKTREE_MISSING_AGENT`）；与 `session_send` 同规则，
-   **不按 `origin` 拦截**，子代理也能调用。
+   **不按 `origin` 拦截**，子代理也能调用。`enter` 未给 `name` 直接报参数错误（不自动生成）。
 2. `action=exit`：读记录 → `workingDirectory.set` 回记录的源目录 → 清记录。检出与分支
    保留（不删、不提交）；再 `enter` 同名分支会切回它。没有记录时报 `WORKTREE_NOT_IN`。
 3. 解析目标（`enter`）：调用方自己直接用 `exec.agent`；其他会话先看宿主内存里的 Agent，
@@ -246,36 +245,37 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
    会话正在运行时拒绝**（`WORKTREE_TARGET_BUSY`）；调用方自己允许——它本来就处在自己的
    本轮，迁移在本轮内生效、后续步骤用新目录。建检出要花时间，迁移动作前再确认一次目标
     没在这期间开跑。
-4. 源目录：可用目录 = 绑定工作组时取工作组的目录；会话没有绑定时就是它所属的工作区（再退当前
-   目录）。`source` 必须等于其中一条（`insideDirectory` 双向比较，win32 忽略大小写）。
-   省略时**绑定工作组取组里每个 Git 仓库目录各一条**（非仓库目录跳过，全都没有仓库时报
-   `WORKTREE_NO_REPO`）；未绑定取会话所属工作区（再退当前目录）。同一仓库的多条
-    目录（主目录与它的子目录各登记了别名）只建一条检出：留会话当前所在的那条，否则留
-    排序后的第一条。
-5. 迁移：同名分支已经有工作树检出时**直接切回那个检出**（`git worktree list --porcelain`
-   查 ref，不新建；与有没有给 `from` 无关）；没有时才建——`git worktree add` 由 Host 进程异步跑，已有分支就检出它、
-   没有就从 `from`（缺省 HEAD）新建；目录名是分支名的 `encodeURIComponent`，池目录取插件
-   配置（默认 `.worktrees`）。目标目录在父检出里时直接 mkdir 父目录。每条检出建成后再按
-   源树相对路径把父目录下的独立仓库检出到它里面（默认递归 3 层、可配置；同名分支复用、
-   没有就从子仓库自己的 HEAD 新建；`from` 不传给子仓库）。检出目录被外部删掉、git 里还
-   留着悬空登记时，先 `git worktree prune` 再重试一次。
-6. 失败：不移动会话目录（创建过程不碰 cwd），把失败收进 `failures`；全部失败才抛
-   `WORKTREE_FAILED`。子仓库失败不进整体失败，随 `failures` 带回。切回已有检出而记录
-   显示它同时被其它会话占用时，结果里带一条 `warnings`（共享同一份文件）；`action=exit`
-   时回执 message 里带检出里的未提交文件数（只提示，不阻断；嵌在里面的子仓库检出不算）。
+4. 源目录与预检（任何写动作之前全部完成，失败零副作用）：先过名字层（`git check-ref-format`
+   为权威判据，另拒 `-` 开头、单独的 `@`、形似预编码的 `%XX`、编码后目录名过长）；`source`
+   必须等于可用目录里的一条（双向比较），省略时取 cwd 所在条目、判定不出退主目录；
+   分支须在该仓已存在（`WORKTREE_BRANCH_NOT_FOUND`，消息提示先建分支）；已有工作树检出
+   必须恰在池内预期路径（`{源根}/{池配置}/{encodeURIComponent(分支)}`，池外按非本工具创建
+   处理报 `WORKTREE_CHECKOUT_OUTSIDE_POOL`）；无检出时池内目标被无关目录占用也拒。
+   记录里已有别的分支时先拒（`WORKTREE_ALREADY_IN`，建检出前判，不留无人认领的检出）。
+5. 迁移：池内已有检出直接切回（不新建）；没有才建——`git worktree add` 由 Host 进程异步跑，
+   只检出已存在分支，目录名是分支名的 `encodeURIComponent`，池目录取插件配置（默认
+   `.worktrees`，建池与自忽略一并在建检出时）。每条检出建成后再按源树相对路径把父目录下
+   的独立仓库检出到它里面（默认递归 3 层、可配置；子仓须事先有同名分支，缺分支或检出失败
+   只进 `failures`，失败句带子仓绝对地址 + 父源 + 分支 + 阶段，不整体回滚）。检出目录被外部
+   删掉、git 里还留着悬空登记时，先 `git worktree prune` 再重试一次。
+6. 记录累积（合并规则）：无记录时本次成为主检出并切 cwd；有记录时同源登记为附加项
+   （不动 cwd，可写根与有效目录说明随之并入）、同源同分支重入幂等；换名拒绝须先 `exit`。
+   检出被其它会话的记录占用时带 `warnings`（共享同一份文件）；`action=exit` 时回执 message
+   里带检出里的未提交文件数（只提示，不阻断；嵌在里面的子仓库检出不算）。
 7. 成功后 `runtime.refresh(session)` 按新 cwd 刷可写根与提示；返回 `{ action, session_id,
    path, branch, base_commit, repository_root, source, message }`。
 8. 上下文说明：`renderWorktreeContext` 在同一个 `systemPrompt.context`
-   （`workspace-sidebar:profiles`，order 105）里只加**一行**——在检出里给 `分支 / 源仓库 /
-   共享 .git`（多仓库只给额外检出数）；不在检出里但工作区有池时给池目录与「编辑、查询
-   绕开」。切换动作、待创建状态都不进上下文（工具说明与对话框负责）。
+   （`workspace-sidebar:profiles`，order 105）里只加**一行**——在检出里给 `分支 / 共享 .git`
+   （多仓库只给额外检出数）；工作组说明本身按有效目录渲染（别名指向检出并标注源，见
+   `workgroups.md`）；不在检出里但工作区有池时给池目录与「编辑、查询绕开」。切换动作、
+   待引导状态都不进上下文（工具说明与对话框负责）。
 
 边界：
 
 - **归属不变**：`workingDirectory.set` 只 append `workspace-root/change`，不改
   `session.header.cwd`；宿主 Workspace 成员资格按 header.cwd 判，所以会话仍属于源工作区、
   工作组绑定不漂移、侧栏行位置不变。
-- **不是沙箱隔离**：绑定工作组时源仓库本来就在可写根里；worktree 只隔离分支与检出。
+- **不是沙箱隔离**：被检出覆盖的源目录退出可写根（有效目录口径）；worktree 只隔离分支与检出。
 - **出口与再进入**：`action=exit` 只切目录并清记录，检出与分支保留；退出后在源仓库里
   可以正常切分支、合并、推送（同名分支仍被那个检出占着，源仓库里不能再 `checkout` 它，
   但可以 `merge` 它）。再 `enter` 同名分支会切回同一个检出，不新建。
@@ -288,9 +288,10 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
   摘掉（可写根与 `@` 补全随之收缩），不退出 worktree 模式。
 - **配置**：池目录默认 `.worktrees`、子仓库递归深度默认 3 层（0 = 不自动检出子仓库），
   在插件页的「侧栏与协作」（组合包详情页或行配置页）的 Git 工作树分区改；下一次创建/清理与对话框说明立即按新值。
-- **待创建意图（新会话）**：只存客户端页面内存（`worktree-pending.ts`）。发送第一条消息前，
-  客户端在共享 session face 的 `prompt` 上先调创建路由（Host 先切 cwd），成功后再放行消息；
-  失败把意图放回去、消息照发，下一次发送重试。意图不落盘、不进 Host 内存，页面关闭即丢。
+- **待引导意图（三入口共用）**：只存客户端页面内存（`worktree-pending.ts`）。下一条消息发出前，
+  客户端在共享 session face 的 `prompt` 上把指引作为独立文本块追加进该轮（消费一次即清，
+  不重试），由模型先建好分支再逐个仓库调 `session_worktree`。分支名留空时指引改为先向用户
+  确认。意图不落盘、不进 Host 内存，页面关闭即丢。`restore`（迁回）仍是即时写动作。
 - **归档清理**：宿主发出 `workspace/session-archived` 时，本插件在下一拍执行
   `worktreeReclaim`——只删**干净**且没有其它会话（记录或工作目录）引用的检出：主检出、
   其它仓库检出各自补出的子仓库检出都算在内，先删最深的子仓库检出，再删主检出与其它
@@ -299,6 +300,8 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
 - 错误码：`WORKTREE_UNAVAILABLE`（工作目录服务缺失）、`WORKTREE_NOT_IN`（退出时不在检出里）、
   `WORKTREE_NO_REPO`（工作组里没有 Git 仓库目录）、`WORKTREE_SOURCE_NOT_IN_GROUP`、
   `WORKTREE_TARGET_BUSY`、`WORKTREE_SESSION_NOT_FOUND`、`WORKTREE_OVERLAP`（父子目录同时选中）、
+  `WORKTREE_INVALID_BRANCH`（分支名不合法或池内目标被占用）、`WORKTREE_BRANCH_NOT_FOUND`（分支不存在）、
+  `WORKTREE_CHECKOUT_OUTSIDE_POOL`（检出在池外）、`WORKTREE_ALREADY_IN`（已在别的分支里）、
   `WORKTREE_FAILED`、`SESSION_WORKTREE_MISSING_AGENT` / `SESSION_WORKTREE_INVALID_ARGS`。
 
 ## worktree 的 HTTP 面与记录
@@ -319,17 +322,18 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
   加 `~` 前缀。这样分支名里的层级不会变成目录嵌套，也不会和同名父分支抢位置（git 本身不允许
   `feature` 与 `feature/x` 同时存在）。所有创建路径（对话框、`session_worktree`、
   `session_create` 的 `worktree`）都用这套命名。
-- `POST { action: 'worktree', op: 'create' | 'restore', sessionId, sources?, name? }`：
+- `POST { action: 'worktree', op: 'create' | 'restore', sessionId, sources?, name }`：
   `sources` 是选中的源目录绝对路径数组（绑定工作组时取工作组的目录，未绑定时取工作区目录；
-  单条兼容旧的 `source`），`name` 是统一分支名。创建全部由 Host 用本进程的 git 异步执行
-  （不阻塞事件循环，不经过会话沙箱，也不依赖任何外部 worktree 服务）；模型工具与对话框
-  走同一条例程。新会话（hero 入口）的意图只在客户端页面内存里，发送第一条消息前客户端
-  先调本动作。主检出取主目录那条（不在选中里时取第一条成功的）；每条检出建成后按源树
-  相对路径（即原名）把父目录下的独立仓库递归检出到它里面（默认 3 层，可配）。不同仓库的
-  父子目录同时选中报
-  `WORKTREE_OVERLAP`（子仓库已随父检出建出，只选父目录即可）。回包除快照外带
-  `worktreeResult: { extras, failures }`——部分仓库或子仓库失败仍 200，明细在这里。
-  `restore` = `workingDirectory.set` 回记录的 `source` 并清记录（检出与分支保留，可再进）。
+  单条兼容旧的 `source`），`name` 是原始分支名（必填；分支须事先在每个目标仓库存在）。
+  这是**内部批量**（对话框多选走它）：全部源目录先全量预检（任一不过整体抛错、不建一半），
+  再逐条进入；执行全部由 Host 用本进程的 git 异步完成（不阻塞事件循环，不经过会话沙箱，
+  也不依赖任何外部 worktree 服务）。主检出取主目录那条；每条检出建成后按源树相对路径
+  （即原名）把父目录下的独立仓库递归检出到它里面（默认 3 层，可配；子仓须事先有同名分支）。
+  不同仓库的父子目录同时选中报 `WORKTREE_OVERLAP`（子仓库已随父检出建出，只选父目录即可）。
+  回包除快照外带 `worktreeResult: { extras, failures }`——部分仓库或子仓库失败仍 200，
+  明细在这里（失败句带定位）。`restore` = `workingDirectory.set` 回记录的 `source`
+  并清记录（检出与分支保留，可再进）。对话框按钮不再走本动作——三入口改为记引导意图，
+  下一条消息带指引由模型调 `session_worktree` 逐个进入。
 - 记录只存在于本插件（`workspace-sidebar.json` 的 `worktrees` 段），不写会话日志、
   不产生 `plugin:worktree/created`：fork 出来的会话不继承记录（工作目录可能随日志继承，
   但没有 chip/退出入口）；装了 forge bundle 时两套记录各显示各的。
