@@ -75,6 +75,12 @@
       "title": "行菜单打开态改为 opener id：sidebar.workspaces 注入面 contextMenuTarget → contextMenuOpener，contextMenu.button 用 size 取代 className",
       "decision": "adopted",
       "note": "钩子缺失是双向的：照旧版写的分叉在 0.3.0 上、只按 0.3.0 适配的分叉在 0.2.2 上，都会在行渲染首帧把 undefined 当钩子调用抛 TypeError，被 error boundary 静默回退宿主原件（表现为插件没生效）。现双兼容：运行时看在场的钩子分支判定（0.3.0 按 opener id、0.2.2 按目标对象判等），contextMenu.button 的 className 与 size/opener 双传、两版各取所需。见 docs/sidebar-fork.md「行菜单打开态」。"
+    },
+    {
+      "commit": "n/a",
+      "title": "实验包 tool-session-list / tool-session-query / tool-worktree 不作为本插件会话工具的替代",
+      "decision": "rejected",
+      "note": "前提是不安装实验包；且官方能力是本插件功能的子集：list_session 不返回 running/idle/cold，session_query 按工作区授权（本插件 session_recall 是任意会话只读），enter_worktree 只进调用方自己的检出池（本插件 session_worktree 支持任意会话、多仓库、子仓库跟随）。保留 session_list / session_recall / session_send / session_create / session_worktree 自有实现。"
     }
   ]
 }
