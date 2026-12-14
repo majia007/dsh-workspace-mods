@@ -70,7 +70,7 @@ export function WorktreeHeaderChip({ sessionId }: { readonly sessionId?: string 
   )
 }
 
-/** 新会话 hero 行的入口：未建时是「工作树」按钮，已记录时显示待创建，已建时显示分支名。 */
+/** 新会话 hero 行的入口：未记时是「工作树」按钮，已记录（待引导）时显示分支名，已建时显示分支名。 */
 export function WorktreeHeroButton({ sessionId }: { readonly sessionId?: string | null }): ReactElement | null {
   const profiles = useProfilesUi()
   const pending = usePendingWorktree(sessionId)
@@ -80,18 +80,18 @@ export function WorktreeHeroButton({ sessionId }: { readonly sessionId?: string 
   const active = record !== undefined || pending !== undefined
   const label = record !== undefined
     ? record.branch
-    : pending !== undefined ? (pending.name ?? '待创建') : '工作树'
+    : pending !== undefined ? (pending.name ?? '待引导') : '工作树'
   const title = record !== undefined
     ? `Git 工作树：${record.branch}`
     : pending !== undefined
-      ? '已记录：发送第一条消息后创建检出（点击可修改或取消）'
+      ? '已记录：下一条消息将带上 worktree 指引（点击可修改或取消）'
       : '在 Git 工作树中开始这个会话'
   return (
     <button
       type="button"
       className={active ? `${css.worktreeChip} ${css.worktreeChipActive}` : css.worktreeChip}
       title={title}
-      onClick={() => { openWorktreeDialog({ sessionId, defer: true }) }}
+      onClick={() => { openWorktreeDialog({ sessionId }) }}
     >
       <BranchGlyph size={14} />
       <span className={css.worktreeChipLabel}>{label}</span>

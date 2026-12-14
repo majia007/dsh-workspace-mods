@@ -24,12 +24,10 @@ export interface WorktreeUiState {
   readonly info: WorktreeInfoView | null
   /** 首次/重新读取在途。 */
   readonly loading: boolean
-  /** 写操作在途（建/迁回）。 */
+  /** 写操作在途（迁回）。 */
   readonly busy: boolean
   /** 最近一次失败原文。 */
   readonly error: string | null
-  /** 新会话还没开始：本次打开只记录意图，发送第一条消息时才创建。 */
-  readonly defer: boolean
 }
 
 let state: WorktreeUiState = {
@@ -40,7 +38,6 @@ let state: WorktreeUiState = {
   loading: false,
   busy: false,
   error: null,
-  defer: false,
 }
 const listeners = new Set<() => void>()
 
@@ -88,9 +85,9 @@ export async function reloadWorktreeInfo(): Promise<void> {
 
 /**
  * 打开对话框并读一次数据。
- * @param options - 目标会话、行标题，以及是否只记录意图（新会话 hero 入口）。
+ * @param options - 目标会话与行标题。
  */
-export function openWorktreeDialog(options: { sessionId: string; sessionTitle?: string; defer?: boolean }): void {
+export function openWorktreeDialog(options: { sessionId: string; sessionTitle?: string }): void {
   setState({
     open: true,
     sessionId: options.sessionId,
@@ -99,18 +96,17 @@ export function openWorktreeDialog(options: { sessionId: string; sessionTitle?: 
     loading: true,
     busy: false,
     error: null,
-    defer: options.defer === true,
   })
   void reloadWorktreeInfo()
 }
 
 /** 关闭对话框，保留数据供下次打开时立即有内容。 */
 export function closeWorktreeDialog(): void {
-  setState({ open: false, sessionId: null, sessionTitle: null, busy: false, error: null, defer: false })
+  setState({ open: false, sessionId: null, sessionTitle: null, busy: false, error: null })
 }
 
 /**
- * 跑一次写操作（create / restore）。部分建失败时把明细放进错误行，不把整个操作当失败。
+ * 跑迁回写操作。部分建失败时把明细放进错误行，不把整个操作当失败。
  * @param body - 除 `action`/`sessionId` 外的动作字段。
  * @returns 失败原文（成功为 null）。
  */
@@ -136,35 +132,28 @@ async function runWorktreeMutation(body: Record<string, unknown>): Promise<strin
 }
 
 /**
- * 为选中的源目录各建一个同分支检出并迁移会话（主检出优先取主目录）。
- *
- * `defer` 时只把意图记进页面内存（不发请求）：发送第一条消息前由
- * `installPendingPromptTrigger` 调创建路由，再把 cwd 交回本轮请求。
+ * 记一条 worktree 引导意图（不预建、不迁移）：下一条消息前由
+ * `installPendingPromptTrigger` 把指引追加进该轮，由模型先建分支再调
+ * `session_worktree` 进入。三个入口（行菜单 / hero / chip）同走引导。
+ * 分支名可留空，留空时指引改为让会话先向用户确认。
  * @param sources - 工作组的目录绝对路径（至少一条）。
- * @param name - 统一分支名；空串表示由宿主生成。
- * @param options - `defer` 表示只记录意图，发送第一条消息前才创建。
+ * @param name - 统一分支名；空串表示留空待确认。
  * @returns 失败原文（成功为 null）。
  */
-export async function createWorktree(
+export function guideWorktree(
   sources: readonly string[],
   name: string,
-  options: { readonly defer?: boolean } = {},
-): Promise<string | null> {
-  if (options.defer === true) {
-    const sessionId = state.sessionId
-    if (sessionId === null) return '没有打开的会话'
-    setPendingWorktree(sessionId, {
-      sources,
-      ...name.trim() === '' ? {} : { name: name.trim() },
-    })
-    setState({ error: null })
-    return null
-  }
-  return await runWorktreeMutation({
-    op: 'create',
+): string | null {
+  const sessionId = state.sessionId
+  if (sessionId === null) return '没有打开的会话'
+  if (sources.length === 0) return '至少选择一条源目录'
+  setPendingWorktree(sessionId, {
     sources,
     ...name.trim() === '' ? {} : { name: name.trim() },
   })
+  setState({ error: null })
+  closeWorktreeDialog()
+  return null
 }
 
 /**

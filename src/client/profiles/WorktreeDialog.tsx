@@ -1,17 +1,20 @@
 /**
- * Git 工作树对话框：选源目录（可多选）、建检出并迁移会话，或把会话迁回源目录。
+ * Git 工作树对话框：选源目录（可多选）与分支名，记一条引导意图，
+ * 或把会话迁回源目录。
  *
  * 三个入口（会话行菜单、新会话 hero、会话顶部 chip）共用这一个对话框——工作组可能跨
- * 多个仓库，源目录逐条列出并标出「当前分支 / 可建性」，多选时用同一个分支名给每个
- * 仓库各建一个检出。父目录下（默认递归 3 层）的独立仓库只列出来、不单独勾选：它们随父检出一并
- * 建出（直接检出到父检出里的同一相对路径）。数据由 `worktree-info` 动作按会话现算，
- * 写操作走 `worktree` 动作；检出池目录从 Host 读实际生效值，不在客户端写死。
+ * 多个仓库，源目录逐条列出并标出「当前分支 / 可建性」，多选时用同一个分支名记意图：
+ * 下一条消息前把指引追加进该轮，由模型先建好同名分支再逐个仓库调 `session_worktree`
+ * 进入。父目录下（默认递归 3 层）的独立仓库只列出来、不单独勾选：它们随父检出一并
+ * 建出（须事先有同名分支），直接检出到父检出里的同一相对路径。数据由
+ * `worktree-info` 动作按会话现算，迁回走 `worktree` 动作；检出池目录从 Host
+ * 读实际生效值，不在客户端写死。
  * @module client/profiles/WorktreeDialog
  */
 import { useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
-import { cancelWorktreePending, createWorktree, closeWorktreeDialog, restoreWorktree, useWorktreeUi } from './worktree-ui.ts'
+import { cancelWorktreePending, guideWorktree, closeWorktreeDialog, restoreWorktree, useWorktreeUi } from './worktree-ui.ts'
 import { usePendingWorktree } from './worktree-pending-hook.ts'
 import type { WorktreeDirView, WorktreeInfoView } from './api.ts'
 import { BranchGlyph } from './WorktreeChip.tsx'
@@ -157,8 +160,6 @@ export function WorktreeDialog(): ReactElement | null {
   const candidates = dirs.filter(dir => dir.repo && dir.kind === 'group')
   const multi = candidates.length > 1
   const current = info?.worktree ?? null
-  // 新会话（hero 入口）还没发消息：只记意图（页面内存），发送第一条消息前创建。
-  const defer = ui.defer || pending !== undefined
   const sessionLabel = ui.sessionTitle === null || ui.sessionTitle === ''
     ? '（空白会话）'
     : ui.sessionTitle
@@ -196,18 +197,16 @@ export function WorktreeDialog(): ReactElement | null {
           <input
             className={css.worktreeNameInput}
             value={name}
-            placeholder={multi ? '统一分支名（留空自动生成）' : '分支名（留空自动生成）'}
+            placeholder={multi ? '统一分支名（留空则开始后确认）' : '分支名（留空则开始后确认）'}
             aria-label="分支名"
             onChange={(event) => { setName(event.currentTarget.value) }}
           />
           <Button
             variant="primary"
             disabled={ui.busy || ui.loading || selected.size === 0}
-            onClick={() => { void createWorktree([...selected], name, { defer }) }}
+            onClick={() => { guideWorktree([...selected], name) }}
           >
-            {defer
-              ? '记录，发送后创建'
-              : selected.size > 1 ? `为 ${selected.size} 个仓库创建并迁过去` : '创建并迁过去'}
+            {selected.size > 1 ? `记 ${selected.size} 个仓库的引导` : '记引导，下一条消息生效'}
           </Button>
         </>
       )}
@@ -235,7 +234,7 @@ export function WorktreeDialog(): ReactElement | null {
             <div className={css.worktreeCurrentTitle}>
               <BranchGlyph size={14} />
               <span>
-                已记录（当前页面）：发送第一条消息前创建检出（分支 <strong>{pending.name ?? '自动生成'}</strong>）
+                已记录（当前页面）：下一条消息将带上 worktree 指引（分支 <strong>{pending.name ?? '开始后确认'}</strong>）
               </span>
             </div>
             <div>
@@ -269,18 +268,16 @@ export function WorktreeDialog(): ReactElement | null {
         )}
         {info !== null && info.profileName === null && dirs.length > 0 && (
           <p className={css.worktreeHint}>
-            这个会话没有绑定工作组：只为它自己的工作区目录建一个检出；想一次给多个仓库建同名检出，先把它们放进一个工作组。
+            这个会话没有绑定工作组：只为它自己的工作区目录记一条引导；想一次给多个仓库用同名分支，先把它们放进一个工作组。
           </p>
         )}
-        {defer && (
-          <p className={css.worktreeHint}>
-            会话还没开始：点下面的按钮只把设置记在当前页面里，发送第一条消息前才创建检出并切过去；记录不进 Host 内存也不落盘，关闭/刷新页面即丢弃。
-          </p>
-        )}
+        <p className={css.worktreeHint}>
+          点「记引导」只把设置记在当前页面里：下一条消息发出前，指引会追加进该轮，由会话先建好分支再逐个仓库进入 worktree；记录不进 Host 内存也不落盘，关闭/刷新页面即丢弃。分支名留空时，会话开始后会先向你确认。
+        </p>
         {info !== null && dirs.length > 0 && !ui.loading && (
           <p className={css.worktreeHint}>
             检出建在源仓库的 <code>{info.directory}/&lt;分支&gt;</code>（分支名里的 <code>/</code> 等字符会 URL 编码成单段目录名）；
-            多选时用同一个分支名，主仓库的检出是会话工作目录，其余登记为可写根。父目录下最多 {info.depth} 层的独立仓库会随父检出按原名检出到同一相对位置，不用单独选（层数可在插件配置里改）。
+            多选时用同一个分支名逐个进入，首个进入的成为会话工作目录。父目录下最多 {info.depth} 层的独立仓库会随父检出按原名检出到同一相对位置（须事先有同名分支），不用单独选（层数可在插件配置里改）。
             迁移只改会话的工作目录，工作区归属与工作组绑定不变。
           </p>
         )}

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   clearPendingWorktree,
   getPendingWorktree,
+  guideTextFor,
   installPendingPromptTrigger,
   setPendingWorktree,
 } from '../src/client/profiles/worktree-pending.ts'
@@ -21,51 +22,67 @@ function fakeSessions() {
   return { service, face, prompts }
 }
 
-test('待创建意图：prompt 前创建一次、随后放行消息', async () => {
+test('待引导意图：下一条 prompt 追加指引块、只消费一次、原消息照常发', async () => {
   const { service, face, prompts } = fakeSessions()
-  const created = []
   const restore = installPendingPromptTrigger(service, {
-    create: async (sessionId, pending) => {
-      created.push({ sessionId, pending })
-      return null
-    },
+    guideText: guideTextFor,
     note: () => {},
   })
   service.retain('s1')
   setPendingWorktree('s1', { sources: ['D:/repo'], name: 'dev' })
-  await face.prompt([], 'queue')
-  assert.equal(created.length, 1)
-  assert.equal(created[0].sessionId, 's1')
-  assert.equal(created[0].pending.name, 'dev')
-  assert.equal(getPendingWorktree('s1'), undefined, '创建后意图应被清掉')
+  await face.prompt([{ type: 'text', text: '你好' }], 'queue')
   assert.equal(prompts.length, 1, '消息照常发')
+  assert.equal(prompts[0][0].length, 2, '指引作为独立文本块追加')
+  assert.match(prompts[0][0][1].text, /分支 dev/)
+  assert.match(prompts[0][0][1].text, /session_worktree/)
+  assert.equal(getPendingWorktree('s1'), undefined, '指引后意图应被清掉')
+  await face.prompt([{ type: 'text', text: '第二条' }], 'queue')
+  assert.equal(prompts[1][0].length, 1, '第二条不再带指引')
   restore()
 })
 
-test('创建失败：意图放回去，消息照常发', async () => {
-  const { service, face } = fakeSessions()
+test('分支名留空：指引改为先向用户确认分支名', async () => {
+  const { service, face, prompts } = fakeSessions()
   const restore = installPendingPromptTrigger(service, {
-    create: async () => 'boom',
+    guideText: guideTextFor,
     note: () => {},
   })
   service.retain('s1')
-  setPendingWorktree('s1', { sources: ['D:/repo'] })
-  await face.prompt([], 'queue')
-  assert.deepEqual(getPendingWorktree('s1')?.sources, ['D:/repo'])
+  setPendingWorktree('s1', { sources: ['D:/repo', 'D:/api'] })
+  await face.prompt([{ type: 'text', text: '开始' }], 'queue')
+  const guide = prompts[0][0].at(-1).text
+  assert.match(guide, /先向用户确认分支名/)
+  assert.match(guide, /D:\/repo/)
+  assert.match(guide, /D:\/api/)
   restore()
-  clearPendingWorktree('s1')
 })
 
 test('没有意图时不拦截 prompt', async () => {
   const { service, face, prompts } = fakeSessions()
   let calls = 0
   const restore = installPendingPromptTrigger(service, {
-    create: async () => { calls += 1; return null },
+    guideText: (pending) => { calls += 1; return guideTextFor(pending) },
     note: () => {},
   })
   service.retain('s1')
-  await face.prompt([], 'queue')
+  await face.prompt([{ type: 'text', text: '你好' }], 'queue')
   assert.equal(calls, 0)
   assert.equal(prompts.length, 1)
+  assert.equal(prompts[0][0].length, 1)
   restore()
+})
+
+test('指引拼装失败：意图仍被消费、消息照常发（不重试）', async () => {
+  const { service, face, prompts } = fakeSessions()
+  const restore = installPendingPromptTrigger(service, {
+    guideText: () => { throw new Error('boom') },
+    note: () => {},
+  })
+  service.retain('s1')
+  setPendingWorktree('s1', { sources: ['D:/repo'] })
+  await face.prompt([{ type: 'text', text: '你好' }], 'queue')
+  assert.equal(prompts.length, 1)
+  assert.equal(getPendingWorktree('s1'), undefined)
+  restore()
+  clearPendingWorktree('s1')
 })

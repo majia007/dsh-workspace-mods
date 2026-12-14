@@ -154,12 +154,11 @@ import { ConfigSection } from './config/ConfigSection.tsx'
 import { openArchive } from './archive/ui.ts'
 import { claimProfileSession, releaseProfileSession } from './profiles/claims.ts'
 import { createForkInheritance, installForkInheritance } from './profiles/fork-inherit.ts'
-import { runWorktreeAction } from './profiles/api.ts'
-import { installPendingPromptTrigger } from './profiles/worktree-pending.ts'
+import { guideTextFor, installPendingPromptTrigger } from './profiles/worktree-pending.ts'
 import { installStartInheritance, readMainSelectionSessionId } from './profiles/start-inherit.ts'
 import { samePath } from './profiles/paths.ts'
 import { preferredSidebarWidth } from './width-preference.ts'
-import { bindProfileSession, ensureProfilesLoaded, openProfiles, profileRootOf, refreshProfilesQuietly, sessionProfileOf } from './profiles/ui.ts'
+import { bindProfileSession, ensureProfilesLoaded, openProfiles, profileRootOf, sessionProfileOf } from './profiles/ui.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import type { OpenWorkspace } from './contract/slots.ts'
 
@@ -304,24 +303,11 @@ export function apply(ctx: Context): void {
       note: (message, error) => { console.warn(`[workspace-sidebar] ${message}:`, error) },
     })
     sctx.effect(() => installForkInheritance(service, inherit), 'workspace-sidebar: 分叉继承归属')
-    // 新会话的 worktree 意图在页面内存里：发送第一条消息前先创建检出、切好 cwd，
-    // 再放行 prompt。挂在 retain 返回的共享 session face 上（composer 直接调 prompt）。
+    // worktree 意图只记在页面内存里：下一条消息前在该轮追加一行指引，由模型
+    // 先建分支再调 session_worktree 进入（三个入口同走引导，不再预建迁移）。
+    // 挂在 retain 返回的共享 session face 上（composer 直接调 prompt）。
     sctx.effect(() => installPendingPromptTrigger(service, {
-      create: async (sessionId, pending) => {
-        try {
-          await runWorktreeAction({
-            action: 'worktree',
-            op: 'create',
-            sessionId,
-            sources: pending.sources,
-            ...pending.name === undefined ? {} : { name: pending.name },
-          })
-          void refreshProfilesQuietly()
-          return null
-        } catch (error) {
-          return (error as Error).message || String(error)
-        }
-      },
+      guideText: guideTextFor,
       note: (message, error) => { console.warn(`[workspace-sidebar] ${message}:`, error) },
     }), 'workspace-sidebar: 待创建 worktree')
   })
