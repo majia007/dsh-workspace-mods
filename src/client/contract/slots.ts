@@ -37,6 +37,7 @@
 import type {
   HostObservable, InjectFace, PropsHooks, PropsLocale, PropsRenderFactories, PropsRenderSlots, PropsRuntime, PropsStore, SlotHookFactory,
 } from '@deepseek-ai/dsh-client-ui-slots'
+import type { ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 // Type-only: pull the owner SlotMap merges into programs that resolve the
 // runtime shares below.
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
@@ -250,10 +251,15 @@ export type WorkspaceBrowserInjected = {
   hooks: DirectoryPickingInjected['hooks'] & {
     workspaceActionRequest: HostObservable<WorkspaceActionRequest | null>
     /**
-     * 触发当前菜单弹出层的元素实例 id（0.3.0 起；旧版是「打开的目标对象」）。
+     * 触发当前菜单弹出层的元素实例 id（0.3.0 起；旧版注入面没有它）。
      * 行的手势与 `...` 按钮共用同一个 id，用来判断「这个菜单是不是本行打开的」。
      */
-    contextMenuOpener: HostObservable<string | null>
+    contextMenuOpener?: HostObservable<string | null>
+    /**
+     * 旧宿主菜单打开态：当前打开的目标对象（0.3.0 起由上面的 opener 取代）。
+     * 双版本兼容：宿主只填其中一个钩子，行按在场的那个判（见 Rows 的菜单打开态）。
+     */
+    contextMenuTarget?: HostObservable<ContextMenuTarget | null>
     /**
      * Fixed Host facts, reached through a hook rather than injected as values:
      * the renderer memoizes an entry's inject result for the registration's

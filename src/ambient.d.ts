@@ -397,6 +397,8 @@ declare module '@deepseek-ai/dsh-client-ui-context-menu/client' {
     readonly label: string
     /** 控件几何由 ui-context-menu 自己定：`sm` 工具条紧凑件，`row` 列表行动作（24px 命中框 / 16px 布局足迹）。 */
     readonly size?: 'sm' | 'row'
+    /** 旧宿主（0.2.2）按钮走 className 定样式；与 size/opener 双传，两版各取所需、没有该入参的版本解构时忽略。 */
+    readonly className?: string
     /** 与 owner 的手势触发共用的实例 id，两者点亮同一个 opener；省略则用按钮自己的 id。 */
     readonly opener?: string | undefined
   }

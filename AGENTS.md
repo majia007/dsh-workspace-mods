@@ -8,7 +8,7 @@
 
 | 模块 | 范围 | 文档 | 何时读 |
 |---|---|---|---|
-| 侧栏浏览区（fork） | `src/client/index.ts`、`src/client/{rows,tree,stores,drafts,aborts,completions,hide-empty,contract,vendor}/`、`src/client/WorkspacePicker.tsx`、`src/client/WorkspacePicker.module.css`、`src/client/path-suffix.ts`、`src/activity.ts`、`src/host/activity.ts`、`upstream.json`、`scripts/upstream-check.mjs`、`tests/{group-status,session-recency,drafts,aborts,completions,hide-empty}.test.mjs` | `docs/sidebar-fork.md` | 改排序/筛选/空项目过滤/折叠汇总/行时间/悬停冻结/草稿/异常中止/滚动、工作区选择器，或跟进上游 fork 时 |
+| 侧栏浏览区（fork） | `src/client/index.ts`、`src/client/{rows,tree,stores,drafts,aborts,completions,hide-empty,menu-open,contract,vendor}/`、`src/client/WorkspacePicker.tsx`、`src/client/WorkspacePicker.module.css`、`src/client/path-suffix.ts`、`src/activity.ts`、`src/host/activity.ts`、`upstream.json`、`scripts/upstream-check.mjs`、`tests/{group-status,session-recency,drafts,aborts,completions,hide-empty,menu-open}.test.mjs` | `docs/sidebar-fork.md` | 改排序/筛选/空项目过滤/折叠汇总/行时间/悬停冻结/草稿/异常中止/滚动、工作区选择器，或跟进上游 fork 时 |
 | 工作组 | `src/host/{profiles,state-store,prompt,runtime,routes,reference-index,reference-completion,instructions}.ts`、`src/client/profiles/`（含 `WorktreeChip` / `WorktreeDialog` / `WorktreeMenuEntry` / `worktree-ui` / `worktree-pending` / `worktree-pending-hook`）、`src/client/ui/`（带筛选下拉的公共组件 `FilterSelect` 与纯函数 `filter-select.ts`）、`tests/{profiles,profile-runtime,profiles-paths,reference-completion,fork-inherit,start-inherit,binding-settle,hero-workgroup-chip,profiles-quiet-refresh,host-instructions,filter-select}.test.mjs` | `docs/workgroups.md` | 改工作组绑定/提示注入/可写根/`@` 补全/附加目录 `AGENTS.md` 补充/配置面板/HTTP 面/分叉继承/新会话继承/跨页面绑定自愈/worktree 记录、对话框与待创建意图、配置面板里的下拉控件时 |
 | 快速归档 | `src/host/archive.ts`、`src/host/routes.ts` 的 `archive` 动作、`src/client/archive/`、`src/client/index.ts` 的菜单贡献、`src/client/rows/WorkspaceBrowser.tsx` 的标题栏「管理项目」菜单、`tests/{host-archive,client-archive}.test.mjs` | `docs/quick-archive.md` | 改归档阈值口径/菜单条目/批量执行/归档弹窗时 |
 | 会话工具 | `src/host/recall/`、`src/host/session-list.ts`、`src/host/session-send.ts`、`src/host/send-limiter.ts`、`src/host/session-create.ts`、`src/host/session-worktree.ts`、`src/host/worktree.ts`、`src/worktree-config.ts`、`src/host/tool-errors.ts`、`tests/{recall,session-list,session-send,session-create,worktree,worktree-route,worktree-config,worktree-pending}.test.mjs`、`scripts/read-session.mjs` | `docs/session-tools.md` | 改跨会话召回、会话列表、会话间发送、限流、创建会话、worktree 迁移/配置/清理、首轮投递、错误码或会话记录解码脚本时 |
@@ -179,10 +179,10 @@ client bundle 里 `require` 能拿到什么由三层决定（核对来源：宿�
 > 根因：宿主每次设置切换都往会话日志追加一条事件（`model/selection` 等），`workspaceSidebarActivity` 投影的簿记黑名单未列入时按事件时间推进 `lastEventAt`，客户端取它与宿主 `updatedAt` 的较大值。
 > 正解：翻转为白名单——只有回合执行面事件推进时间（名单与理由见 `docs/sidebar-fork.md`「会话时间」节），未分类的新事件默认不推进；`stateVersion` 升版洗掉旧 checkpoint 的虚高值。验证：`tests/session-recency.test.mjs` 的 settings/whitelist 用例 + 真机锚点「行时间不计设置切换」。
 
-> ⚠️ **宿主 0.3.0 把行菜单的打开态从目标对象换成触发元素 id（`contextMenuTarget` → `contextMenuOpener`）**
-> 症状：插件显示已启用、`include:workspace-mods` 也是 active，会话行菜单项与 hero chip 都在，但侧栏仍是宿主原版——没有名称筛选框、没有「折叠全部」/「管理项目」按钮。
-> 根因：`sidebar.workspaces` 注入面只发 `contextMenuOpener: string | null`（`ctx.contextMenus.opener`），旧钩子 `useContextMenuTarget` 不存在；分叉的行渲染首帧把它当函数调用抛 `TypeError`，被换组件外层的 error boundary 兜住并**静默回退宿主原件**（只打一条 `console.warn`）。
-> 正解：行的 `menuOpen`、`getTriggerProps` 第三参与 `contextMenu.button` 的 `opener` 共用同一个 `useId()`，`contextMenu.button` 同时改用 `size: 'row'`（0.3.0 已没有 `className` 入参）。机制与取舍见 `docs/sidebar-fork.md`「行菜单打开态」；验证：侧栏头部出现筛选框与三枚动作按钮，控制台没有 `shadow failed`。
+> ⚠️ **行菜单打开态的钩子两版宿主各给一个，缺失那侧首帧抛错静默回退原版**
+> 症状：插件显示已启用、`include:workspace-mods` 也是 active，会话行菜单项与 hero chip 都在，但侧栏仍是宿主原版——没有名称筛选框、没有「折叠全部」/「管理项目」按钮。0.3.0 桌面配旧 fork、0.2.2 桌面配只按 0.3.0 适配的新 fork，两种错配都长这样。
+> 根因：`sidebar.workspaces` 注入面在 0.2.2 只发 `contextMenuTarget`（当前打开的目标对象）、0.3.0 只发 `contextMenuOpener`（触发元素 id）；分叉拿不存在的那个钩子当函数调用，行渲染首帧抛 `TypeError`，被换组件外层的 error boundary 兜住并**静默回退宿主原件**（只打一条 `console.warn`）。
+> 正解：双兼容——运行时看在场的钩子：有 `useContextMenuOpener` 按触发元素 id 判（行手势、`getTriggerProps` 第三参与 `contextMenu.button` 的 `opener` 共用同一个 `useId()`），没有则回退 `useContextMenuTarget` 按目标对象判等；`contextMenu.button` 的 `className` 与 `size: 'row'`/`opener` 双传，两版各取所需、多传的被解构忽略。机制与取舍见 `docs/sidebar-fork.md`「行菜单打开态」；验证：两版桌面上侧栏头部都出现筛选框与三枚动作按钮，控制台没有 `shadow failed`。
 
 ## 全局文件（模块之外）
 

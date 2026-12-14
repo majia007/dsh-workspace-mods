@@ -35,13 +35,15 @@
 - 宿主注册可能晚于本插件 apply 落地：`ctx.slots.subscribe(SLOT, install)` 兜住晚到安装（注册变化本身会触发重渲染）。
 - **不能禁用宿主 `ui-workspace` 行**：它的 client bundle 是其余 UI（conversation/sidebar/settings 及第三方插件）的硬依赖。
 
-## 行菜单打开态：opener id（宿主 0.3.0）
+## 行菜单打开态：双版本兼容（opener id 与目标对象）
 
-宿主把「哪一行的菜单开着」从「打开的目标对象」改成「打开它的元素实例 id」：`ctx.contextMenus.opener` 是 `string | null`，`sidebar.workspaces` 注入面的钩子因此叫 `contextMenuOpener`（0.3.0 前是 `contextMenuTarget`，那个钩子现在只剩右侧标签页槽位）。fork 的两种行各用一个 `useId()` 作 opener——行手势 `getTriggerProps(target, handlers, menuOpener)` 与行上的 `contextMenu.button`（owner props `{ size: 'row', opener: menuOpener }`）共用它，`menuOpen = useContextMenuOpener(opener => opener === menuOpener)`。
+宿主把「哪一行的菜单开着」在 0.3.0 从「打开的目标对象」改成「打开它的元素实例 id」：`ctx.contextMenus.opener` 是 `string | null`，`sidebar.workspaces` 注入面的钩子因此叫 `contextMenuOpener`（0.3.0 前是 `contextMenuTarget`，那个钩子现在只剩右侧标签页槽位）。注入面只填其中一个，fork 按在场的那个判：
 
-- 判据是「本行开的那一个」，不再按目标对象比：同一目标的菜单从别处（会话标题的「...」、右键另一行）打开时不点亮本行，与上游 0.3.0 同口径。
-- `contextMenu.button` 的 owner props 在 0.3.0 里没有 `className` 了：几何由 `size` 决定（`row` = 24px 命中框 / 16px 布局足迹，与 `Rows.module.css` 的 `.iconButton` 同值）；fork 的 `.iconButton` 现在只服务自绘按钮（新建会话等）。
-- **不跟随的后果是「插件像没生效」**：注入面里没有 `useContextMenuTarget`，分叉在行渲染首帧把 undefined 当钩子调用抛 `TypeError`，被换组件外层的 error boundary 兜住并静默回退宿主原件——侧栏照旧，只有浏览器控制台一条 `workspace-sidebar: shadow failed…`。锚点：`src/client/rows/Rows.tsx` 的 `menuOpener`（两处）与 `src/client/contract/slots.ts` 的 `contextMenuOpener`。
+- 有 `useContextMenuOpener`（0.3.0）：两种行各用一个 `useId()` 作 opener——行手势 `getTriggerProps(target, handlers, menuOpener)` 与行上的 `contextMenu.button`（owner props `{ size: 'row', opener: menuOpener }`）共用它，`menuOpen = useContextMenuOpener(opener => opener === menuOpener)`。判据是「本行开的那一个」，不再按目标对象比：同一目标的菜单从别处（会话标题的「...」、右键另一行）打开时不点亮本行，与上游 0.3.0 同口径。`getTriggerProps` 的第三个参数旧宿主没有、传了也被忽略。
+- 没有它（0.2.2）：回退 `useContextMenuTarget` 按目标对象判等——会话行比 `kind==='session'` 且 sessionId 为本行，组行比 workspace id / 工作组 profileId。同一目标从别处打开会点亮本行，这是旧宿主上游的原口径。
+- `contextMenu.button` 的 owner props 双传 `{ className, size: 'row', opener }`：0.3.0 只认 size/opener（几何由 `size` 定，`row` = 24px 命中框 / 16px 布局足迹，与 `Rows.module.css` 的 `.iconButton` 同值），0.2.2 只认 className（size 留着不碍事，它只判 `'sm'`）；多传的入参被两版结构解构忽略。fork 的 `.iconButton` 服务旧宿主按钮与自绘按钮（新建会话等）。
+- **拿错钩子的后果是「插件像没生效」**（双向）：注入面里没有的那个钩子被当函数调用，分叉在行渲染首帧抛 `TypeError`，被换组件外层的 error boundary 兜住并静默回退宿主原件——侧栏照旧，只有浏览器控制台一条 `workspace-sidebar: shadow failed…`。锚点：`src/client/rows/Rows.tsx` 的 `menuOpener`（两处）与 `src/client/contract/slots.ts` 的 `contextMenuOpener`/`contextMenuTarget`。
+- 旧宿主的目标判据是纯函数 `src/client/menu-open.ts`（`projectMenuOpen` / `sessionMenuOpen`），由 `tests/menu-open.test.mjs` 守护：命中与不命中、两个目标族不串门、`null`/`undefined` 不点亮。两版钩子都缺席时（将来宿主再改）判定恒为「未打开」，行照常渲染——宁可菜单打开态不亮，也不许抛错把整块侧栏顶回宿主原版。
 
 ## 工作区行的成员状态汇总
 

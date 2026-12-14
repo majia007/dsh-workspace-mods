@@ -24,6 +24,8 @@ import type { StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
 import { abbreviateHomePath } from '../vendor/workspace-path.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { WorkspaceBrowserProps } from '../contract/slots.ts'
+import type { ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
+import { projectMenuOpen, sessionMenuOpen } from '../menu-open.ts'
 import type { TurnAbort } from '../../activity.ts'
 import type { GroupNode, SearchResultNode, SessionNode } from '../tree.ts'
 import css from './Rows.module.css'
@@ -239,7 +241,7 @@ type ProjectRowItemProps = {
   t: RowTranslate
   /** 本插件自己的文案座位（fork 新增的读屏文案，上游 workspace 字典没有这些键）。 */
   tFilter: NonNullable<WorkspaceBrowserProps['tFilter']>
-} & Pick<WorkspaceBrowserProps, 'useRemoteAccess' | 'useWorkspaceAccess' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenu'>
+} & Pick<WorkspaceBrowserProps, 'useRemoteAccess' | 'useWorkspaceAccess' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenuTarget' | 'useContextMenu'>
 
 /** Which of one header row's actions the caller's access snapshot allows. */
 interface ProjectRowAccess {
@@ -306,7 +308,7 @@ function WorkspaceProjectRow({ workspaceId, ...props }: ProjectRowItemProps & { 
 
 function ProjectRow({
   group, containsCurrentDescendant = false, onToggle, onCreate, onMarkRead, drag: offeredDrag, home, newShortcut, t, tFilter, access,
-  profile, renderFactorySlot, useContextMenuOpener, useContextMenu,
+  profile, renderFactorySlot, useContextMenuOpener, useContextMenuTarget, useContextMenu,
 }: ProjectRowItemProps & { access: ProjectRowAccess }) {
   const { getTriggerProps } = useContextMenu()
   const drag = access.reorder ? offeredDrag : undefined
@@ -325,10 +327,12 @@ function ProjectRow({
   const summary = row.status
   const live = !row.expanded && summary.running > 0
   const backgroundLive = !row.expanded && summary.running === 0 && summary.backgroundRunning > 0
-  // 菜单打开态按「触发元素 id」判：行手势与行上的 `...` 按钮共用这一个 id，
-  // 在别处打开同类目标的菜单不会点亮本行（宿主 0.3.0 的口径）。
+  // 菜单打开态：宿主只填一个钩子——0.3.0 给触发元素 id（行手势与 `...` 按钮共用这一个
+  // id，别处打开同类目标的菜单不点亮本行），0.2.2 给打开的目标对象、按行判等（menu-open）。
   const menuOpener = useId()
-  const menuOpen = useContextMenuOpener(opener => opener === menuOpener)
+  const openerMenuOpen = useContextMenuOpener?.(opener => opener === menuOpener)
+  const targetMenuOpen = useContextMenuTarget?.((target: ContextMenuTarget | null) => projectMenuOpen(target, row))
+  const menuOpen = openerMenuOpen ?? targetMenuOpen ?? false
   const dragPreview = useRowDragPreview(css.dragPreview as string, DRAG_PREVIEW_PROPERTIES)
   const workspaceMenuTarget = row.workspaceId !== undefined && row.cwd !== undefined
     ? { workspaceId: row.workspaceId, path: row.cwd } : undefined
@@ -413,6 +417,8 @@ function ProjectRow({
           renderFactorySlot('contextMenu.button', {
             target: { kind: 'workspace', value: { ...workspaceMenuTarget, displayTitle: label } },
             label: t('actions.workspace.aria', { name: label }),
+            // className 与 size/opener 双传：新宿主只认 size/opener、旧宿主只认 className，多传的被解构忽略。
+            className: css.iconButton,
             size: 'row',
             opener: menuOpener,
           })
@@ -421,6 +427,7 @@ function ProjectRow({
           renderFactorySlot('contextMenu.button', {
             target: { kind: 'workgroup', value: { profileId: row.profileId, name: label } },
             label: tFilter('row.workgroupMenu.aria', { name: label }),
+            className: css.iconButton,
             size: 'row',
             opener: menuOpener,
           })
@@ -863,12 +870,13 @@ export function SearchResultItem({
  * @returns the session row.
  */
 export function SessionNodeItem({
-  node, currentId, now, onOpen, onRenameRequest, renderSlot, renderFactorySlot, useContextMenuOpener,
+  node, currentId, now, onOpen, onRenameRequest, renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenuTarget,
   useContextMenu, onReveal, drag, home, useSessionAccess, t, tFilter, draftLabel,
 }: {
   useContextMenu: WorkspaceBrowserProps['useContextMenu']
   renderFactorySlot: WorkspaceBrowserProps['renderFactorySlot']
   useContextMenuOpener: WorkspaceBrowserProps['useContextMenuOpener']
+  useContextMenuTarget: WorkspaceBrowserProps['useContextMenuTarget']
   node: SessionNode
   /** 该行有未发送草稿时替换行时间的标签；undefined 表示没有草稿。 */
   draftLabel?: string | undefined
@@ -911,9 +919,11 @@ export function SessionNodeItem({
   const renamable = useSessionAccess(node.id, 'session/rename')
   const reorderable = useSessionAccess(node.id, 'workspace/insertSessionBefore')
   const draggable = drag !== undefined && reorderable && !row.blank && !row.archived
-  // 菜单打开态按触发元素 id 判（宿主 0.3.0）；行手势与 `...` 按钮共用这一个 id。
+  // 菜单打开态与组行同口径（见 ProjectRow）。
   const menuOpener = useId()
-  const menuOpen = useContextMenuOpener(opener => opener === menuOpener)
+  const openerMenuOpen = useContextMenuOpener?.(opener => opener === menuOpener)
+  const targetMenuOpen = useContextMenuTarget?.((target: ContextMenuTarget | null) => sessionMenuOpen(target, node.id))
+  const menuOpen = openerMenuOpen ?? targetMenuOpen ?? false
   const dragPreview = useRowDragPreview(css.dragPreview as string, DRAG_PREVIEW_PROPERTIES)
   const rowRef = useRef<HTMLDivElement>(null)
   const titleRef = useRef<HTMLSpanElement>(null)
@@ -1034,6 +1044,7 @@ export function SessionNodeItem({
           {renderFactorySlot('contextMenu.button', {
             target: { kind: 'session', value: { sessionId: node.id, displayTitle: row.title } },
             label: t('actions.session.aria', { name: title }),
+            className: css.iconButton,
             size: 'row',
             opener: menuOpener,
           })}
