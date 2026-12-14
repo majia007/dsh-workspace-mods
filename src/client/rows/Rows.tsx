@@ -417,7 +417,10 @@ function ProjectRow({
           renderFactorySlot('contextMenu.button', {
             target: { kind: 'workspace', value: { ...workspaceMenuTarget, displayTitle: label } },
             label: t('actions.workspace.aria', { name: label }),
-            // className 与 size/opener 双传：新宿主只认 size/opener、旧宿主只认 className，多传的被解构忽略。
+            // className 与 size/opener 双传，别按「未使用」删掉任一侧：0.2.2 的
+            // ContextMenuButton 只认 className（size 只有 'sm'），0.3.0 只认 size/opener，
+            // 未知名由解构丢弃（不会漏进 DOM）。harness 只断言注册面、不钉这组 props，
+            // 所以这里只能靠注释守着——删错一侧的表现是某版宿主上按钮几何错位/无样式。
             className: css.iconButton,
             size: 'row',
             opener: menuOpener,
@@ -1044,6 +1047,7 @@ export function SessionNodeItem({
           {renderFactorySlot('contextMenu.button', {
             target: { kind: 'session', value: { sessionId: node.id, displayTitle: row.title } },
             label: t('actions.session.aria', { name: title }),
+            // 双传原因同 ProjectRow 的 contextMenu.button（0.2.2 认 className、0.3.0 认 size/opener），勿删任一侧。
             className: css.iconButton,
             size: 'row',
             opener: menuOpener,
