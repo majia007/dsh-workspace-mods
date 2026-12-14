@@ -73,6 +73,7 @@ function runtimeFor(state) {
     persistSoon() {},
     persistNow() {},
     load() {},
+    syncFromDisk() {},
     flush() {},
   }, () => {})
 }

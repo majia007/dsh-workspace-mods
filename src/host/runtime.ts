@@ -121,7 +121,7 @@ export interface ProfileRuntime {
   save(input: unknown, options?: SaveOptions): SaveResult
   /** 删除一份配置并清掉指向它的绑定。 */
   remove(id: string): { ok: true; state: WorkspaceProfileState } | { ok: false; error: string }
-  /** 写入/解除会话绑定（显式选择）；已归属的会话必须先解除再更换。 */
+  /** 写入/解除会话绑定（显式选择）；已归属的会话可直接改绑到其它包含其工作区的工作组。 */
   bind(sessionId: string, profileId: string | null): { ok: true; state: WorkspaceProfileState } | { ok: false; error: string }
   /** 保存侧栏显示配置（条数与自动折叠小时）；Host 只做区间归一化，不信任客户端值。 */
   saveDisplay(input: unknown): { ok: true; state: WorkspaceProfileState }
@@ -201,15 +201,6 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
     return workspace === undefined || profileContainsDirectory(profile, workspace)
   }
 
-  /**
-   * 既有绑定是否仍然有效：配置还在，且目录集合仍包含会话工作区。
-   * 失效绑定（工作区换到了别的组、组被改到不再包含它）不挡改绑——运行时本来就把
-   * 它当未归属处理，客户端也显示「未归属」，否则会卡在「界面说没归属、Host 说已归属」。
-   */
-  const bindingIsLive = (profileId: string, sessionId: string): boolean => {
-    const profile = store.state.profiles.find(candidate => candidate.id === profileId)
-    return profile !== undefined && bindingHolds(profile, sessionId)
-  }
 
   const resolveFor = (session: SessionLike): WorkspaceProfile | undefined => {
     const profile = resolveProfile(store.state, sessionIdOf(session))
@@ -383,6 +374,12 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
     return { ok: true, state: next }
   }
 
+  /** 写操作前强制跟盘一次，避免节流窗口内覆盖别的插件实例刚刚落盘的改动。 */
+  const currentForWrite = (): WorkspaceProfileState => {
+    store.syncFromDisk(true)
+    return store.state
+  }
+
   return {
     state: () => store.state,
     resolveFor,
@@ -411,15 +408,16 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
       const result = normalizeProfileInput({ ...raw, id })
       if (!result.ok) return { ok: false, error: result.error }
       const profile = result.profile
+      const current = currentForWrite()
       // 改目录可能让已绑定的会话不再属于这份配置：先列出会被解绑的会话，让客户端二次确认。
-      const conflicts = Object.entries(store.state.sessions)
+      const conflicts = Object.entries(current.sessions)
         .filter(([, profileId]) => profileId === profile.id)
         .map(([sessionId]) => sessionId)
         .filter(sessionId => !bindingHolds(profile, sessionId))
       if (conflicts.length > 0 && options.acknowledgeUnbind !== true) {
         return { ok: false, error: `保存会解除 ${conflicts.length} 个会话的绑定`, conflicts }
       }
-      let next = upsertProfile(store.state, profile)
+      let next = upsertProfile(current, profile)
       if (conflicts.length > 0) {
         const drop = new Set(conflicts)
         next = {
@@ -430,32 +428,31 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
       return commit(next)
     },
     remove(id) {
-      if (!store.state.profiles.some(profile => profile.id === id)) return { ok: false, error: '配置不存在' }
-      return commit(removeProfile(store.state, id))
+      const current = currentForWrite()
+      if (!current.profiles.some(profile => profile.id === id)) return { ok: false, error: '配置不存在' }
+      return commit(removeProfile(current, id))
     },
     saveDisplay(input) {
-      return commit({ ...store.state, display: normalizeDisplay(input) })
+      return commit({ ...currentForWrite(), display: normalizeDisplay(input) })
     },
     saveMessaging(input) {
-      return commit({ ...store.state, messaging: normalizeMessaging(input) })
+      return commit({ ...currentForWrite(), messaging: normalizeMessaging(input) })
     },
     saveWorktree(input) {
-      return commit({ ...store.state, worktree: normalizeWorktree(input) })
+      return commit({ ...currentForWrite(), worktree: normalizeWorktree(input) })
     },
     bind(sessionId, profileId) {
       if (sessionId.trim() === '') return { ok: false, error: '会话 id 不能为空' }
-      if (profileId === null) return commit(bindSession(store.state, sessionId, null))
-      const profile = store.state.profiles.find(candidate => candidate.id === profileId)
+      const current = currentForWrite()
+      if (profileId === null) return commit(bindSession(current, sessionId, null))
+      const profile = current.profiles.find(candidate => candidate.id === profileId)
       if (profile === undefined) return { ok: false, error: '配置不存在' }
-      const existing = store.state.sessions[sessionId]
-      if (existing !== undefined && existing !== profileId && bindingIsLive(existing, sessionId)) {
-        return { ok: false, error: '会话已归属工作组：先解除绑定，再选择新的工作组' }
-      }
+      // 换绑是正常操作（任务中途改归属）：直接覆盖旧绑定，不要求先解绑。
       const workspace = workspacePathOf(sessionId)
       if (workspace !== undefined && !profileContainsDirectory(profile, workspace)) {
         return { ok: false, error: `该会话的工作区（${workspace}）不在这份工作组的目录里` }
       }
-      return commit(bindSession(store.state, sessionId, profileId))
+      return commit(bindSession(current, sessionId, profileId))
     },
     resolvedSessions() {
       const rows: Array<{ sessionId: string; profileId?: string; name?: string }> = []
@@ -474,10 +471,11 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
     },
     setWorktree(sessionId, record) {
       if (typeof sessionId !== 'string' || sessionId.trim() === '') return
-      const worktrees = { ...(store.state.worktrees ?? {}) }
+      const current = currentForWrite()
+      const worktrees = { ...(current.worktrees ?? {}) }
       if (record === null) delete worktrees[sessionId]
       else worktrees[sessionId] = record
-      commit({ ...store.state, worktrees })
+      commit({ ...current, worktrees })
     },
     worktreesForSnapshot() {
       return Object.fromEntries(

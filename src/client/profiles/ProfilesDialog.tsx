@@ -9,7 +9,7 @@
  *
  * **从会话进入时的三条约束**（目的：任务的工作区与工作组的目录集合不脱节）：
  * 1. 只列**包含**该会话工作区的工作组（组里任何一条目录与之相等）；不匹配的隐藏并报数量。
- * 2. 已归属的会话不再提供「用于此会话」——更换必须先解除绑定。
+ * 2. 已归属的会话可直接改绑到其它包含其工作区的工作组（当前已绑定的那一项只标「此会话」）。
  * 3. 新建工作组预填该会话的工作区，保存前校验它仍在目录表里。
  *
  * 编辑器里所有目录都是同一种行（别名 + 目录下拉 + 移除），主目录只是其中被标记的
@@ -360,7 +360,7 @@ export function ProfilesDialog({ workspaces, onStartSession, sessionWorkspace, s
             {sessionId === null || anchorPath === null
               ? '会话归属：显式绑定。从工作组新建会话，或为已有会话指定包含其工作区的工作组。'
               : bound
-                ? `会话归属：已归属「${current?.name ?? '工作组'}」；更换需先解除绑定。`
+                ? `会话归属：已归属「${current?.name ?? '工作组'}」；可直接改绑到其它包含「${anchorLabel}」的工作组，或解除绑定。`
                 : `会话归属：显式绑定。只列出包含「${anchorLabel}」的工作组。`}
           </p>
         </div>
@@ -446,8 +446,8 @@ export function ProfilesDialog({ workspaces, onStartSession, sessionWorkspace, s
                     >
                       新建会话
                     </Button>
-                    {/* 已归属的会话不再提供再绑入口；候选还必须是包含该会话工作区的工作组。 */}
-                    {sessionId !== null && anchorPath !== null && current?.profileId === undefined && containsPath(profile, anchorPath) && (
+                    {/* 允许任务中途改绑：候选须包含该会话工作区，当前已绑定的那一项不再重复显示。 */}
+                    {sessionId !== null && anchorPath !== null && current?.profileId !== profile.id && containsPath(profile, anchorPath) && (
                       <Button variant="ghost" size="sm" onClick={() => { void bind(profile.id) }}>用于此会话</Button>
                     )}
                     {pendingDelete === profile.id

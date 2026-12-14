@@ -1,4 +1,4 @@
-// 工作组运行时的行为：绑定判据（工作组的目录包含会话工作区）、已归属拒绝改绑（失效绑定可直接覆盖）、
+// 工作组运行时的行为：绑定判据（工作组的目录包含会话工作区）、已归属允许直接改绑、
 // 工作区不可解析时信任绑定、目录集合对称（会话工作区是附加目录时主目录也登记）、
 // 提示的别名表覆盖组里每条目录并标出当前工作目录、保存冲突先报后确认解绑。
 // 归属不依赖会话创建事件（`sessions.create` 会复用空白会话，那条路径没有 `agent/created`）。
@@ -20,6 +20,7 @@ function makeStore(state) {
     persistSoon() {},
     persistNow() {},
     load() {},
+    syncFromDisk() {},
     flush() {},
   }
 }
@@ -223,7 +224,7 @@ test('工作区不可解析时信任绑定：注册表缺失或会话不在任�
   assert.equal(runtime.resolveFor(session('s9', 'D:\\work\\alpha')), undefined)
 })
 
-test('绑定判据：目录集合必须包含会话工作区，且已归属的会话要先解除', () => {
+test('绑定判据：目录集合必须包含会话工作区；已归属的会话可以直接改绑', () => {
   const ctx = makeCtx({ workspaces: [{ path: 'D:\\work\\alpha', sessionIds: ['s1', 's9'] }] })
   const store = makeStore({
     version: 2,
@@ -240,13 +241,9 @@ test('绑定判据：目录集合必须包含会话工作区，且已归属的�
   const mismatch = runtime.bind('s9', 'p2')
   assert.equal(mismatch.ok, false)
   assert.match(mismatch.error, /不在这份工作组的目录里/)
-  // 已归属：更换前必须先解除
+  // 已归属：任务中途换归属是正常操作，直接覆盖旧绑定
   const rebind = runtime.bind('s1', 'p3')
-  assert.equal(rebind.ok, false)
-  assert.match(rebind.error, /先解除绑定/)
-  // 解除后可以换到包含该工作区的组
-  assert.equal(runtime.bind('s1', null).ok, true)
-  assert.equal(runtime.bind('s1', 'p3').ok, true)
+  assert.equal(rebind.ok, true)
   assert.deepEqual(store.state.sessions, { s1: 'p3' })
 })
 
