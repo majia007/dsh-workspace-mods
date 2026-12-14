@@ -140,7 +140,7 @@ assert.deepEqual(menuContributions.map(item => [item.id, item.target, item.order
   ['workspace-sidebar:archive-workspace', 'workspace', 200],
   ['workspace-sidebar:workgroup', 'workgroup', 100],
 ], '工作区行与工作组行的菜单贡献按各自目标族注册')
-assert.equal(menuContributions[1].resolve({ profileId: 'ws_1', name: '插件开发' }, new AbortController().signal).length, 2, '工作组菜单有「编辑」「快速归档」两条')
+assert.equal(menuContributions[1].resolve({ profileId: 'ws_1', name: '插件开发' }, new AbortController().signal).length, 2, '工作组菜单有「编辑」「按时间归档」两条')
 assert.notEqual(sessionsService.fork, originalFork, '分叉继承必须包在 sessions.fork 上')
 // 包装后分叉本身照常:这里没有可用的 Host 快照,继承按未归属处理,不影响返回值。
 assert.equal(await sessionsService.fork({ sessionId: 'parent' }), 'child-of-parent', '包装后分叉仍返回子会话 id')

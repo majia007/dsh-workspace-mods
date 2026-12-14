@@ -465,7 +465,7 @@ function ManageMenu({
   addAvailable: boolean
   /** 「添加工作区」的快捷键：有绑定就显示在菜单行尾。 */
   addShortcut: { readonly keys: readonly string[]; readonly aria?: string | undefined } | undefined
-  /** 「快速归档…」的文案（本插件字典）。 */
+  /** 「按时间归档…」的文案（本插件字典）。 */
   archiveLabel: string
   t: WorkspaceBrowserProps['t']
   onAdd: () => void

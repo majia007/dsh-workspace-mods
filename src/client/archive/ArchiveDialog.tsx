@@ -1,5 +1,5 @@
 /**
- * 「快速归档」弹窗。
+ * 「按时间归档」弹窗。
  *
  * 用户在这里给一个「x 天」阈值，确认后把该工作区/工作组（或整个侧栏）里最后活动早于
  * 这个阈值的会话归档（只是从侧栏隐藏，会话不删除、可在「全部对话（显示已归档）」里恢复）。
@@ -117,7 +117,7 @@ export function ArchiveDialog({ sessionsOf }: ArchiveDialogProps) {
       open={request !== null}
       onClose={closeArchive}
       closeLabel="关闭"
-      title="快速归档"
+      title="按时间归档"
       description={description}
       className={cls.modal}
       contentClassName={cls.modalContent}

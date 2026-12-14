@@ -1,8 +1,8 @@
 # @jia-tools/dsh-workspace-mods（工作区改造）
 
-给 DSH 侧栏的工作区浏览区（`sidebar.workspaces` 槽位）换一个功能更全的实现，并补上工作组、快速归档与五个会话工具。插件分两半：
+给 DSH 侧栏的工作区浏览区（`sidebar.workspaces` 槽位）换一个功能更全的实现，并补上工作组、按时间归档与五个会话工具。插件分两半：
 
-- **客户端**：替换宿主的侧栏浏览区组件（宿主的原件保留，渲染崩溃时回退到它），新增排序、名称筛选、折叠与条数控制、行状态标记，以及工作组、快速归档、Git 工作树三套对话框。
+- **客户端**：替换宿主的侧栏浏览区组件（宿主的原件保留，渲染崩溃时回退到它），新增排序、名称筛选、折叠与条数控制、行状态标记，以及工作组、按时间归档、Git 工作树三套对话框。
 - **Host**：注册只读的会话投影 `workspaceSidebarActivity`（行时间、异常中止、后台任务），给绑定的会话注入工作组上下文、登记可写根、按需补充附加目录的 `AGENTS.md`，把工作组目录并进 `@` 补全，并注册五个会话工具。
 
 宿主自带的 `ui-workspace` 行**不能禁用**，见「已知限制」。
@@ -59,11 +59,12 @@ dsh plugin --profile <profile> add @jia-tools/dsh-workspace-mods
 
 - 品牌、新会话、面板入口与标题栏固定不动，只有会话列表滚动。
 - 拖出来的侧栏宽度写入 localStorage，收起再展开、重载、重启都保持。
-- 标题栏动作簇最右的齿轮打开「管理项目」菜单：添加工作区（菜单行尾显示快捷键）、配置工作组、快速归档…。
+- 标题栏动作簇最右的齿轮打开「管理项目」菜单：添加工作区（菜单行尾显示快捷键）、配置工作组、按时间归档…。
 
-## 快速归档
+## 按时间归档
 
-- 入口三处：工作区行的「...」菜单、工作组行的「...」菜单，以及标题栏「管理项目」菜单里的「快速归档…」——最后一处对**整个侧栏**（所有工作区、工作组与未分组会话）生效。
+- 入口三处：工作区行的「...」菜单、工作组行的「...」菜单，以及标题栏「管理项目」菜单里的「按时间归档…」——最后一处对**整个侧栏**（所有工作区、工作组与未分组会话）生效。
+- DSH 0.3.0 起工作区行菜单里另有宿主自带的「归档所有会话」，两条并存、能力不同：宿主那条一次归档该工作区**全部**未归档会话（任一在跑就整批拒绝、点了即执行），本插件这条按时间阈值筛选、先列候选再确认、逐条执行（部分失败可见）。
 - 阈值默认 30 天，快捷档位 7 / 30 / 90 / 180 天，可输入 1–999 天。确认前会列出候选会话（最多列 5 条，其余报数量）。
 - 判定用行上显示的那个时间（最后活动），所以弹窗里的数字与侧栏看到的一致。
 - 归档只是把会话从侧栏隐藏，**会话不删除**：在视图选项里切到「全部对话（显示已归档）」即可恢复。
@@ -196,6 +197,6 @@ MIT，见 [LICENSE](https://github.com/majia007/dsh-workspace-mods/blob/main/LIC
 
 - [侧栏 fork 与上游差异](https://github.com/majia007/dsh-workspace-mods/blob/main/docs/sidebar-fork.md)
 - [工作组](https://github.com/majia007/dsh-workspace-mods/blob/main/docs/workgroups.md)
-- [快速归档](https://github.com/majia007/dsh-workspace-mods/blob/main/docs/quick-archive.md)
+- [按时间归档](https://github.com/majia007/dsh-workspace-mods/blob/main/docs/quick-archive.md)
 - [会话工具（参数、错误码、执行顺序）](https://github.com/majia007/dsh-workspace-mods/blob/main/docs/session-tools.md)
 - [配置项（显示、限流、工作树）](https://github.com/majia007/dsh-workspace-mods/blob/main/docs/display-config.md)

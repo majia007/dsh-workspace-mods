@@ -87,18 +87,23 @@
  *    still cleared only by the first turn, so this changes presentation only.
  * 13. Workgroups carry the shared ellipsis menu: their row renders the host's
  *    `contextMenu.button` trigger (the same component and popup the Workspace
- *    rows use), and the menu holds "edit workgroup" plus "quick archive". The
- *    Workspace rows gain that same "quick archive" contribution through the
- *    host `contextMenus` registry, between Rename and Delete. Quick archive
- *    asks for an age in days and archives every Session of the target whose
- *    last activity (the row's own timestamp) is older than that; the Host only
- *    executes, so the number the dialog shows is the number on the rows.
+ *    rows use), and the menu holds "edit workgroup" plus "archive by age". The
+ *    Workspace rows gain that same "archive by age" contribution through the
+ *    host `contextMenus` registry, right after Rename; on DSH 0.3.0+ it sits
+ *    between Rename and the shipped "archive all sessions" entry (order 250),
+ *    and the two coexist because they are different capabilities: the shipped
+ *    one archives every unarchived Session at once (all-or-nothing when
+ *    anything is running), this one filters by age and executes one by one.
+ *    Archive by age asks for an age in days and archives
+ *    every Session of the target whose last activity (the row's own timestamp)
+ *    is older than that; the Host only executes, so the number the dialog shows
+ *    is the number on the rows.
  * 14. The header folds "add workspace", "configure workgroups" and the whole
- *    region's quick archive into one "Manage projects" menu (gear icon,
+ *    region's archive-by-age entry into one "Manage projects" menu (gear icon,
  *    rightmost in the action cluster; the collapsed rail carries that same
  *    single control). The menu holds add workspace (only while a directory
  *    picker is composed, with its shortcut), configure workgroups, and — after
- *    a separator — quick archive. That entry's target is the entire region:
+ *    a separator — archive by age. That entry's target is the entire region:
  *    every Workspace member, workgroup binding and ungrouped Session, judged by
  *    the same row timestamp as the per-row entry (no batch cap: the route
  *    executes every submitted id; membership is not row-visibility filtered).
@@ -184,7 +189,7 @@ function sessionIdFrom(argument: unknown): string | null {
  * failed activation — the shipped browser then never appears.
  * `uiWorkspace` 是工作组新建会话的创建入口：要赶在会话成为主视图之前拿到它的
  * id（见 `contract/slots.ts` 的 `OpenWorkspace`），所以这条依赖是必需的。
- * `contextMenus` 是宿主菜单注册表：工作区行与工作组行的「快速归档…」都注册在它上面，
+ * `contextMenus` 是宿主菜单注册表：工作区行与工作组行的「按时间归档…」都注册在它上面，
  * 工作组行的 `...` 触发器也用它（`contextMenu.button` 工厂按目标族决定是否画按钮）。
  */
 export const inject = ['slots', 'uiWorkspace', 'locale', 'contextMenus']
@@ -201,7 +206,7 @@ const FILTER_EN = {
   'row.markGroupRead.aria': 'Read: clear notifications in {name}',
   'row.workgroupMenu.aria': 'Workgroup actions: {name}',
   'menu.editWorkgroup': 'Edit workgroup…',
-  'menu.archive': 'Quick archive…',
+  'menu.archive': 'Archive by age…',
   'status.backgroundRunning': 'Background tasks running',
   'status.jobsRunning.one': '{n} background task running',
   'status.jobsRunning.other': '{n} background tasks running',
@@ -222,7 +227,7 @@ const FILTER_ZH = {
   'row.markGroupRead.aria': '已读：一键清除本组通知（{name}）',
   'row.workgroupMenu.aria': '工作组操作：{name}',
   'menu.editWorkgroup': '编辑工作组…',
-  'menu.archive': '快速归档…',
+  'menu.archive': '按时间归档…',
   'status.backgroundRunning': '后台任务运行中',
   'status.jobsRunning.one': '{n} 个后台任务运行中',
   'status.jobsRunning.other': '{n} 个后台任务运行中',
@@ -479,11 +484,11 @@ export function apply(ctx: Context): void {
     HeroWorkgroupChip as never,
   ))
   /**
-   * 工作区行菜单里的「快速归档…」。
+   * 工作区行菜单里的「按时间归档…」。
    *
    * 目标族用宿主自己的 `workspace`：重命名（100）、本插件（200）、删除（300）由同一个
-   * 覆盖层按 order 排在一列，焦点、键盘巡回、关闭与「在文件夹显示」等既有条目都保持
-   * 宿主行为——不另做一个菜单组件。
+   * 覆盖层按 order 排在一列（0.3.0 起中间还有宿主的「归档所有会话」250），焦点、键盘
+   * 巡回、关闭与「在文件夹显示」等既有条目都保持宿主行为——不另做一个菜单组件。
    */
   ctx.effect(() => ctx.contextMenus.register({
     id: 'workspace-sidebar:archive-workspace',
@@ -495,7 +500,7 @@ export function apply(ctx: Context): void {
       icon: { key: ARCHIVE_ICON_KEY },
       run: () => { openArchive({ kind: 'workspace', id: workspaceId, name: displayTitle }) },
     }],
-  }), 'workspace-sidebar: 工作区快速归档菜单')
+  }), 'workspace-sidebar: 工作区按时间归档菜单')
   /**
    * 工作组行的菜单。
    *
