@@ -19,9 +19,10 @@
   white-space: nowrap;
 }
 
-/* 排在宿主「工作区」chip 的左侧：行级位置按 hero 行 order 契约的负区（−10）写，双类名
-   压过 owner 的默认区规则（同特异性时胜负取决于样式注入顺序，不可依赖）。owner 不在
-   （没有摊平）时这行只在 .heroOptions 盒内生效，不改变它相对工作区 chip 的位置。 */
+/* 负区自声明（−10，工作区 chip 左侧）：跨界区号由条目自己在根元素上声明（契约见根
+ * _docs/slot-mount-points.md 的 hero 行 order 契约），双类名只为在自己表内稳住
+ * 同类规则、不靠注入顺序。owner（dsh-remote-web-ui）不在（没有摊平）时这行只在
+ * .heroOptions 盒内生效，不改变它相对工作区 chip 的位置。 */
 .heroChip.heroChip {
   order: -10;
 }

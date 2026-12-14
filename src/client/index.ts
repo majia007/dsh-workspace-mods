@@ -473,8 +473,10 @@ export function apply(ctx: Context): void {
   // 新会话 hero 行的工作组只读标记：宿主那个「工作区」chip 显示 Workspace 标题、本身是
   // 工作区选择器，插件不能改写；工作组归属只有本插件知道，所以另挂一枚只读 chip（没有
   // 归属时不渲染）。`options` 槽只在 hero（空白会话）行渲染，不会出现在普通会话里。
-  // 槽位 order 取「只读状态标记」段（10–19，档位 chip 是 10、本 chip 紧跟 11）；行级
-  // 排布（摊平 .heroOptions + 区号）归 dsh-remote-web-ui，见根 _docs/slot-mount-points.md。
+  // 槽位 order 取「只读状态标记」段（10–19，档位 chip 是 10、本 chip 紧跟 11）只定同区
+  // 先后；跨界区号自声明（本 chip 负区 −10 在 HeroWorkgroupChip.module.css，工作树按钮
+  // 默认区 30 在 WorktreeChip.module.css），摊平 .heroOptions 归 dsh-remote-web-ui，
+  // 见根 _docs/slot-mount-points.md 的 hero 行 order 契约。
   ctx.slots.inject('conversation.hero.options', () => ctx.slots.register(
     {
       name: 'conversation.hero.options',
