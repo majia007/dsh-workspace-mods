@@ -201,7 +201,7 @@ export function apply(ctx: Context): void {
         ...host,
         workgroups: {
           state: () => runtime.state(),
-          bind: (sessionId, profileId) => runtime.bind(sessionId, profileId),
+          bind: (sessionId, profileId, mainDir) => runtime.bind(sessionId, profileId, mainDir, { strictMainDir: true }),
         },
         worktree: (sessionId, request, signal) => worktreeIntoMany(worktreeHost, sessionId, {
           sources: request.source === undefined ? [] : [request.source],

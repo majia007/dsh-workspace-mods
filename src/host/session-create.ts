@@ -27,22 +27,19 @@
  */
 import { randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
-import { isAbsolute } from 'node:path'
+import { isAbsolutePath, profileDirectoryOf, type WorkspaceProfile } from './profiles.ts'
 import { fail } from './tool-errors.ts'
 import type { ToolDefinition, ToolExecution } from './recall/types.ts'
 import type { WorktreeIntoRequest, WorktreeManyResult } from './worktree.ts'
 
-/** 目标工作组的只读视图（`runtime.state().profiles` 的结构子集）。 */
-export interface WorkgroupView {
-  readonly id: string
-  readonly name: string
-  readonly root: string
-}
+/** 主目录匹配需要完整目录集合，直接复用工作组的只读类型。 */
+export type WorkgroupView = WorkspaceProfile
 
 /** 创建工具需要的运行时面：工作组解析与绑定。 */
 export interface WorkgroupAccess {
   state(): { readonly profiles: readonly WorkgroupView[] }
-  bind(sessionId: string, profileId: string): { ok: true } | { ok: false; error: string }
+  /** 创建时必须按落地目录绑定，不能把已失效的选择改成组默认主目录。 */
+  bind(sessionId: string, profileId: string, mainDir: string): { ok: true } | { ok: false; error: string }
 }
 
 /** 工具宿主面：服务一律 `get`，缺失返回 undefined。 */
@@ -118,6 +115,12 @@ function readText(value: unknown, field: string): string | undefined {
   return text.length === 0 ? undefined : text
 }
 
+/** 裸 tools.register 不替 execute 校验参数；拼错或嵌错 main_directory 不能静默建到默认目录。 */
+function checkFields(args: Record<string, unknown>, properties: object, prefix = ''): void {
+  const unknown = Object.keys(args).find(key => !Object.hasOwn(properties, key))
+  if (unknown !== undefined) throw fail(`session_create 未知参数：${prefix}${unknown}`, 'SESSION_CREATE_INVALID_ARGS')
+}
+
 /** 读取 worktree 参数：`{ name }`（原始分支名，必填；分支须事先存在）。 */
 function readWorktreeRequest(value: unknown): WorktreeIntoRequest | undefined {
   if (value === undefined || value === null) return undefined
@@ -125,6 +128,7 @@ function readWorktreeRequest(value: unknown): WorktreeIntoRequest | undefined {
     throw fail('worktree 必须是对象：{ name }', 'SESSION_CREATE_INVALID_ARGS')
   }
   const record = value as Record<string, unknown>
+  checkFields(record, CREATE_PROPERTIES.worktree.properties, 'worktree.')
   const name = readText(record['name'], 'worktree.name')
   if (name === undefined) {
     throw fail('worktree.name 不能为空：分支须事先在目标仓库存在，工具不建分支', 'SESSION_CREATE_INVALID_ARGS')
@@ -133,10 +137,15 @@ function readWorktreeRequest(value: unknown): WorktreeIntoRequest | undefined {
 }
 
 async function resolveTarget(host: SessionCreateHost, args: Record<string, unknown> | undefined): Promise<Target> {
+  checkFields(args ?? {}, CREATE_PROPERTIES)
   const workgroup = readText(args?.['workgroup'], 'workgroup')
   const workspace = readText(args?.['workspace'], 'workspace')
+  const mainDirectory = args?.['main_directory']
   if ((workgroup === undefined) === (workspace === undefined)) {
     throw fail('workgroup 与 workspace 必须且只能给一个', 'SESSION_CREATE_INVALID_ARGS')
+  }
+  if (mainDirectory !== undefined && workgroup === undefined) {
+    throw fail('main_directory 只能与 workgroup 一起用：单工作区会话的主目录就是该工作区', 'SESSION_CREATE_INVALID_ARGS')
   }
   if (workgroup !== undefined) {
     const profiles = host.workgroups.state().profiles
@@ -154,10 +163,25 @@ async function resolveTarget(host: SessionCreateHost, args: Record<string, unkno
       throw fail(`有 ${matches.length} 个同名工作组「${workgroup}」；先请用户确认是哪一个，或改用 workspace 路径（仅单目录任务）`, 'SESSION_CREATE_AMBIGUOUS_WORKGROUP')
     }
     const profile = matches[0]!
+    if (mainDirectory !== undefined) {
+      const requested = readText(mainDirectory, 'main_directory')
+      if (requested === undefined || !isAbsolutePath(requested)) {
+        throw fail('main_directory 必须是非空的绝对路径', 'SESSION_CREATE_INVALID_ARGS')
+      }
+      // 归一化只用于匹配。注册表、创建、绑定和回执都用同一条配置原路径。
+      const path = profileDirectoryOf(profile, requested)
+      if (path === undefined) {
+        throw fail(
+          `main_directory 不在工作组「${profile.name}」的目录里：${requested}`,
+          'SESSION_CREATE_INVALID_ARGS',
+        )
+      }
+      return { path, profile, requireWorkspace: false }
+    }
     return { path: profile.root, profile, requireWorkspace: false }
   }
   const path = workspace!
-  if (!isAbsolute(path)) {
+  if (!isAbsolutePath(path)) {
     throw fail(`workspace 必须是绝对路径，收到 ${path}`, 'SESSION_CREATE_INVALID_ARGS')
   }
   return { path, requireWorkspace: true }
@@ -177,7 +201,7 @@ async function assertDirectory(path: string): Promise<void> {
 /**
  * 执行一次会话创建。
  * @param host - 工具宿主面（sessionController / workspaceRegistry / 工作组运行时）。
- * @param args - 工具参数：workgroup 或 workspace 二选一；prompt 必填；worktree / agent_preset / title 可选。
+ * @param args - 工具参数：workgroup（可指定 main_directory）或 workspace 二选一；prompt 必填。
  * @param exec - 工具执行上下文（调用方会话与取消信号）。
  * @returns 新会话 id、落点与投递结果。
  */
@@ -236,10 +260,12 @@ export async function executeSessionCreate(
   }
 
   if (target.profile !== undefined) {
-    const bound = host.workgroups.bind(sessionId, target.profile.id)
-    if (!bound.ok) {
+    try {
+      const bound = host.workgroups.bind(sessionId, target.profile.id, target.path)
+      if (!bound.ok) throw new Error(bound.error)
+    } catch (error) {
       throw fail(
-        `会话 ${sessionId} 已创建，但绑定工作组「${target.profile.name}」失败：${bound.error}`,
+        `会话 ${sessionId} 已创建，但绑定工作组「${target.profile.name}」失败，首轮提示未投递：${messageOf(error)}`,
         'SESSION_CREATE_BIND_FAILED',
       )
     }
@@ -297,13 +323,13 @@ export async function executeSessionCreate(
 
   const where = target.profile === undefined
     ? `工作区 ${target.path}`
-    : `工作组「${target.profile.name}」的主目录 ${target.path}`
+    : `工作组「${target.profile.name}」，会话主目录 ${target.path}`
   const warning = notes.length === 0 ? undefined : notes.join('')
   const message = [
     `已创建会话 ${sessionId}（${where}）。`,
     prompted ? '首轮提示已作为用户消息投递。' : '首轮提示未投递。',
     ...(primary !== null
-      ? [`已在 worktree ${primary.path}（分支 ${primary.branch}）中开始工作。`]
+      ? [`已在 worktree ${primary.path}（分支 ${primary.branch}）。`]
       : worktree !== undefined && worktree.extras.length > 0
         ? [`已登记 ${worktree.extras.length} 个附加检出（会话工作目录仍在 ${target.path}）。`]
         : []),
@@ -328,6 +354,42 @@ const SESSION_CREATE_DESCRIPTION = [
   '没有可用的 workgroup、或工作组名不存在时，请用户建工作组或给出正确的工作组名，不要改用 workspace 猜。',
 ].join('')
 
+const CREATE_PROPERTIES = {
+  workgroup: {
+    type: 'string',
+    description: '工作组名（运行时上下文里「工作组」后面的名字），与 workspace 二选一。任务跨多个工作区、或用户指定了工作组时用。',
+  },
+  workspace: {
+    type: 'string',
+    description: '已注册工作区的绝对路径（别填工作组名），与 workgroup 二选一。任务只涉及一份工作区时用。',
+  },
+  main_directory: {
+    type: 'string',
+    description: '仅 workgroup：组内某一目录的绝对路径。新会话建在该目录并以它为主目录；省略用组默认主目录。',
+  },
+  worktree: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      name: { type: 'string', description: '原始分支名（不要预先 URL 编码）；分支须事先在目标仓库存在，工具不建分支。检出在源仓库池目录中，池外已有检出或分支不存在时失败（只记 warning、新会话不迁移）。' },
+    },
+    required: ['name'],
+    description: '建好会话后立刻在目标工作组/工作区的仓库里进入已存在分支的 worktree（每个仓库各一条，子仓库随父检出跟随）；主目录的检出切换会话工作目录，其余只登记为附加检出。',
+  },
+  prompt: {
+    type: 'string',
+    description: '首轮提示，作为用户消息投递给新会话；只转发用户让你发的内容。',
+  },
+  agent_preset: {
+    type: 'string',
+    description: 'agent 预设名；省略用默认预设。',
+  },
+  title: {
+    type: 'string',
+    description: '会话标题。',
+  },
+}
+
 /**
  * 构造 session_create 工具定义。
  * @param host - 宿主面；执行期才取各服务。
@@ -340,37 +402,7 @@ export function createSessionCreateTool(host: SessionCreateHost): ToolDefinition
     parameters: {
       type: 'object',
       additionalProperties: false,
-      properties: {
-        workgroup: {
-          type: 'string',
-          description: '工作组名（运行时上下文里「工作组」后面的名字），与 workspace 二选一。任务跨多个工作区、或用户指定了工作组时用。',
-        },
-        workspace: {
-          type: 'string',
-          description: '已注册工作区的绝对路径（别填工作组名），与 workgroup 二选一。任务只涉及一份工作区时用。',
-        },
-        worktree: {
-          type: 'object',
-          additionalProperties: false,
-          properties: {
-            name: { type: 'string', description: '原始分支名（不要预先 URL 编码）；分支须事先在目标仓库存在，工具不建分支。检出在源仓库池目录中，池外已有检出或分支不存在时失败（只记 warning、新会话不迁移）。' },
-          },
-          required: ['name'],
-          description: '建好会话后立刻在目标工作组/工作区的仓库里进入已存在分支的 worktree（每个仓库各一条，子仓库随父检出跟随）；主目录的检出切换会话工作目录，其余只登记为附加检出。',
-        },
-        prompt: {
-          type: 'string',
-          description: '首轮提示，作为用户消息投递给新会话；只转发用户让你发的内容。',
-        },
-        agent_preset: {
-          type: 'string',
-          description: 'agent 预设名；省略用默认预设。',
-        },
-        title: {
-          type: 'string',
-          description: '会话标题。',
-        },
-      },
+      properties: CREATE_PROPERTIES,
       required: ['prompt'],
     },
     output: {

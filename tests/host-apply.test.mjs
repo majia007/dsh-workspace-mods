@@ -242,6 +242,43 @@ test('注册五个会话工具，卸载时一并注销', async () => {
   }
 })
 
+test('session_create 接线：建会话期间别的实例移除了落地目录，不得改绑默认目录再投递', async () => {
+  const { home, app, api } = await makeHome()
+  const previous = process.env['DSH_HOME']
+  process.env['DSH_HOME'] = home
+  const tools = new Map()
+  const calls = []
+  const ctx = makeContext({ list: async () => [] }, {
+    tools: toolRegistry(tools),
+    workspaceRegistry: { list: () => [], resolveByPath: async () => undefined },
+    sessionController: {
+      async create({ cwd }) {
+        calls.push(cwd)
+        await writeFile(join(home, 'workspace-sidebar.json'), JSON.stringify({
+          version: 3, profiles: [{ id: 'p1', name: '一号', root: app, rootAlias: 'app', extras: [] }], sessions: {},
+        }))
+        return { sessionId: 's-new' }
+      },
+      async prompt() { calls.push('prompt'); return { accepted: true } },
+    },
+  })
+  try {
+    apply(ctx)
+    await assert.rejects(
+      tools.get('session_create').execute({ workgroup: '一号', main_directory: api, prompt: '测试' }, { agent: { session: { id: 's1' } } }),
+      error => error.code === 'SESSION_CREATE_BIND_FAILED' && error.message.includes('s-new'),
+    )
+    assert.deepEqual(calls, [api])
+    assert.equal(ctx.provided.get('workspaceGroups').directoriesFor('s-new'), undefined)
+    assert.deepEqual(JSON.parse(await readFile(join(home, 'workspace-sidebar.json'), 'utf8')).sessions, {})
+  } finally {
+    for (const dispose of ctx.effects) dispose?.()
+    if (previous === undefined) delete process.env['DSH_HOME']
+    else process.env['DSH_HOME'] = previous
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
 test('工作树装配：默认源依次取有效会话主目录、所属工作区、header.cwd，不取工作目录投影', async () => {
   const { home, app, api } = await makeHome()
   const previous = process.env['DSH_HOME']

@@ -3,7 +3,7 @@
  * prompt 必填与失败回执。
  *
  * 假 ctx 只证明「在期望时机调了期望服务」；真实 sessionController / workspaceRegistry
- * 的形状以宿主 checkeout 为准，真机行为以安装后实测为准。
+ * 的形状以宿主 checkout 为准，真机行为以安装后实测为准。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -23,22 +23,25 @@ function exec(agent = { session: CALLER }, signal = undefined) {
  * 假宿主：sessionController / workspaceRegistry / agents / sessionTitle 全按最小面桩出。
  * @param options.created - create 返回的会话 id。
  * @param options.profiles - 工作组列表。
- * @param options.resolve - 工作区解析结果：对象、undefined 或 'throw'。
+ * @param options.resolve - 按目录解析工作区的函数，或 'throw'。
  * @param options.promptError - 首轮投递抛出的错误。
- * @param options.bindResult - 工作组绑定结果。
+ * @param options.bindResult - 工作组绑定结果；bindError 则模拟绑定抛错。
+ * @param options.worktree - 可选的检出入口。
  * @param options.withController - false 时模拟精简组合（无 sessionController）。
  */
 function makeHost(options = {}) {
-  const calls = { create: [], prompts: [], binds: [], renames: [] }
+  const calls = { resolves: [], create: [], prompts: [], binds: [], renames: [], order: [] }
   const created = options.created ?? 's-new'
   const profiles = options.profiles ?? []
   const resolve = options.resolve === undefined ? () => ({ id: 'w1' }) : options.resolve
   const controller = options.withController === false ? undefined : {
     async create(request) {
+      calls.order.push('create')
       calls.create.push(request)
       return { sessionId: created }
     },
     async prompt(request, signal) {
+      calls.order.push('prompt')
       calls.prompts.push({ request, signal })
       if (options.promptError) throw options.promptError
       return { accepted: true }
@@ -47,9 +50,10 @@ function makeHost(options = {}) {
   const services = {
     sessionController: controller,
     workspaceRegistry: {
-      async resolveByPath() {
+      async resolveByPath(path) {
+        calls.resolves.push(path)
         if (resolve === 'throw') throw new Error('registry down')
-        return resolve()
+        return resolve(path)
       },
     },
     agents: { get: () => ({ session: { id: created } }) },
@@ -62,14 +66,20 @@ function makeHost(options = {}) {
   }
   const workgroups = {
     state: () => ({ profiles }),
-    bind(sessionId, profileId) {
-      calls.binds.push({ sessionId, profileId })
+    bind(sessionId, profileId, mainDir) {
+      calls.order.push('bind')
+      calls.binds.push({ sessionId, profileId, ...(mainDir === undefined ? {} : { mainDir }) })
+      if (options.bindError) throw options.bindError
       return options.bindResult ?? { ok: true }
     },
   }
+  const worktree = options.worktree === undefined ? undefined : (...args) => {
+    calls.order.push('worktree')
+    return options.worktree(...args)
+  }
   return {
     calls,
-    tool: createSessionCreateTool({ get: name => services[name], workgroups }),
+    tool: createSessionCreateTool({ get: name => services[name], workgroups, worktree }),
   }
 }
 
@@ -97,6 +107,12 @@ test('工具说明写明用途与目标选择，prompt 在 schema 里必填', ()
   assert.match(tool.description, /workgroup/)
   assert.match(tool.description, /workspace/)
   assert.deepEqual(tool.parameters.required, ['prompt'])
+  const main = tool.parameters.properties.main_directory
+  assert.equal(main.type, 'string')
+  assert.match(main.description, /workgroup/)
+  assert.match(main.description, /绝对路径/)
+  assert.match(main.description, /新会话建在/)
+  assert.match(main.description, /默认主目录/)
 })
 
 test('按工作组创建：attach 工作区、写绑定、投递首轮、命名标题', async () => {
@@ -109,7 +125,7 @@ test('按工作组创建：attach 工作区、写绑定、投递首轮、命名�
       exec(),
     )
     assert.deepEqual(calls.create, [{ workspaceId: 'w1' }])
-    assert.deepEqual(calls.binds, [{ sessionId: 's-new', profileId: 'g1' }])
+    assert.deepEqual(calls.binds, [{ sessionId: 's-new', profileId: 'g1', mainDir: workspace }])
     assert.equal(calls.prompts[0].request.sessionId, 's-new')
     assert.equal(calls.prompts[0].request.content[0].text, '请查一下')
     assert.deepEqual(calls.renames.map(call => call.title), ['新任务'])
@@ -228,16 +244,20 @@ test('首轮投递失败不影响会话本身，返回 warning', async () => {
   })
 })
 
-test('绑定失败把已创建的会话 id 带进错误', async () => {
+test('绑定被拒或抛错都带已创建的会话 id，不进入工作树、不投递首轮', async () => {
   await withWorkspace(async ({ workspace }) => {
-    const { tool } = makeHost({
-      profiles: [{ id: 'g1', name: '组一', root: workspace }],
-      bindResult: { ok: false, error: '配置不存在' },
-    })
-    await assert.rejects(
-      tool.execute({ workgroup: '组一', prompt: '做一下' }, exec()),
-      error => error.code === 'SESSION_CREATE_BIND_FAILED' && /s-new/.test(error.message),
-    )
+    for (const failure of [{ bindResult: { ok: false, error: '配置不存在' } }, { bindError: new Error('配置不存在') }]) {
+      const { tool, calls } = makeHost({
+        profiles: [{ id: 'g1', name: '组一', root: workspace, rootAlias: '根', extras: [] }],
+        worktree: async () => {},
+        ...failure,
+      })
+      await assert.rejects(
+        tool.execute({ workgroup: '组一', main_directory: workspace, prompt: '做一下', worktree: { name: 'dev' } }, exec()),
+        error => error.code === 'SESSION_CREATE_BIND_FAILED' && /s-new.*配置不存在/.test(error.message),
+      )
+      assert.deepEqual(calls.order, ['create', 'bind'])
+    }
   })
 })
 
@@ -249,8 +269,115 @@ test('工作组主目录没有已注册工作区时退回 cwd 建会话', async 
     })
     const result = await tool.execute({ workgroup: '组一', prompt: '做一下' }, exec())
     assert.deepEqual(calls.create, [{ cwd: workspace }])
-    assert.deepEqual(calls.binds, [{ sessionId: 's-new', profileId: 'g1' }])
+    assert.deepEqual(calls.binds, [{ sessionId: 's-new', profileId: 'g1', mainDir: workspace }])
     assert.equal(result.workgroup, '组一')
+  })
+})
+
+test('main_directory 指定未注册的组内目录：创建、绑定、回执都用配置中的路径原形', async () => {
+  await withWorkspace(async ({ root, workspace }) => {
+    const extra = join(root, 'extra')
+    await mkdir(extra, { recursive: true })
+    const { tool, calls } = makeHost({
+      profiles: [{
+        id: 'g1', name: '组一', root: workspace, rootAlias: 'main',
+        extras: [{ alias: 'extra', path: extra }],
+      }],
+      // extra 不是已注册工作区：会话按 cwd 建在那条目录（与工作组目标同一条路）。
+      resolve: () => undefined,
+    })
+    const result = await tool.execute(
+      { workgroup: '组一', main_directory: ` ${extra}/./ `, prompt: '做一下' },
+      exec(),
+    )
+    assert.deepEqual(calls.resolves, [extra])
+    assert.deepEqual(calls.create, [{ cwd: extra }])
+    assert.deepEqual(calls.binds, [{ sessionId: 's-new', profileId: 'g1', mainDir: extra }])
+    assert.deepEqual(calls.order, ['create', 'bind', 'prompt'])
+    assert.equal(result.workspace, extra)
+    assert.match(result.message, /会话主目录/)
+  })
+})
+
+test('main_directory 命中已注册工作区：先绑定再进工作树，首轮失败不误报已开始工作', async () => {
+  await withWorkspace(async ({ root, workspace }) => {
+    const extra = join(root, 'Extra Dir')
+    await mkdir(extra)
+    const variant = process.platform === 'win32' ? extra.toUpperCase().replaceAll('\\', '/') : extra
+    const checkout = join(root, 'checkout')
+    const { tool, calls } = makeHost({
+      profiles: [{ id: 'g1', name: '组一', root: workspace, rootAlias: '根', extras: [{ alias: '附加', path: extra }] }],
+      resolve: path => path === extra ? { id: 'w-extra' } : undefined,
+      worktree: async (_id, request) => {
+        const entered = { source: extra, path: checkout, branch: request.name }
+        return { primary: entered, entered, extras: [], failures: [], warnings: [] }
+      },
+      promptError: new Error('投递异常'),
+    })
+    const result = await tool.execute({
+      workgroup: '组一', main_directory: `${variant}/`, worktree: { name: 'dev' }, prompt: '任务',
+    }, exec())
+    assert.deepEqual(calls.resolves, [extra])
+    assert.deepEqual(calls.create, [{ workspaceId: 'w-extra' }])
+    assert.deepEqual(calls.binds, [{ sessionId: 's-new', profileId: 'g1', mainDir: extra }])
+    assert.deepEqual(calls.order, ['create', 'bind', 'worktree', 'prompt'])
+    assert.equal(result.workspace, extra)
+    assert.deepEqual(result.worktree, { path: checkout, branch: 'dev' })
+    assert.equal(result.prompted, false)
+    assert.match(result.warning, /投递异常/)
+    assert.doesNotMatch(result.message, /开始工作/)
+  })
+})
+
+test('main_directory 非法、误拼或放错层级均在创建前拒绝，不能静默选默认目录', async () => {
+  await withWorkspace(async ({ root, workspace }) => {
+    const outside = join(root, 'outside')
+    await mkdir(outside, { recursive: true })
+    const profiles = [{
+      id: 'g1', name: '组一', root: workspace, rootAlias: 'main',
+      extras: [],
+    }]
+    const cases = [
+      { workgroup: '组一', main_directory: outside },
+      { workgroup: '组一', main_directory: join(workspace, 'child') },
+      ...['relative', '', '  \t', null, 42].map(main_directory => ({ workgroup: '组一', main_directory })),
+      { workgroup: '组一', mainDir: workspace },
+      { workgroup: '组一', worktree: { name: 'dev', main_directory: workspace } },
+      { workspace, main_directory: ' ' },
+      { workspace, main_directory: workspace },
+    ]
+    if (process.platform === 'win32') {
+      for (const path of ['D:relative', '\\', '/']) {
+        cases.push({ workspace: path }, { workgroup: '组一', main_directory: path })
+      }
+    }
+    for (const args of cases) {
+      const { tool, calls } = makeHost({ profiles })
+      await assert.rejects(
+        tool.execute({ prompt: '做一下', ...args }, exec()),
+        error => error.code === 'SESSION_CREATE_INVALID_ARGS',
+        JSON.stringify(args),
+      )
+      assert.deepEqual(calls.resolves, [])
+      assert.deepEqual(calls.order, [])
+    }
+  })
+})
+
+test('main_directory 在组中但已消失或变成文件时拒绝，不退到默认主目录', async () => {
+  await withWorkspace(async ({ root, workspace }) => {
+    const file = join(root, 'file')
+    await writeFile(file, 'x')
+    for (const path of [file, join(root, 'missing')]) {
+      const { tool, calls } = makeHost({
+        profiles: [{ id: 'g1', name: '组一', root: workspace, rootAlias: '根', extras: [{ alias: '附加', path }] }],
+      })
+      await assert.rejects(
+        tool.execute({ workgroup: '组一', main_directory: path, prompt: '任务' }, exec()),
+        error => error.code === 'SESSION_CREATE_BAD_TARGET',
+      )
+      assert.deepEqual(calls.order, [])
+    }
   })
 })
 
