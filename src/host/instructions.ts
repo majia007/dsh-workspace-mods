@@ -21,10 +21,16 @@
  * - **以「当前上下文可见」记账**：`seen` 只在读不到会话面时兜底。压缩（surface replace）会把
  *   已下发的消息移出 `surface.nodes`，模型从此看不到那些指令——之后的触碰按「没下发过」重发，
  *   与宿主 `agent-instructions` 的 `visibleInstructionChanges` 同一判据。
- * - **读过就不再注入**：模型用 `read` 完整读过某个指令文件（`offset` 从 1 起、行数等于总行数、
- *   没有行内截断），且那次读取仍在可见面里时，同一份内容不再重复下发。只读了一段、行被截断、
- *   读完之后文件又改过都不算——判据取自 `read` 落在 `tool/result` 事件 `meta` 里的结构化窗口。
- *   此项没有配置项，始终生效。
+ * - **整份读过就不再注入**：模型用 `read` 整份读过某个指令文件（`offset` 从 1 起、行号连续；
+ *   完整覆盖全部行，或因单行/字节/行数上限只返回前段——后者要求这次调用没显式 `limit` 到
+ *   部分行），且那次读取仍在可见面里时，同一份内容不再重复下发。行内截断（长行带
+ *   `... (line truncated to N chars)` 标记）不算没读完：比对时把磁盘正文按同一上限重渲染；
+ *   被上限截断时只比已读前段并要求当前文件总行数不变。只读了一段、读完之后文件又改过、
+ *   或未读尾部增删行都不算——判据取自 `tool/result` 的 `meta`（从 `sourceEventSeqs`
+ *   回查 `tool/call` 确认调用是 `read` 并取显式 `limit`；结果裁剪器的替换事件会顺着
+ *   `sourceEventSeqs` 递归追到原调用，查不到参数时上限前段不剪，宁可按未读重发）。与
+ *   `@jia-tools/dsh-session-context-config` 的 `dedupeReadInstructions` 同口径（独立仓库各自
+ *   保有实现，改一侧同步另一侧）。此项没有配置项，始终生效。
  * - **完整路径**：附加目录不在会话工作目录的投影根下，相对路径没有稳定含义，所以显示
  *   与 scope 都用绝对路径（工作组的提示段本来也要求跨目录用绝对路径）。
  *
@@ -44,7 +50,7 @@ export interface InstructionSessionLike {
   /** 当前模型可见的事件序列；与 `eventAt` 配套，缺任一项都退回纯记账。 */
   readonly surface?: { readonly nodes?: readonly number[] } | null
   /** 按 seq 取会话事件；不在 `surface.nodes` 里的事件模型看不到。 */
-  eventAt?(seq: number): { readonly type?: unknown; readonly data?: unknown } | undefined
+  eventAt?(seq: number): { readonly type?: unknown; readonly data?: unknown; readonly sourceEventSeqs?: unknown } | undefined
 }
 
 /** Agent 的最小面。 */
@@ -399,38 +405,205 @@ async function loadChain(chain: readonly string[], root: string, maxSourceBytes:
   return loaded
 }
 
-/** `read` 的结构化窗口还原出的路径与正文指纹。 */
+/** 一次「整份读取」的可见窗口：指纹、覆盖行数与单行截断上限。 */
+interface ReadRecord {
+  /** read 让模型看到的正文指纹（逐行剥离尾部 \r 后整体 trim；长行保留 read 截断后的形态）。 */
+  readonly digest: string
+  /** read 覆盖到的行数（从第 1 行起）；被字节/行数上限截断时小于 totalLines。 */
+  readonly coveredLines: number
+  /** 读取时文件的总行数（read 结构化输出的 totalLines）。 */
+  readonly totalLines: number
+  /** 是否读到了最后一行；行内截断不影响完整性，字节/行数截断才算不完整。 */
+  readonly complete: boolean
+  /** read 的单行截断上限；这次读取没有长行被截断时缺省。 */
+  readonly lineCap?: number
+}
+
+/** `read` 的结构化窗口还原出的路径与可见窗口。 */
 interface CompleteRead {
   readonly path: string
-  readonly digest: string
+  readonly record: ReadRecord
 }
 
 /**
- * 从 `read` 的 `meta` 判断是否「完整读取」并还原正文指纹。
- *
- * 完整 = `offset` 从 1 开始、返回行数等于文件总行数、行号连续、没有行内截断。只读了一段
- * 或行被截断时模型手里没有全文，注入仍有价值，所以不抑制。字段形状来自 `dsh-tool-fs`
- * 的 `presentationMeta`（`{ path, offset, lines, totalLines }`），变了只会退化成「不抑制」。
- * @param meta - `tool/result` 事件的 `meta`。
- * @returns 路径与指纹；不是一次完整读取时为 `undefined`。
+ * read 的单行截断标记（`tool-fs` 的 `read-render.ts` 同形）：正文超上限时输出前 N 字符
+ * 加这个后缀。标记前的正文长度必须恰好等于 N，才认作 read 自己截出来的行。
  */
-function completeRead(meta: unknown): CompleteRead | undefined {
+const TRUNCATED_LINE = /^([\s\S]*)\.\.\. \(line truncated to (\d+) chars\)$/
+
+/** read 逐行剥离行尾 `\r`（与 `read-render.ts` 的 `stripCarriageReturn` 同形）。 */
+function stripTrailingCr(line: string): string {
+  return line.endsWith('\r') ? line.slice(0, -1) : line
+}
+
+/** 按 read 的单行上限折叠一行（与 `read-render.ts` 的 `truncateLine` 同形）。 */
+function truncateReadLine(line: string, cap: number): string {
+  return line.length > cap ? `${line.substring(0, cap)}... (line truncated to ${cap} chars)` : line
+}
+
+/** 解析行尾的 read 截断标记并返回单行上限；不是 read 自己截出来的行返回 undefined。 */
+function truncatedLineCap(text: string): number | undefined {
+  const match = TRUNCATED_LINE.exec(text)
+  if (!match) return undefined
+  const cap = Number(match[2])
+  if (!Number.isSafeInteger(cap) || cap < 0) return undefined
+  return match[1].length === cap ? cap : undefined
+}
+
+/** read 可见行列表的指纹：去掉整体首尾空白后取 sha1。 */
+function digestReadLines(lines: readonly string[]): string {
+  return createHash('sha1').update(lines.join('\n').trim()).digest('hex')
+}
+
+/** 把正文按 read 的可见口径重渲染成行列表：逐行剥尾部 \r、去末尾换行空元素、按上限截断长行。 */
+function readVisibleLines(text: string, lineCap: number | undefined): string[] {
+  const lines = text.split('\n').map(stripTrailingCr)
+  // read 的 totalLines 不把文件末尾的换行当成额外一行：末尾换行产生的空元素去掉一个。
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+  return lineCap === undefined ? lines : lines.map((line) => truncateReadLine(line, lineCap))
+}
+
+/** read 参数里显式给出的行数上限；缺省/非法都按未限定处理（宿主会先校验参数）。 */
+function requestedReadLimit(args: unknown): number | undefined {
+  if (typeof args !== 'object' || args === null) return undefined
+  const limit = (args as { limit?: unknown }).limit
+  return typeof limit === 'number' && Number.isFinite(limit) ? limit : undefined
+}
+
+/**
+ * 从 `read` 的 `meta` 判断是否「整份读取」并还原可见窗口。
+ *
+ * 完整 = `offset` 从 1 开始、行号连续、行数等于 totalLines；被字节/行数上限截断时允许只覆盖
+ * 前 `coveredLines` 行，但前提是调用参数没显式 `limit` 到部分行（limit 缺省或 >= totalLines）。
+ * 行内截断（长行带标记）不视为不完整，记下上限供比对时按同一口径重渲染。字段形状来自
+ * `dsh-tool-fs` 的 `presentationMeta`（`{ path, offset, lines, totalLines }`），变了只会退化
+ * 成「不抑制」。
+ * @param meta - `tool/result` 事件的 `meta`。
+ * @param call - `sourceEventSeqs` 回查出的调用信息；拿不到参数时只认完整读取，上限前段不剪。
+ * @returns 路径与可见窗口；不是一次整份读取时为 `undefined`。
+ */
+function wholeFileRead(meta: unknown, call: ReadCallInfo): CompleteRead | undefined {
   if (typeof meta !== 'object' || meta === null) return undefined
   const record = meta as { path?: unknown; offset?: unknown; lines?: unknown; totalLines?: unknown }
   if (typeof record.path !== 'string' || !isAbsolute(record.path)) return undefined
   if (record.offset !== 1) return undefined
   const totalLines = record.totalLines
   if (typeof totalLines !== 'number' || !Number.isInteger(totalLines) || totalLines < 0) return undefined
-  if (!Array.isArray(record.lines) || record.lines.length !== totalLines) return undefined
+  if (!Array.isArray(record.lines) || record.lines.length > totalLines) return undefined
   const lines: string[] = []
+  const truncated: boolean[] = []
+  let lineCap: number | undefined
   for (const [index, raw] of record.lines.entries()) {
     const line = raw as { number?: unknown; text?: unknown } | null
-    if (typeof line?.text !== 'string') return undefined
-    if (line.number !== index + 1) return undefined
-    if (/\(line truncated to \d+ chars\)$/.test(line.text)) return undefined
+    if (typeof line?.text !== 'string' || line.number !== index + 1) return undefined
+    const cap = truncatedLineCap(line.text)
+    truncated.push(cap !== undefined)
+    if (cap !== undefined) {
+      if (lineCap !== undefined && lineCap !== cap) return undefined
+      lineCap = cap
+    }
     lines.push(line.text)
   }
-  return { path: record.path, digest: fingerprintOf(lines.join('\n')) }
+  // 同一次 read 的单行上限固定：没带标记却超过上限的行说明输出形状不符，不据此去重。
+  if (lineCap !== undefined) {
+    const cap = lineCap
+    if (lines.some((text, index) => !truncated[index] && text.length > cap)) return undefined
+  }
+  const complete = lines.length === totalLines
+  if (!complete) {
+    if (lines.length === 0 || !call.argsKnown) return undefined
+    const limit = requestedReadLimit(call.args)
+    if (limit !== undefined && limit < totalLines) return undefined
+  }
+  return {
+    path: record.path,
+    record: {
+      digest: digestReadLines(lines),
+      coveredLines: lines.length,
+      totalLines,
+      complete,
+      ...lineCap === undefined ? {} : { lineCap },
+    },
+  }
+}
+
+/** 判断磁盘当前正文是否仍与记录里的整份读取一致（完整读取比整段，上限截断比已读前段 + 总行数）。 */
+function matchesReadRecord(record: ReadRecord, content: string): boolean {
+  const lines = readVisibleLines(content, record.lineCap)
+  if (record.complete) return digestReadLines(lines) === record.digest
+  if (lines.length !== record.totalLines) return false
+  return digestReadLines(lines.slice(0, record.coveredLines)) === record.digest
+}
+
+/** `sourceEventSeqs` 回查出的调用信息：是否可作为 `read` 证据、参数是否拿得到。 */
+interface ReadCallInfo {
+  /** 确认是 `read`，或没有 `tool/call` 记录可查（旧形状/假会话）时为 true；查到别的工具时为 false。 */
+  readonly read: boolean
+  /** 是否拿到了 read 的参数对象；上限前段只有拿到参数才能排除显式 `limit`。 */
+  readonly argsKnown: boolean
+  readonly args: unknown
+}
+
+/** 解析 tool/call 的 arguments；不是合法 JSON 时按「参数未知」处理，只能用于完整读取。 */
+function parseReadArgs(raw: unknown): ReadCallInfo {
+  if (typeof raw === 'string') {
+    try {
+      return { read: true, argsKnown: true, args: JSON.parse(raw) as unknown }
+    } catch {
+      return { read: true, argsKnown: false, args: undefined }
+    }
+  }
+  return { read: true, argsKnown: raw !== undefined, args: raw }
+}
+
+/**
+ * 从 `tool/result` 的 `sourceEventSeqs` 找到对应 `tool/call`：确认调用名是 `read` 并取参数。
+ *
+ * `tool/call` 不在可见面上，只能按 seq 回查日志；结果裁剪器（compaction 的
+ * `tool-result-pruner`）会把过大的 `tool/result` 替换成一条新 `tool/result`，并把
+ * `sourceEventSeqs` 指向被替换的原结果——这里顺着链递归追到原调用，最多 4 层。
+ * 完全没有 `sourceEventSeqs` 的旧形状/假会话按「参数未知」处理（完整读取仍可去重，
+ * 上限前段不剪）；有 `sourceEventSeqs` 但追不到 `tool/call` 时不把这条结果当 read
+ * 证据（宁可重发，也不猜显式 limit）。查到 `tool/call` 但不是 `read` 时明确不算证据。
+ */
+function readCallInfo(
+  session: InstructionSessionLike,
+  event: { readonly sourceEventSeqs?: unknown },
+): ReadCallInfo {
+  const refs = event.sourceEventSeqs
+  // 旧形状/假会话没有调用记录：保留完整读取去重，但上限前段因无法排除显式 limit 而不剪。
+  if (!Array.isArray(refs)) return { read: true, argsKnown: false, args: undefined }
+  const visited = new Set<number>()
+  const visit = (seq: number, depth: number): ReadCallInfo | undefined => {
+    if (depth > 4 || visited.has(seq)) return undefined
+    visited.add(seq)
+    let found: { readonly type?: unknown; readonly data?: unknown; readonly sourceEventSeqs?: unknown } | undefined
+    try {
+      found = session.eventAt?.(seq)
+    } catch {
+      return undefined
+    }
+    if (found?.type === 'tool/call') {
+      const data = found.data as { readonly name?: unknown; readonly arguments?: unknown } | null | undefined
+      if (data?.name !== 'read') return { read: false, argsKnown: false, args: undefined }
+      return parseReadArgs(data.arguments)
+    }
+    // 结果裁剪器的替换结果：继续追它引用的原 tool/result（原结果再指向 tool/call）。
+    if (Array.isArray(found?.sourceEventSeqs)) {
+      for (const inner of found.sourceEventSeqs) {
+        if (typeof inner !== 'number') continue
+        const resolved = visit(inner, depth + 1)
+        if (resolved !== undefined) return resolved
+      }
+    }
+    return undefined
+  }
+  for (const ref of refs) {
+    if (typeof ref !== 'number') continue
+    const resolved = visit(ref, 0)
+    if (resolved !== undefined) return resolved
+  }
+  return { read: false, argsKnown: false, args: undefined }
 }
 
 /** 当前上下文里仍可见的已下发状态。 */
@@ -439,8 +612,8 @@ interface VisibleContext {
   readonly files: Map<string, SeenFile & { readonly path: string }>
   /** 本插件消息的正文拼接：用于判断预算标记是否还在上下文里（标记不在 `changes` 里）。 */
   readonly text: string
-  /** 当前可见的完整 `read`：路径键 → 读出的正文指纹（与文件指纹同口径）。 */
-  readonly reads: Map<string, string>
+  /** 当前可见的整份 `read`：路径键 → 读到的可见窗口。 */
+  readonly reads: Map<string, ReadRecord>
 }
 
 /**
@@ -458,19 +631,22 @@ function visibleContext(session: InstructionSessionLike): VisibleContext | undef
   if (nodes === undefined || read === undefined) return undefined
   try {
     const files = new Map<string, SeenFile & { readonly path: string }>()
-    const reads = new Map<string, string>()
+    const reads = new Map<string, ReadRecord>()
     const texts: string[] = []
     for (const seq of nodes) {
       const event = read.call(session, seq)
-      // `read` 的结构化窗口落在 `tool/result` 的 `meta`：完整读过同一份内容就不必再注入。
+      // `read` 的结构化窗口落在 `tool/result` 的 `meta`：整份读过同一份内容就不必再注入。
       if (event?.type === 'tool/result') {
         const data = event.data as {
           readonly message?: { readonly isError?: unknown } | null
           readonly meta?: unknown
         } | undefined
         if (data?.message?.isError !== true) {
-          const loaded = completeRead(data?.meta)
-          if (loaded !== undefined) reads.set(pathKey(loaded.path), loaded.digest)
+          const call = readCallInfo(session, event)
+          if (call.read) {
+            const loaded = wholeFileRead(data?.meta, call)
+            if (loaded !== undefined) reads.set(pathKey(loaded.path), loaded.record)
+          }
         }
         continue
       }
@@ -643,11 +819,14 @@ export function createInstructionSupplement(options: InstructionSupplementOption
       }
       // 预算只约束本次要下发的文件（新出现的、内容变了的）：已下发的不重发，也不会因为
       // 预算被「撤回」；被省略的保持未下发，下次触碰放得下时再补。比较用去首尾空白的指纹。
-      // 模型已完整读过同一份内容（且那次读取仍可见）时也跳过——重复注入只是白占上下文。
+      // 模型已整份读过同一份内容（且那次读取仍可见）时也跳过——重复注入只是白占上下文；
+      // 行内截断/上限截断按磁盘当前正文的可见前段比对（见 matchesReadRecord）。
       const reads = visible?.reads
       const deliver = files.filter((file) => {
         const path = pathKey(file.path)
-        return previous.get(path)?.digest !== file.fingerprint && reads?.get(path) !== file.fingerprint
+        if (previous.get(path)?.digest === file.fingerprint) return false
+        const read = reads?.get(path)
+        return read === undefined || !matchesReadRecord(read, file.content)
       })
       const { kept, omitted, truncated } = applyBudget(deliver, root, maxBytes)
       const delivered = new Set(kept.map(file => file.path))

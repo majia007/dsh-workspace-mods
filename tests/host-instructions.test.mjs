@@ -1,7 +1,7 @@
 // 工作组附加目录的 AGENTS.md 补充：首次触碰才发现、与工作目录有包含关系的目录跳过、
 // 预算复用宿主 agent-instructions 行的配置（读不到不裁剪；按本次下发的整条消息计、
 // 只随裁剪结果变化下发一次）、内容变化/删除出通知、压缩后按可见性补发、比较忽略首尾空白、
-// 模型完整读过同一份内容时不再注入（压缩掉读取证据后照常注入）。
+// 模型整份读过同一份内容时不再注入（含行内截断与字节/行数上限前段；压缩掉读取证据后照常注入）。
 // 单测直接用临时目录证明发现与渲染；宿主里 pre-step 的折叠时机以真机为准。
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -47,6 +47,12 @@ function visibleSession(id, cwd) {
     surface: { nodes: [] },
     eventAt: seq => events.get(seq),
   }
+  /** 只写日志、不进入可见面的事件（如 `tool/call`：它不是消息事件，不在 surface 上）。 */
+  const appendLogOnly = (event) => {
+    const seq = events.size
+    events.set(seq, event)
+    return seq
+  }
   /** 追加任意会话事件并让它进入可见面（对应宿主按顺序 append）。 */
   const appendEvent = (event) => {
     const seq = events.size
@@ -57,6 +63,7 @@ function visibleSession(id, cwd) {
   return {
     session,
     appendEvent,
+    appendLogOnly,
     append(message) {
       appendEvent({ type: 'user/message', data: { content: message.content, source: message.source } })
     },
@@ -69,20 +76,55 @@ function visibleSession(id, cwd) {
 }
 
 /**
- * 一次 `read` 的 `tool/result` 事件：`meta` 是 dsh-tool-fs 的 `presentationMeta` 结构
- * （`{ path, offset, lines, totalLines }`）。`lines` 与 `totalLines` 可覆盖，用来模拟只读了一段。
+ * 把正文按 read 的可见口径转成行列表（与 read 的 totalLines 同口径：末尾换行不额外算一行）。
  */
-function readEvent(path, text, { offset = 1, lines, totalLines, isError = false } = {}) {
-  const built = text === ''
-    ? []
-    : text.split('\n').map((line, index) => ({ number: index + 1, text: line }))
+function readLines(text, lineCap) {
+  const raw = text === '' ? [] : (text.endsWith('\n') ? text.slice(0, -1) : text).split('\n')
+  return raw.map((line, index) => ({
+    number: index + 1,
+    text: lineCap !== undefined && line.length > lineCap
+      ? `${line.substring(0, lineCap)}... (line truncated to ${lineCap} chars)`
+      : line,
+  }))
+}
+
+/**
+ * 一次 `read` 的 `tool/result` 事件：`meta` 是 dsh-tool-fs 的 `presentationMeta` 结构
+ * （`{ path, offset, lines, totalLines }`）。`lineCap` 模拟单行截断，`coveredLines` 模拟
+ * 字节/行数上限只返回前段，`lines`/`totalLines` 可直接覆盖成任意窗口。
+ */
+function readEvent(path, text, {
+  offset = 1,
+  lines,
+  totalLines,
+  lineCap,
+  coveredLines,
+  isError = false,
+  sourceEventSeqs,
+} = {}) {
+  const all = readLines(text, lineCap)
+  const windowLines = offset > 1 ? all.slice(offset - 1) : all
+  const covered = coveredLines === undefined ? windowLines : windowLines.slice(0, Math.max(0, coveredLines))
   return {
     type: 'tool/result',
+    ...(sourceEventSeqs === undefined ? {} : { sourceEventSeqs }),
     data: {
       message: { role: 'tool', content: [], isError },
-      meta: { path, offset, lines: lines ?? built, totalLines: totalLines ?? built.length },
+      meta: { path, offset, lines: lines ?? covered, totalLines: totalLines ?? all.length },
     },
   }
+}
+
+/**
+ * 追加一次真实形状的 read：先记 `tool/call`（日志事件、不在可见面上），再记引用它的
+ * `tool/result`（`sourceEventSeqs` 指向 call 的 seq，显式 limit/offset 从那里回查）。
+ */
+function appendRead(face, path, text, { args, ...options } = {}) {
+  const callSeq = face.appendLogOnly({
+    type: 'tool/call',
+    data: { name: 'read', arguments: JSON.stringify({ file_path: path, ...(args ?? {}) }) },
+  })
+  face.appendEvent(readEvent(path, text, { ...options, sourceEventSeqs: [callSeq] }))
 }
 
 test('首次触碰附加目录文件时，从该附加目录自己的项目根发现整条链', async () => {
@@ -246,7 +288,7 @@ test('比较口径忽略首尾空白：只改排版不重发，改内容才出 U
   }
 })
 
-test('模型已完整读过附加目录的 AGENTS.md：同一份内容不再注入', async () => {
+test('模型已整份读过附加目录的 AGENTS.md：同一份内容不再注入', async () => {
   const { home, work, extra } = await flatFixture('规则')
   try {
     const target = join(extra, 'a.ts')
@@ -263,15 +305,19 @@ test('模型已完整读过附加目录的 AGENTS.md：同一份内容不再注�
     complete.appendEvent(readEvent(agents, '规则'))
     assert.equal((await composeOnce(complete)).message, undefined)
 
+    // 非 read 工具恰好带同形 meta：不算已读证据，照常注入。
+    const foreign = visibleSession('s1f', work)
+    const foreignCall = foreign.appendLogOnly({
+      type: 'tool/call',
+      data: { name: 'grep', arguments: JSON.stringify({ pattern: 'x' }) },
+    })
+    foreign.appendEvent({ ...readEvent(agents, '规则'), sourceEventSeqs: [foreignCall] })
+    assert.ok((await composeOnce(foreign)).message, '非 read 工具不当作已读证据')
+
     // 只读了一段（行数少于总行数）：模型没拿到全文，照常注入。
     const partial = visibleSession('s2', work)
     partial.appendEvent(readEvent(agents, '规则', { lines: [], totalLines: 3 }))
     assert.ok((await composeOnce(partial)).message, '没读全时照常注入')
-
-    // 行被截断：同样不算读完。
-    const cut = visibleSession('s3', work)
-    cut.appendEvent(readEvent(agents, '规则... (line truncated to 40 chars)'))
-    assert.ok((await composeOnce(cut)).message, '行被截断时照常注入')
 
     // 读完之后文件改了：读到的不是现在的正文，照常注入新内容。
     const stale = visibleSession('s4', work)
@@ -280,6 +326,106 @@ test('模型已完整读过附加目录的 AGENTS.md：同一份内容不再注�
     const refreshed = await composeOnce(stale)
     assert.match(textOf(refreshed.message), /新规则/)
     assert.deepEqual(refreshed.message.source.changes.map(change => change.action), ['set'])
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('行内截断与字节/行数上限前段：按 read 可见内容整份匹配时不再注入', async () => {
+  const longLine = '长'.repeat(2195)
+  const fileLines = Array.from({ length: 12 }, (_, index) => (index === 2 ? longLine : `line ${index + 1}`))
+  // 复刻真实形状：CRLF + 文件末尾换行；read 第 3 行截到 2000 字符。
+  const content = `${fileLines.join('\r\n')}\r\n`
+  const { home, work, extra } = await flatFixture(content)
+  try {
+    const target = join(extra, 'a.ts')
+    const agents = join(extra, 'AGENTS.md')
+    const readText = `${fileLines.join('\n')}\n`
+    const composeOnce = async (face) => {
+      const instructions = supplement({ cwd: work, dirs: [work, extra], budget: {} })
+      const agent = { session: face.session }
+      instructions.touch(agent, target)
+      return instructions.compose(agent)
+    }
+
+    // 完整读取（全部 12 行，第 3 行被行内截断）：行内截断不算没读完。
+    const complete = visibleSession('s1', work)
+    appendRead(complete, agents, readText, { lineCap: 2000 })
+    assert.equal((await composeOnce(complete)).message, undefined, '行内截断不算没读完')
+
+    // 被字节/行数上限截在 8/12 行（未显式 limit）：已读前段与当前磁盘正文一致，不再注入。
+    const prefix = visibleSession('s2', work)
+    appendRead(prefix, agents, readText, { lineCap: 2000, coveredLines: 8 })
+    assert.equal((await composeOnce(prefix)).message, undefined, '上限截断按已读前段匹配')
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('显式 limit/offset 只读一段、已读前段变化或未读尾部增删行：照常注入', async () => {
+  const fileLines = Array.from({ length: 12 }, (_, index) => `line ${index + 1}`)
+  const content = fileLines.join('\n')
+  const { home, work, extra } = await flatFixture(content)
+  try {
+    const target = join(extra, 'a.ts')
+    const agents = join(extra, 'AGENTS.md')
+    const composeOnce = async (face) => {
+      const instructions = supplement({ cwd: work, dirs: [work, extra], budget: {} })
+      const agent = { session: face.session }
+      instructions.touch(agent, target)
+      return instructions.compose(agent)
+    }
+
+    // 显式 limit 只读前 8 行（即使内容匹配）：不算整份读取。
+    const sliced = visibleSession('s1', work)
+    appendRead(sliced, agents, content, { coveredLines: 8, args: { limit: 8 } })
+    assert.ok((await composeOnce(sliced)).message, '显式 limit 只读一段时照常注入')
+
+    // 结果裁剪器把原 tool/result 替换成新事件、sourceEventSeqs 指向原结果：
+    // 仍要顺着链追到 tool/call 的显式 limit，不能把前段当成整份读取。
+    const pruned = visibleSession('s1p', work)
+    const readCall = pruned.appendLogOnly({
+      type: 'tool/call',
+      data: { name: 'read', arguments: JSON.stringify({ file_path: agents, limit: 8 }) },
+    })
+    const original = pruned.appendLogOnly(readEvent(agents, content, { coveredLines: 8, sourceEventSeqs: [readCall] }))
+    pruned.appendEvent({ ...readEvent(agents, content, { coveredLines: 8 }), sourceEventSeqs: [original] })
+    assert.ok((await composeOnce(pruned)).message, '经结果裁剪器替换后仍识别出显式 limit')
+
+    // 调用记录不可查时无法排除显式 limit：上限前段不剪，宁可按未读照常注入。
+    const lost = visibleSession('s1l', work)
+    lost.appendEvent(readEvent(agents, content, { coveredLines: 8 }))
+    assert.ok((await composeOnce(lost)).message, '查不到调用参数时上限前段照常注入')
+    const broken = visibleSession('s1b', work)
+    broken.appendEvent({ ...readEvent(agents, content, { coveredLines: 8 }), sourceEventSeqs: [999] })
+    assert.ok((await composeOnce(broken)).message, '调用引用追不到时上限前段照常注入')
+
+    // offset 从第 2 行开始：不算整份读取。
+    const tail = visibleSession('s2', work)
+    appendRead(tail, agents, content, { offset: 2 })
+    assert.ok((await composeOnce(tail)).message, 'offset 不是 1 时照常注入')
+
+    // 显式 limit 覆盖到文件末尾、但被上限截断：仍算整份读取意图，已读前段一致时不注入。
+    const covered = visibleSession('s2b', work)
+    appendRead(covered, agents, content, { coveredLines: 8, args: { limit: 12 } })
+    assert.equal((await composeOnce(covered)).message, undefined, 'limit 覆盖全文时按整份读取处理')
+
+    // 已读前段变了：照常注入新内容。
+    const changed = visibleSession('s3', work)
+    appendRead(changed, agents, content, { coveredLines: 8 })
+    await writeFile(agents, ['line 1 changed', ...fileLines.slice(1)].join('\n'))
+    const changedMsg = await composeOnce(changed)
+    assert.match(textOf(changedMsg.message), /line 1 changed/)
+    assert.deepEqual(changedMsg.message.source.changes.map(change => change.action), ['set'])
+
+    // 未读尾部增删行（总行数变了）：照常注入。
+    await writeFile(agents, content)
+    const grown = visibleSession('s4', work)
+    appendRead(grown, agents, content, { coveredLines: 8 })
+    await writeFile(agents, `${content}\nnew line`)
+    const grownMsg = await composeOnce(grown)
+    assert.match(textOf(grownMsg.message), /new line/)
+    assert.deepEqual(grownMsg.message.source.changes.map(change => change.action), ['set'])
   } finally {
     await rm(home, { recursive: true, force: true })
   }
