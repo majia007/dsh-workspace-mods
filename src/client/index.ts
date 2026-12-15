@@ -52,18 +52,8 @@
  *    reminder — a failed turn must not read as a green "done" — and a folded
  *    Workspace counts those members in a red badge. Opening the Session marks
  *    it seen; a new turn supersedes it.
- * 8. Workgroups (multi-root profiles) render as their own groups in the tree:
- *    one row per profile — stacked-folders glyph, name, inline editor and
- *    new-session action — shown even while the group is empty, so several
- *    profiles on the same directory coexist instead of overwriting a Workspace
- *    row's title. Workgroups and Workspaces share ONE "recently updated"
- *    ranking: each side counts only the rows it actually draws, so a group whose
- *    bound Sessions are old falls back to its own time slot instead of sitting
- *    above freshly active Workspaces, and a group with nothing to show trails.
- *    Sessions joined to a profile move under its row; the section header and the
- *    Session row menu open the same configuration dialog (the Host half turns
- *    the bound profile into a workspace prompt context and Session-scoped
- *    writable roots).
+ * 8. 工作组独立成行，与工作区按实际画出的会话合排。归属只认绑定，不从目录猜组；
+ *    同目录可以建多组，复用空白会话时本次认领优先于上一组的快照。
  * 9. Scrolling belongs to the session list, not the sidebar: the browser measures
  *    the room the shell leaves below its navigation and caps itself to it, so the
  *    navigation viewport does not scroll while this region is wide. Upstream hands
@@ -152,14 +142,27 @@ import { WorktreeHeaderChip, WorktreeHeroButton } from './profiles/WorktreeChip.
 import { HeroWorkgroupChip } from './profiles/HeroWorkgroupChip.tsx'
 import { ConfigSection } from './config/ConfigSection.tsx'
 import { openArchive } from './archive/ui.ts'
-import { claimProfileSession, releaseProfileSession } from './profiles/claims.ts'
+import { claimProfileSession, currentProfileClaims, releaseProfileSession } from './profiles/claims.ts'
 import { createForkInheritance, installForkInheritance } from './profiles/fork-inherit.ts'
 import { guideTextFor, installPendingPromptTrigger } from './profiles/worktree-pending.ts'
-import { installStartInheritance, readMainSelectionSessionId } from './profiles/start-inherit.ts'
+import { installStartInheritance, mainViewSessionId, readMainSelectionSessionId } from './profiles/start-inherit.ts'
+import { installWorkspaceAdoption, skipNonHeroCaller } from './profiles/workspace-adopt.ts'
+import { isUnbinding } from './profiles/unbinding.ts'
 import { samePath } from './profiles/paths.ts'
 import { preferredSidebarWidth } from './width-preference.ts'
-import { bindProfileSession, ensureProfilesLoaded, openProfiles, profileRootOf, sessionProfileOf } from './profiles/ui.ts'
+import {
+  bindProfileSession,
+  ensureProfilesLoaded,
+  openProfiles,
+  profileById,
+  profileRootOf,
+  sessionMainDirOf,
+  sessionProfileOf,
+} from './profiles/ui.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
+import type { IWorkspaces } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { OpenWorkspace } from './contract/slots.ts'
 
 /** The single-slot region this plugin replaces the renderer of. */
@@ -273,8 +276,7 @@ function createShadow(
  * @param ctx - client root context.
  */
 export function apply(ctx: Context): void {
-  // 样式不走 apply:每个 *.module.css 是构建注入器模块,factory 求值期幂等注入
-  // (skip-if-present,与官方 preset 同语义;见 build/preset.mjs)。
+  // 样式不走 apply：factory 求值期按清单注入，已存在的标签只更新变化的正文。
   ctx.effect(() => ctx.locale.register(FILTER_NS, {
     zh: FILTER_ZH, en: FILTER_EN,
     ja: FILTER_EN, es: FILTER_EN, fr: FILTER_EN, de: FILTER_EN, ru: FILTER_EN, pt: FILTER_EN,
@@ -282,25 +284,27 @@ export function apply(ctx: Context): void {
   // Live translate seat: `bind` resolves the active language at call time, so
   // the installed component survives a language switch.
   const tFilter = ctx.locale.bind(FILTER_NS)
+  const bindingActions = {
+    claim: claimProfileSession,
+    release: releaseProfileSession,
+    bind: bindProfileSession,
+    note: (message: string, error?: unknown) => { console.warn(`[workspace-sidebar] ${message}:`, error) },
+  }
+  const profileOf = (id: string) => {
+    if (isUnbinding(id)) return undefined
+    ensureProfilesLoaded()
+    return currentProfileClaims().get(id) ?? sessionProfileOf(id)
+  }
   // 分叉继承工作组归属：分叉入口不止一个（会话行菜单、聊天里按切点分叉、`session.fork`
   // 快捷键），它们都在客户端 `sessions.fork` 上会合，所以只包这一个方法。归属按会话 id
   // 记，不补这一步，子会话就落在它继承来的工作区行下面（见 docs/workgroups.md）。
   ctx.inject(['sessions'], (sctx: Context) => {
     const service = sctx.get('sessions')
-    if (service === undefined) {
-      console.warn('workspace-sidebar: sessions 服务不可用，分叉不继承工作组归属')
-      return
-    }
+    if (service === undefined) return
     const inherit = createForkInheritance({
-      // 归属来自 Host 快照（侧栏一画出来就加载过一份）；没读过时补一次，本次按未归属处理。
-      profileOf: (sessionId) => {
-        ensureProfilesLoaded()
-        return sessionProfileOf(sessionId)
-      },
-      claim: claimProfileSession,
-      release: releaseProfileSession,
-      bind: bindProfileSession,
-      note: (message, error) => { console.warn(`[workspace-sidebar] ${message}:`, error) },
+      ...bindingActions,
+      profileOf,
+      mainDirOf: sessionMainDirOf,
     })
     sctx.effect(() => installForkInheritance(service, inherit), 'workspace-sidebar: 分叉继承归属')
     // worktree 意图只记在页面内存里：下一条消息前在该轮追加一行指引，由模型
@@ -311,41 +315,43 @@ export function apply(ctx: Context): void {
       note: (message, error) => { console.warn(`[workspace-sidebar] ${message}:`, error) },
     }), 'workspace-sidebar: 待创建 worktree')
   })
-  // 新会话继承工作组归属：宿主的「新会话」入口（左上角按钮、侧栏头部按钮、
-  // `session.new` 快捷键）都调 `uiWorkspace.startSession`，无显式工作区时它落到
-  // 当前主视图会话的工作区（checkout navigation.ts：target = workspaceId ?? 当前
-  // 工作区 ?? 最近工作区）——当前会话的工作区是工作组附加目录时，新会话就落出
-  // 工作组（归属、可写根、提示全接不上）。包这一个方法：有归属时改走「从工作组
-  // 新建会话」同款路径（主目录 → openWorkspace + beforeOpen 认领写绑定）。
-  ctx.inject(['uiWorkspace', 'workspaces'], (sctx: Context) => {
+  // 两个导航入口必须读同一页的会话列表。工作区行「+」也经 startSession → openWorkspace，
+  // 后者按真实调用方排除它和本插件自己的两条新建路径，不用跨调用的全局开关。
+  ctx.inject(['uiWorkspace', 'workspaces', 'sessions'], (sctx: Context) => {
     const uiWorkspace = sctx.get('uiWorkspace') as { openWorkspace: OpenWorkspace } | undefined
-    const workspaces = sctx.get('workspaces') as {
-      list: { getSnapshot(): { items: readonly { workspaceId: WorkspaceId; path: string }[] } }
-      create: (input: { path: string }) => Promise<{ workspaceId: WorkspaceId }>
-    } | undefined
-    if (uiWorkspace === undefined || workspaces === undefined) {
-      console.warn('workspace-sidebar: uiWorkspace/workspaces 服务不可用，新会话不继承工作组归属')
-      return
-    }
-    const restore = installStartInheritance(uiWorkspace, {
-      // 当前主视图会话读宿主的持久化选择键（replaceMain 同刻写的投影，只读）。
-      currentSessionId: readMainSelectionSessionId,
-      profileOf: (sessionId) => {
-        ensureProfilesLoaded()
-        return sessionProfileOf(sessionId)
+    const workspaces = sctx.get('workspaces') as IWorkspaces | undefined
+    const sessions = sctx.get('sessions') as ISessions | undefined
+    if (typeof uiWorkspace?.openWorkspace !== 'function' || !workspaces?.list || !sessions?.list) return
+    const currentSessionId = () => mainViewSessionId(sessions.list.getSnapshot())
+    sctx.effect(() => installStartInheritance(uiWorkspace, {
+      ...bindingActions,
+      currentSessionId,
+      profileOf,
+      mainDirOf: (id) => {
+        // 换区后立刻新建时，复用的空白会话可能还带着旧组的主目录。
+        const claimed = currentProfileClaims().get(id)
+        if (claimed !== undefined && claimed !== sessionProfileOf(id)) {
+          return workspaces.list.getSnapshot().items.find(item => item.sessionIds.includes(id as SessionId))?.path
+        }
+        return sessionMainDirOf(id)
       },
       profileRootOf,
       findWorkspaceId: (path) => workspaces.list.getSnapshot().items
         .find(candidate => samePath(candidate.path, path))?.workspaceId,
       createWorkspace: (path) => workspaces.create({ path }).then(view => view.workspaceId),
-      openWorkspace: (workspaceId, beforeOpen, options) =>
-        uiWorkspace.openWorkspace(workspaceId as WorkspaceId, beforeOpen, options),
-      claim: claimProfileSession,
-      release: releaseProfileSession,
-      bind: bindProfileSession,
-      note: (message, error) => { console.warn(`[workspace-sidebar] ${message}:`, error) },
-    })
-    sctx.effect(() => restore, 'workspace-sidebar: 新会话继承归属')
+      beginNavigation: () => (sctx.get('layout') as { beginNavigation?(): AbortSignal } | undefined)?.beginNavigation?.(),
+      openWorkspace: (id, beforeOpen, options) => uiWorkspace.openWorkspace(id as WorkspaceId, beforeOpen, options),
+    }), 'workspace-sidebar: 新会话继承归属')
+    sctx.effect(() => installWorkspaceAdoption(uiWorkspace, {
+      ...bindingActions,
+      currentSessionId,
+      isBlank: id => sessions.list.getSnapshot().byId[id as SessionId]?.blank === true,
+      profileIdOf: profileOf,
+      profileOf: profileById,
+      workspacePathOf: id => workspaces.list.getSnapshot().items.find(item => item.workspaceId === id)?.path,
+      isUnbinding,
+      shouldSkip: skipNonHeroCaller,
+    }), 'workspace-sidebar: 换工作区保留归属')
   })
   /**
    * 宿主的「在工作区里新建会话」入口。
@@ -354,12 +360,12 @@ export function apply(ctx: Context): void {
    * 会话的逻辑，但后者在会话成为主视图**之前**把 id 交给回调——工作组要在这个会话
    * 第一次被画出来之前写归属，晚了行会先出现在原工作区下面。
    */
-  const openWorkspace: OpenWorkspace = (workspaceId, beforeOpen) => {
+  const openWorkspace: OpenWorkspace = (workspaceId, beforeOpen, options) => {
     const uiWorkspace = ctx.get('uiWorkspace') as { openWorkspace: OpenWorkspace } | undefined
     if (uiWorkspace === undefined) {
       return Promise.reject(new Error('uiWorkspace 不可用：无法在工作组里新建会话'))
     }
-    return uiWorkspace.openWorkspace(workspaceId, beforeOpen)
+    return uiWorkspace.openWorkspace(workspaceId, beforeOpen, options)
   }
   let restore: (() => void) | undefined
 

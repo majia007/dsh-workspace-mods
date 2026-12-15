@@ -8,7 +8,15 @@
  * @module client/profiles/ui
  */
 import { useSyncExternalStore } from 'react'
-import { fetchProfiles, mutateProfiles, ProfilesRequestError, type ProfilesSnapshot } from './api.ts'
+import {
+  fetchProfiles,
+  mutateProfiles,
+  ProfilesRequestError,
+  type ProfilesSnapshot,
+  type WorkspaceProfileView,
+} from './api.ts'
+import { releaseProfileSession, retireSettledProfileClaims } from './claims.ts'
+import { markUnbinding } from './unbinding.ts'
 
 /** 对话框状态。 */
 export interface ProfilesUiState {
@@ -43,6 +51,8 @@ let appliedMutations = 0
 
 function setState(patch: Partial<ProfilesUiState>): void {
   state = { ...state, ...patch }
+  // 侧栏可能未挂载，不能只靠浏览区的 effect 回收认领。
+  if (patch.snapshot) retireSettledProfileClaims(patch.snapshot.sessions)
   for (const listener of [...listeners]) {
     try {
       listener()
@@ -171,13 +181,33 @@ export function sessionProfileOf(sessionId: string): string | undefined {
 }
 
 /**
- * 配置的主目录（读本地快照；配置已删或快照未到时 undefined）。
- * 新会话继承靠它把「当前会话的归属」落到主工作区（`start-inherit`）。
+ * 某会话的有效主目录（读本地快照；未归属、绑定失效或快照未到时 undefined）。
+ *
+ * Host 已经按配置目录集合校验过、并在缺失时回落工作组默认主目录，所以这里拿到的是
+ * 「现在就该显示/该用的那个目录」，调用方不要再按配置自己推一遍。
+ * @param sessionId - 会话 id。
+ * @returns 主目录绝对路径。
+ */
+export function sessionMainDirOf(sessionId: string): string | undefined {
+  return state.snapshot?.mainDirs?.[sessionId]
+}
+
+/**
+ * 按配置 id 取配置（读本地快照；配置已删或快照未到时 undefined）。
+ * @param profileId - 配置 id。
+ * @returns 配置视图。
+ */
+export function profileById(profileId: string): WorkspaceProfileView | undefined {
+  return state.snapshot?.profiles.find(profile => profile.id === profileId)
+}
+
+/**
+ * 组的默认主目录（缺少会话主目录时回落）。
  * @param profileId - 配置 id。
  * @returns 主目录绝对路径。
  */
 export function profileRootOf(profileId: string): string | undefined {
-  return state.snapshot?.profiles.find(profile => profile.id === profileId)?.root
+  return profileById(profileId)?.root
 }
 
 /** 最近一次面板写入的失败原文（诊断与测试读取；面板本身经 hook 读同一份状态）。 */
@@ -188,6 +218,22 @@ export function profilesError(): string | null {
 /** 面板写入是否在途（诊断与测试读取；用来断言后台写入不占这个席位）。 */
 export function profilesLoading(): boolean {
   return state.loading
+}
+
+/** 并发写各自返回整张表。只合入本次绑定，防止旧回包复活别的会话刚解除的归属。 */
+function mergeBinding(current: ProfilesSnapshot, incoming: ProfilesSnapshot, id: string): ProfilesSnapshot {
+  const merge = (key: 'sessions' | 'mainDirs') => {
+    const values = { ...current[key] }
+    if (Object.hasOwn(incoming[key], id)) values[id] = incoming[key][id]!
+    else delete values[id]
+    return values
+  }
+  return {
+    ...current,
+    sessions: merge('sessions'),
+    mainDirs: merge('mainDirs'),
+    resolved: [...current.resolved.filter(item => item.sessionId !== id), ...incoming.resolved.filter(item => item.sessionId === id)],
+  }
 }
 
 /**
@@ -205,8 +251,13 @@ export async function runProfileMutation(
   readonly conflicts: readonly string[]
 }> {
   if (options.quiet !== true) setState({ loading: true, error: null })
+  const appliedAtStart = appliedMutations
   try {
-    const snapshot = await mutateProfiles(body)
+    const incoming = await mutateProfiles(body)
+    const snapshot = appliedAtStart !== appliedMutations && state.snapshot !== null
+      && body.action === 'bind' && typeof body.sessionId === 'string'
+      ? mergeBinding(state.snapshot, incoming, body.sessionId)
+      : incoming
     appliedMutations += 1
     setState(options.quiet === true ? { snapshot } : { snapshot, loading: false })
     return { error: null, conflicts: [] }
@@ -220,15 +271,46 @@ export async function runProfileMutation(
 }
 
 /**
+ * 同一会话依次发出，失败也放行下一项；不同会话不相互等待。
+ */
+const bindChains = new Map<string, Promise<undefined>>()
+
+/**
  * 把会话绑定到一份配置（或解除）。
  *
- * 两处调用（从工作组新建会话、分叉继承）都是后台写入：失败原文由调用方就地展示或只记
- * 诊断，所以走 `quiet` 走法，不占面板的 loading/error 席位。绑定写在 Host，写成功会
- * 立刻按会话登记可写根。
+ * 错误由各入口就地展示，不占全局面板的 loading/error 席位。解绑在排队时即生效，
+ * 否则创建绑定还没落地时点 ×，换工作区仍会继承用户刚刚撤销的组。
  * @param sessionId - 会话 id。
  * @param profileId - 配置 id；null 表示解除。
+ * @param mainDir - 会话主目录；省略时 Host 按会话工作区落地（拿不到才回落到组默认主目录）。
+ * @param signal - 宿主同步准备失败时撤销尚未发出的换区绑定。
  * @returns 失败原文；成功为 null。
  */
-export async function bindProfileSession(sessionId: string, profileId: string | null): Promise<string | null> {
-  return (await runProfileMutation({ action: 'bind', sessionId, profileId }, { quiet: true })).error
+export function bindProfileSession(
+  sessionId: string,
+  profileId: string | null,
+  mainDir?: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const previous = bindChains.get(sessionId)
+  const run = (async () => {
+    // 即使队首也等一个微任务：先排队，宿主 beforeOpen 同步抛错时还能撤销，不误写复用的空白会话。
+    await previous
+    if (signal?.aborted) return null
+    const result = await runProfileMutation({
+      action: 'bind',
+      sessionId,
+      profileId,
+      ...(profileId === null || mainDir === undefined ? {} : { mainDir }),
+    }, { quiet: true })
+    return result.error
+  })().catch((error: unknown) => (error as Error)?.message || String(error))
+  const tail = run.then(() => undefined, () => undefined)
+  bindChains.set(sessionId, tail)
+  const finish = profileId === null ? markUnbinding(sessionId) : undefined
+  if (profileId === null) releaseProfileSession(sessionId)
+  return run.finally(() => {
+    finish?.()
+    if (bindChains.get(sessionId) === tail) bindChains.delete(sessionId)
+  })
 }

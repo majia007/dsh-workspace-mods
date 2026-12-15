@@ -50,7 +50,7 @@ import { ensureProfilesLoaded, openProfiles, bindProfileSession, refreshProfiles
 import { ArchiveDialog } from '../archive/ArchiveDialog.tsx'
 import { unionSessionIds, type ArchiveCandidate } from '../archive/select.ts'
 import { openArchive, type ArchiveTarget } from '../archive/ui.ts'
-import { claimProfileSession, releaseProfileSession, retireSettledProfileClaims, useProfileClaims } from '../profiles/claims.ts'
+import { claimProfileSession, releaseProfileSession, useProfileClaims } from '../profiles/claims.ts'
 import { BINDING_SETTLE_MS, takeUnsettledSessions } from '../profiles/settle.ts'
 import { profileContainsPath, samePath } from '../profiles/paths.ts'
 import type { WorkspaceProfileView } from '../profiles/api.ts'
@@ -624,7 +624,7 @@ type SessionTreeProps = Pick<
   display: DisplayConfig
   /** 「最近更新」下工作组与工作区合排后的组键顺序；缺省时工作组全在工作区之前。 */
   groupOrder?: readonly string[] | undefined
-  /** 在工作组的主目录里新建会话。 */
+  /** 在工作组的默认主目录里新建会话。 */
   onCreateInProfile: (profileId: string) => void
   /** 组行一键清除通知:把该组全部未读完成与异常中止记为已读(本机记录)。 */
   onMarkGroupRead: (summary: GroupStatusSummary) => void
@@ -1375,11 +1375,7 @@ export function WorkspaceBrowser({
   /** 主视图会话（`retainedBy.mainView`）：空白会话只有它是主视图时才画行。 */
   const mainSessionId = Object.values(list.byId)
     .find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
-  /**
-   * 本机认领（会话 → 工作组）：Host 绑定还在途中，行先按它画进工作组，绑定落到快照就退休
-   * （快照是唯一真源，见下面的 prune effect）。表在 `profiles/claims.ts`：从工作组新建与
-   * 分叉继承都要往里写，浏览区只是读取方。
-   */
+  /** 在途认领由快照统一回收，浏览区只订阅。 */
   const claimedSessions = useProfileClaims()
   /** 正在创建、还没有会话 id 的那次工作组新建；创建期间只能按当前空白会话推断。 */
   const [startingProfile, setStartingProfile] = useState<StartingProfile | null>(null)
@@ -1408,7 +1404,7 @@ export function WorkspaceBrowser({
   /**
    * 工作组 id → 绑到它的会话：Host 的绑定表 + 本机先认领的会话。
    *
-   * 绑定与工作区不再匹配时（手改配置文件、组的主目录被改到别处）不算成员——Host 侧
+   * 绑定与工作区不再匹配时（例如组里已移除这条工作区路径）不算成员——Host 侧
    * 也按未绑定处理，这里跟着一致，避免「行在组里、提示没注入」的错位。认领的会话解析
    * 不到工作区时信任它（会话刚建、工作区快照还没跟上）。
    */
@@ -1424,8 +1420,10 @@ export function WorkspaceBrowser({
       if (members === undefined) bound.set(profileId, [sessionId])
       else if (!members.includes(sessionId)) members.push(sessionId)
     }
+    // 刚复用的空白会话可能还在旧组，认领覆盖旧快照而不是让它同时出现在两组。
     for (const [sessionId, profileId] of Object.entries(profileSnapshot?.sessions ?? {})) {
-      add(sessionId as SessionId, profileId)
+      const id = sessionId as SessionId
+      add(id, pendingClaims.get(id) ?? profileId)
     }
     for (const [sessionId, profileId] of pendingClaims) {
       if (profileSnapshot?.sessions?.[sessionId] !== undefined) continue
@@ -1433,11 +1431,6 @@ export function WorkspaceBrowser({
     }
     return bound
   }, [pendingClaims, profileSnapshot, profileViews, workspacePathBySession])
-  // 绑定落进快照后本机认领就该退休：留着它会让之后被解除绑定的会话还画在组里。
-  useEffect(() => {
-    if (claimedSessions.size === 0) return
-    retireSettledProfileClaims(profileSnapshot?.sessions ?? {})
-  }, [claimedSessions, profileSnapshot])
   /**
    * 绑定自愈：别的页面从工作组新建会话时，绑定是那个页面写的。本页因「会话数量变化」
    * 触发的那次重读可能先于绑定 POST 抵达 Host，快照里没有这条绑定，行就被画回工作区行，
@@ -1864,12 +1857,12 @@ export function WorkspaceBrowser({
     return () => { window.clearTimeout(timer) }
   }, [startingProfile])
   /**
-   * 在工作组的主目录里新建会话，并让它第一次画出来就在该工作组下面。
+   * 在工作组的默认主目录里新建会话，并让它第一次画出来就在该工作组下面。
    *
    * 归属只认 Host 绑定，而写绑定要一次 HTTP 往返；所以先在本机认领、同时立刻写绑定。
    * 会话 id 由 `beforeOpen` 在它成为主视图之前给出——此刻空白会话还没画行（空白会话
    * 只有在自己是主视图时才显示），第一帧就是对的，不会先出现在工作区下面再跳过来。
-   * 主目录没有对应的工作区记录时（工作区被删）先补建一个——会话必须有个宿主目录。
+   * 默认主目录没有对应的工作区记录时（工作区被删）先补建一个——会话必须有个宿主目录。
    */
   const startProfileSession = (profile: WorkspaceProfileView): void => {
     const clearStarting = (): void => {
@@ -1881,7 +1874,7 @@ export function WorkspaceBrowser({
         try {
           workspace = await createWorkspace({ path: profile.root })
         } catch (error) {
-          setProfileError(`主目录打不开：${(error as Error).message || String(error)}`)
+          setProfileError(`默认主目录打不开：${(error as Error).message || String(error)}`)
           return
         }
       }
@@ -1890,11 +1883,11 @@ export function WorkspaceBrowser({
       setStartingProfile({ profileId: profile.id, root: profile.root })
       try {
         await openWorkspace(workspace.workspaceId, (sessionId) => {
-          claimProfileSession(sessionId, profile.id)
+          const owner = claimProfileSession(sessionId, profile.id)
           void bindProfileSession(sessionId, profile.id).then((message) => {
             if (message === null) return
             // 绑定失败：撤回认领（行回到它真正所属的工作区），并报 Host 原文。
-            releaseProfileSession(sessionId)
+            releaseProfileSession(sessionId, owner)
             setProfileError(message)
           })
         })

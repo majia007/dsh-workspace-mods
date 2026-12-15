@@ -2,7 +2,7 @@
  * 分叉继承工作组归属。
  *
  * 归属按会话 id 记，分叉出的子会话拿不到父会话那一条——不补这一步，子会话就落在它从父
- * 会话继承来的工作区行下面（现象：分叉后新会话「跑回」工作组的主目录工作区）。分叉入口
+ * 会话继承来的工作区行下面，而不是工作组行。分叉入口
  * 不止一个（会话行菜单、聊天里按切点分叉、`session.fork` 快捷键），它们都在同一个客户端
  * 服务方法 `sessions.fork` 上会合，所以只包这一个方法，而不是逐个调用点补绑定。
  *
@@ -11,27 +11,23 @@
  * @module client/profiles/fork-inherit
  */
 
+import { claimAndBind, type ProfileBindingActions } from './claims.ts'
+
 /** cordis 暴露真实服务实例的符号（`symbols.original`，见 checkout `vendor/cordis/src/utils.ts`）。 */
 const CORDIS_ORIGINAL = Symbol.for('cordis.original')
 
 /** 包装 `sessions.fork` 需要的外部动作（纯接口，测试用假实现直驱）。 */
-export interface ForkInheritanceDeps {
+export interface ForkInheritanceDeps extends ProfileBindingActions {
   /** 会话当前归属的工作组 id（读本地快照；未归属或快照未到时 undefined）。 */
   readonly profileOf: (sessionId: string) => string | undefined
-  /** 本机认领：绑定未到之前行先画进工作组。 */
-  readonly claim: (sessionId: string, profileId: string) => void
-  /** 撤回认领。 */
-  readonly release: (sessionId: string) => void
-  /** 写 Host 绑定，返回失败原文（成功为 null）。 */
-  readonly bind: (sessionId: string, profileId: string) => Promise<string | null>
-  /** 诊断记录。 */
-  readonly note: (message: string, error?: unknown) => void
+  /** 会话的有效主目录（读本地快照；含 Host 回落的默认主目录）。 */
+  readonly mainDirOf: (sessionId: string) => string | undefined
 }
 
 /**
  * 造一个「分叉后继承归属」动作。
  *
- * 同步部分只认领（不等网络），绑定在后台写；任何一步出错都只撤回认领并记诊断，不抛。
+ * 同步部分只认领（不等网络），绑定在后台写；写入出错只撤回认领并记诊断。
  * @param deps - 归属查询与写入动作。
  * @returns `(父会话 id, 子会话 id) => void`。
  */
@@ -42,14 +38,9 @@ export function createForkInheritance(deps: ForkInheritanceDeps): (parentSession
     if (deps.profileOf(childSessionId) !== undefined) return
     const profileId = deps.profileOf(parentSessionId)
     if (profileId === undefined) return
-    deps.claim(childSessionId, profileId)
-    const failed = (error: unknown): void => {
-      deps.release(childSessionId)
-      deps.note(`fork inherit ${childSessionId}`, error)
-    }
-    void deps.bind(childSessionId, profileId).then((error) => {
-      if (error !== null) failed(error)
-    }, failed)
+    // 查询先于认领：读父会话目录失败时，不能留下永远无法结算的认领。
+    const mainDir = deps.mainDirOf(parentSessionId)
+    claimAndBind(deps, childSessionId, profileId, 'fork inherit', mainDir)
   }
 }
 
@@ -81,26 +72,47 @@ export function installForkInheritance(
 ): () => void {
   const instance = realService(service) as { fork?: unknown } | undefined
   if (typeof instance?.fork !== 'function') return () => {}
-  const original = instance.fork as (request: { sessionId?: unknown } | undefined) => Promise<unknown>
+  type Request = { sessionId?: unknown; increaseTitle?: boolean; onCreated?: (childId: string) => void }
+  const original = instance.fork as (request: Request | undefined) => Promise<unknown>
+  const own = Object.hasOwn(instance, 'fork')
   /** 包装是否仍有效：卸载后若还被别人的包装链带着调用，只透传、不再产生副作用。 */
   let live = true
-  const patched = async function patchedFork(
-    this: unknown,
-    request: { sessionId?: unknown } | undefined,
-  ): Promise<unknown> {
-    const childId = await original.call(this ?? instance, request)
-    if (!live) return childId
-    try {
-      inherit(request?.sessionId, childId)
-    } catch (error) {
-      console.warn('[workspace-sidebar] fork inherit:', error)
+  const patched = async function patchedFork(this: unknown, request: Request | undefined): Promise<unknown> {
+    const receiver = this ?? instance
+    if (!live) return original.call(receiver, request)
+    // ClientSessions.fork 先通知 onCreated 再改标题。改名失败时子会话仍在；工作区附着
+    // 失败也会通知同一回调，但此时不能给缺少工作区的孩子补绑定。
+    let created: string | undefined
+    const input = request?.increaseTitle === true ? {
+      ...request,
+      onCreated(id: string) {
+        created = id
+        request.onCreated?.(id)
+      },
+    } : request
+    const finish = (childId: unknown): void => {
+      if (!live) return
+      try {
+        inherit(request?.sessionId, childId)
+      } catch (error) {
+        console.warn('[workspace-sidebar] fork inherit:', error)
+      }
     }
-    return childId
+    try {
+      const id = await original.call(receiver, input)
+      finish(id)
+      return id
+    } catch (error) {
+      const code = (error as { rpcError?: { code?: string } } | null)?.rpcError?.code
+      if (created !== undefined && code !== 'session/workspace-attach-failed') finish(created)
+      throw error
+    }
   }
   instance.fork = patched
   return () => {
     live = false
     if (instance.fork !== patched) return
-    instance.fork = original
+    if (own) instance.fork = original
+    else delete instance.fork
   }
 }

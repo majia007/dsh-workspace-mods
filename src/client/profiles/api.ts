@@ -21,9 +21,9 @@ export interface WorkspaceExtraView {
 export interface WorkspaceProfileView {
   readonly id: string
   readonly name: string
-  /** 主目录：新会话的落地目录。 */
+  /** 默认主目录：从组行或面板新建会话的落地目录。 */
   readonly root: string
-  /** 主目录的别名。 */
+  /** 默认主目录的别名。 */
   readonly rootAlias: string
   readonly extras: readonly WorkspaceExtraView[]
 }
@@ -86,8 +86,13 @@ export interface WorktreeInfoView {
 /** GET/POST 共用的快照。 */
 export interface ProfilesSnapshot {
   readonly profiles: readonly WorkspaceProfileView[]
-  /** 会话 id → 配置 id：侧栏靠它把会话放进对应的工作组行。 */
+  /** 会话 id → 有效绑定的配置 id；与 mainDirs 同一批会话。 */
   readonly sessions: Readonly<Record<string, string>>
+  /**
+   * 会话 id → 有效主目录（Host 已按配置目录集合校验过；缺失或失效回落工作组默认主目录）。
+   * 顶部主目录 chip、新会话落点与分叉复制都读这一份，不自己再推一遍。
+   */
+  readonly mainDirs: Readonly<Record<string, string>>
   /** 会话 id → worktree 记录：会话行/hero/顶部标记靠它显示状态。 */
   readonly worktrees: Readonly<Record<string, WorktreeRecordView>>
   readonly resolved: readonly ResolvedSessionView[]
@@ -177,6 +182,10 @@ function toSnapshot(record: Record<string, unknown> | null, status: number): Pro
   return {
     profiles: record.profiles as WorkspaceProfileView[],
     sessions: (record.sessions ?? {}) as Readonly<Record<string, string>>,
+    mainDirs: Object.fromEntries(
+      Object.entries((record.mainDirs ?? {}) as Record<string, unknown>)
+        .filter(([, dir]) => typeof dir === 'string' && dir !== ''),
+    ) as Readonly<Record<string, string>>,
     worktrees: normalizeWorktrees(record.worktrees),
     resolved: (record.resolved ?? []) as ResolvedSessionView[],
     display: normalizeDisplay(record.display),

@@ -17,6 +17,7 @@ function makeDeps(events, notes, over = {}) {
   return {
     currentSessionId: () => 'cur-1',
     profileOf: id => (id === 'cur-1' ? 'ws_a' : undefined),
+    mainDirOf: () => undefined,
     profileRootOf: id => (id === 'ws_a' ? 'D:\\work\\alpha' : undefined),
     findWorkspaceId: path => (path === 'D:\\work\\alpha' ? 'ws-alpha' : undefined),
     createWorkspace: async path => `created:${path}`,
@@ -131,6 +132,24 @@ test('主目录没有对应工作区：补建后用新工作区开会话', async
   await settle()
   assert.deepEqual(events, [
     ['open', 'created:D:\\work\\alpha', {}],
+    ['claim', 'new-session-1', 'ws_a'],
+    ['bind', 'new-session-1', 'ws_a'],
+  ])
+  restore()
+})
+
+test('新会话落在当前会话的主目录（而不是组默认主目录）', async () => {
+  const { service } = makeService()
+  const events = []
+  const restore = installStartInheritance(service, makeDeps(events, [], {
+    // 当前会话的主目录是组里的附加目录 beta：新会话也去 beta，而不是默认主目录 alpha。
+    mainDirOf: () => 'D:\\work\\beta',
+    findWorkspaceId: path => (path === 'D:\\work\\beta' ? 'ws-beta' : undefined),
+  }))
+  service.startSession()
+  await settle()
+  assert.deepEqual(events, [
+    ['open', 'ws-beta', {}],
     ['claim', 'new-session-1', 'ws_a'],
     ['bind', 'new-session-1', 'ws_a'],
   ])
@@ -255,10 +274,51 @@ test('服务缺失或没有 startSession 时不包装（silent no-op）', () => 
 
 test('traceable proxy：包装落在真实实例上', () => {
   const real = { startSession() { return 'ok' } }
+  const original = real.startSession
   const proxy = { [Symbol.for('cordis.original')]: real }
   const restore = installStartInheritance(proxy, makeDeps([], []))
-  assert.notEqual(real.startSession, undefined)
+  assert.notEqual(real.startSession, original)
   restore()
+  assert.equal(real.startSession, original)
+})
+
+test('工作区查询抛错回退一次，并保留原调用者和参数', async () => {
+  const calls = []
+  const events = []
+  const service = { startSession(...args) { calls.push([this, ...args]) } }
+  const receiver = Object.create(service)
+  const restore = installStartInheritance(service, makeDeps(events, [], {
+    findWorkspaceId: () => { throw new Error('工作区列表不可用') },
+  }))
+  receiver.startSession()
+  await settle()
+  assert.deepEqual(calls, [[receiver]])
+  assert.deepEqual(events, [])
+  restore()
+})
+
+test('补建时被后续导航取代或卸载：迟到的成功和失败都不抢回主视图', async () => {
+  for (const cancel of ['卸载', '后续导航']) {
+    for (const outcome of ['成功', '失败']) {
+      const { service, calls } = makeService()
+      const events = []
+      const control = new AbortController()
+      const gate = Promise.withResolvers()
+      const restore = installStartInheritance(service, makeDeps(events, [], {
+        findWorkspaceId: () => undefined, beginNavigation: () => control.signal,
+        createWorkspace: () => gate.promise,
+      }))
+      service.startSession()
+      if (cancel === '卸载') restore()
+      else control.abort()
+      if (outcome === '成功') gate.resolve('new')
+      else gate.reject(new Error('补建失败'))
+      await settle()
+      assert.deepEqual(events, [])
+      assert.deepEqual(calls.startSession, [])
+      restore()
+    }
+  }
 })
 
 test('readMainSelectionSessionId：只读解析宿主选择键，坏值与缺键都按没有', () => {

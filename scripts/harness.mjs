@@ -135,7 +135,7 @@ assert.equal(typeof configRegistration.component, 'function', '详情页配置�
 const rowConfigRegistration = slotRegistrations.find(item => item.options?.name === 'plugins.row.config')
 assert.ok(rowConfigRegistration, '行配置页必须按 <包名>#<行 id> 注册')
 assert.equal(rowConfigRegistration.options.key, '@jia-tools/dsh-workspace-mods#workspace-mods', '行配置页 key 是包名加行 id')
-assert.deepEqual(injectedServices, ['sessions', 'uiWorkspace,workspaces'], '分叉继承与新会话继承等服务出现后再装(服务缺失时静默跳过)')
+assert.deepEqual(injectedServices, ['sessions', 'uiWorkspace,workspaces,sessions'], '分叉继承与新会话继承等服务出现后再装(服务缺失时静默跳过)')
 assert.deepEqual(menuContributions.map(item => [item.id, item.target, item.order]), [
   ['workspace-sidebar:archive-workspace', 'workspace', 200],
   ['workspace-sidebar:workgroup', 'workgroup', 100],

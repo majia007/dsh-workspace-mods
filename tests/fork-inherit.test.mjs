@@ -23,16 +23,17 @@ test('包装 sessions.fork：原方法透传，成功后按父会话归属认领
   const bound = []
   const inherit = createForkInheritance({
     profileOf: id => id === 'parent-1' ? 'ws_a' : undefined,
+    mainDirOf: id => id === 'parent-1' ? 'D:\\work\\alpha' : undefined,
     claim: (id, profileId) => { bound.push(['claim', id, profileId]) },
     release: id => { bound.push(['release', id]) },
-    bind: async (id, profileId) => { bound.push(['bind', id, profileId]); return null },
+    bind: async (id, profileId, mainDir) => { bound.push(['bind', id, profileId, mainDir]); return null },
     note: () => {},
   })
   const restore = installForkInheritance(service, inherit)
   assert.equal(await service.fork({ sessionId: 'parent-1' }), 'child-1')
   await settle()
   assert.deepEqual(requests, [{ sessionId: 'parent-1' }], '入参原样交给原方法')
-  assert.deepEqual(bound, [['claim', 'child-1', 'ws_a'], ['bind', 'child-1', 'ws_a']])
+  assert.deepEqual(bound, [['claim', 'child-1', 'ws_a'], ['bind', 'child-1', 'ws_a', 'D:\\work\\alpha']])
 
   // 还原后不再继承，分叉本身照常。
   restore()
@@ -46,6 +47,7 @@ test('父会话未归属：不认领也不写绑定', async () => {
   const service = { fork: async () => 'child-2' }
   const restore = installForkInheritance(service, createForkInheritance({
     profileOf: () => undefined,
+    mainDirOf: () => undefined,
     claim: (...args) => { calls.push(['claim', ...args]) },
     release: id => { calls.push(['release', id]) },
     bind: async (...args) => { calls.push(['bind', ...args]); return null },
@@ -63,6 +65,7 @@ test('绑定失败：撤回认领并记诊断，不抛给分叉调用方', async
   const service = { fork: async () => 'child-3' }
   const restore = installForkInheritance(service, createForkInheritance({
     profileOf: id => id === 'parent-3' ? 'ws_b' : undefined,
+    mainDirOf: () => undefined,
     claim: (id, profileId) => { calls.push(['claim', id, profileId]) },
     release: id => { calls.push(['release', id]) },
     bind: async () => '该会话的工作区不在工作组里',
@@ -83,6 +86,7 @@ test('绑定抛错与子会话已有归属都不重复写', async () => {
   const restore = installForkInheritance(service, createForkInheritance({
     // 父会话有归属，子会话也已经有归属（重复包装/Host 先写）。
     profileOf: id => id === 'parent-4' ? 'ws_c' : id === 'child-4' ? 'ws_c' : undefined,
+    mainDirOf: () => undefined,
     claim: (...args) => { calls.push(['claim', ...args]) },
     release: id => { calls.push(['release', id]) },
     bind: async () => null,
@@ -99,6 +103,7 @@ test('绑定抛错与子会话已有归属都不重复写', async () => {
   const failing = { fork: async () => 'child-5' }
   const restore2 = installForkInheritance(failing, createForkInheritance({
     profileOf: id => id === 'parent-5' ? 'ws_d' : undefined,
+    mainDirOf: () => undefined,
     claim: () => {},
     release: id => { released.push(id) },
     bind: async () => { throw new Error('网络断开') },
@@ -127,11 +132,57 @@ test('服务缺失或没有 fork 时不包装（silent no-op）', () => {
 
 test('traceable proxy：真实实例经 Symbol.for("cordis.original") 取', () => {
   const real = { fork: async () => 'child' }
+  const original = real.fork
   const proxy = { [Symbol.for('cordis.original')]: real }
   assert.equal(realService(proxy), real)
   assert.equal(realService(real), real)
-  installForkInheritance(proxy, () => {})
-  assert.notEqual(real.fork, undefined, '包装落在真实实例上')
+  const restore = installForkInheritance(proxy, () => {})
+  assert.notEqual(real.fork, original, '包装落在真实实例上')
+  restore()
+  assert.equal(real.fork, original)
+})
+
+test('分叉创建后改名失败仍继承一次，工作区附着失败不继承，两种异常都原样返回', async () => {
+  for (const stage of ['成功', '改名失败', '附着失败']) {
+    const failure = new Error(stage)
+    if (stage === '附着失败') failure.rpcError = { code: 'session/workspace-attach-failed' }
+    const created = []
+    const inherited = []
+    const service = {
+      async fork(request) {
+        assert.equal(request.atSeq, 8)
+        assert.equal(request.allowMigration, true)
+        request.onCreated('child')
+        if (stage !== '成功') throw failure
+        return 'child'
+      },
+    }
+    const restore = installForkInheritance(service, (...ids) => inherited.push(ids))
+    const forked = service.fork({ sessionId: 'p', increaseTitle: true, atSeq: 8, allowMigration: true, onCreated: id => created.push(id) })
+    if (stage === '成功') assert.equal(await forked, 'child')
+    else await assert.rejects(forked, error => error === failure)
+    assert.deepEqual(created, ['child'])
+    assert.deepEqual(inherited, stage === '附着失败' ? [] : [['p', 'child']])
+    restore()
+  }
+})
+
+test('继承写入同步抛错不能留下认领；旧请求和旧组快照不能撤掉新认领', () => {
+  const failures = []
+  createForkInheritance({
+    profileOf: id => id === 'parent' ? 'ws_a' : undefined,
+    mainDirOf: () => 'D:/beta', claim: claimProfileSession, release: releaseProfileSession,
+    bind: () => { throw new Error('绑定失败') }, note: (_label, error) => failures.push(error.message),
+  })('parent', 'reused')
+  assert.deepEqual(failures, ['绑定失败'])
+  assert.equal(currentProfileClaims().has('reused'), false)
+  const old = claimProfileSession('reused', 'ws_b')
+  claimProfileSession('reused', 'ws_b')
+  releaseProfileSession('reused', old)
+  retireSettledProfileClaims({ reused: 'ws_a' })
+  assert.equal(currentProfileClaims().get('reused'), 'ws_b')
+  retireSettledProfileClaims({ reused: 'ws_b' })
+  assert.equal(currentProfileClaims().has('reused'), false)
 })
 
 test('认领表：claim/release 幂等，快照身份只在变更时更换', () => {
@@ -207,6 +258,7 @@ test('原方法 reject 原样透出：不认领、不写绑定', async () => {
   const service = { fork: async () => { throw failure } }
   const restore = installForkInheritance(service, createForkInheritance({
     profileOf: () => 'ws_e',
+    mainDirOf: () => undefined,
     claim: (...args) => { calls.push(['claim', ...args]) },
     release: id => { calls.push(['release', id]) },
     bind: async (...args) => { calls.push(['bind', ...args]); return null },
