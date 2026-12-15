@@ -9,11 +9,8 @@
  *    looks stale. The value rides the existing list summary blocks and the live
  *    control stream, so the sidebar reads it from the list snapshot it already
  *    holds.
- * 2. Multi-root workspaces: a profile (self-chosen name, a primary directory,
- *    and extra directories by alias) resolves per Session, becomes a runtime
- *    context entry mapping alias to absolute path, and registers each extra
- *    directory as a Session-scoped writable root so `read`/`write`/`edit` can
- *    cross directories under `workspace-write`.
+ * 2. 工作组：按会话绑定解析带别名的目录集合，在运行时上下文列出目录，补登记会话工作
+ *    目录之外的可写根。默认主目录属于组，工作树默认源与主检出由会话主目录决定。
  * 3. `@` completion across those roots: the Host's file-reference service only
  *    indexes one Session cwd, so the remaining directories are folded into its
  *    `list` result through a wrapper owned by `host/reference-completion.ts`.
@@ -132,8 +129,9 @@ export function apply(ctx: Context): void {
         .map(([sessionId]) => sessionId)
     },
     primaryDirOf: (sessionId, session) => {
-      const profile = runtime.resolveFor({ id: sessionId })
-      if (profile !== undefined) return profile.root
+      // 绑定记录缺失主目录或值已失效时用组默认主目录；未绑定才退到工作区和会话头。
+      const main = runtime.mainDirOf(sessionId)
+      if (main !== undefined) return main
       const workspace = runtime.workspaceOf(sessionId)
       if (workspace !== undefined) return workspace
       const recorded = session?.header?.cwd

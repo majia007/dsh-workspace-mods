@@ -82,18 +82,30 @@ function sendJson(response: HttpResponse, status: number, value: unknown): void 
   response.end(body)
 }
 
-/** 快照：配置 + 会话绑定 + worktree 记录 + 显示/消息/工作树配置 + 存活会话解析结果。 */
+/**
+ * 快照：配置 + 会话绑定 + 会话主目录 + worktree 记录 + 显示/消息/工作树配置 + 存活会话解析结果。
+ *
+ * 绑定以 `会话 id → profileId` 表给客户端（侧栏行位置只认归属）；主目录另给一份解析结果
+ * （`mainDirs`，已按配置目录集合校验、缺失回落默认主目录），顶部 chip 与工作树默认源共用。
+ */
 function snapshot(runtime: ProfileRuntime, worktree: WorktreeRouteActions): Record<string, unknown> {
   const state = runtime.state()
+  // 两张表都只认这次解析出的有效绑定；否则主目录缺失会被客户端误当作旧记录而继承已失效的组。
+  const mainDirs = runtime.mainDirsForSnapshot(state)
   return {
     ok: true,
     profiles: state.profiles,
-    sessions: state.sessions,
-    worktrees: runtime.worktreesForSnapshot(),
+    sessions: Object.fromEntries(
+      Object.entries(state.sessions)
+        .filter(([sessionId]) => Object.hasOwn(mainDirs, sessionId))
+        .map(([sessionId, binding]) => [sessionId, binding.profileId]),
+    ),
+    mainDirs,
+    worktrees: runtime.worktreesForSnapshot(state),
     display: state.display ?? DEFAULT_DISPLAY,
     messaging: state.messaging ?? DEFAULT_MESSAGING,
     worktree: state.worktree ?? DEFAULT_WORKTREE,
-    resolved: runtime.resolvedSessions(),
+    resolved: runtime.resolvedSessions(state, mainDirs),
   }
 }
 
@@ -181,7 +193,13 @@ export function createRoutes(
             sendJson(response, 400, { ok: false, error: 'profileId 必须是字符串或 null' })
             return
           }
-          const result = runtime.bind(sessionId, profileId)
+          const rawMainDir = payload['mainDir']
+          if (rawMainDir !== undefined && typeof rawMainDir !== 'string') {
+            sendJson(response, 400, { ok: false, error: 'mainDir 必须是字符串' })
+            return
+          }
+          const mainDir = typeof rawMainDir === 'string' && rawMainDir.trim() !== '' ? rawMainDir.trim() : undefined
+          const result = runtime.bind(sessionId, profileId, mainDir)
           if (!result.ok) {
             sendJson(response, 400, { ok: false, error: result.error })
             return

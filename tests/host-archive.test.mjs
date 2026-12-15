@@ -81,8 +81,9 @@ const worktreeStub = {
 
 function routesWith(registry) {
   const runtime = {
-    state: () => ({ version: 2, profiles: [], sessions: {}, worktrees: {} }),
+    state: () => ({ version: 3, profiles: [], sessions: {}, worktrees: {} }),
     resolvedSessions: () => [],
+    mainDirsForSnapshot: () => ({}),
     worktreesForSnapshot: () => ({}),
   }
   return createRoutes(ctxWith(registry), runtime, note, worktreeStub)
@@ -111,12 +112,13 @@ test("路由 action 'display' 交给运行时并回最新快照", async () => {
   let received
   const runtime = {
     state: () => ({
-      version: 2,
+      version: 3,
       profiles: [],
       sessions: {},
       display: { visibleLimit: 7, collapseHours: 12 },
     }),
     resolvedSessions: () => [],
+    mainDirsForSnapshot: () => ({}),
     worktreesForSnapshot: () => ({}),
     saveDisplay: (input) => {
       received = input
@@ -135,12 +137,13 @@ test("路由 action 'messaging' 交给运行时并回最新快照", async () => 
   let received
   const runtime = {
     state: () => ({
-      version: 2,
+      version: 3,
       profiles: [],
       sessions: {},
       messaging: { windowSeconds: 120, maxMessages: 50 },
     }),
     resolvedSessions: () => [],
+    mainDirsForSnapshot: () => ({}),
     worktreesForSnapshot: () => ({}),
     saveMessaging: (input) => {
       received = input
@@ -159,12 +162,13 @@ test("路由 action 'worktree-config' 交给运行时并回最新快照", async 
   let received
   const runtime = {
     state: () => ({
-      version: 2,
+      version: 3,
       profiles: [],
       sessions: {},
       worktree: { directory: '.worktrees', depth: 3 },
     }),
     resolvedSessions: () => [],
+    mainDirsForSnapshot: () => ({}),
     worktreesForSnapshot: () => ({}),
     saveWorktree: (input) => {
       received = input

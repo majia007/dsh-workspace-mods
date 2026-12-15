@@ -57,9 +57,9 @@ async function makeHome() {
   await mkdir(app, { recursive: true })
   await writeFile(join(api, 'src', 'useAuth.ts'), 'auth')
   await writeFile(join(home, 'workspace-sidebar.json'), JSON.stringify({
-    version: 2,
+    version: 3,
     profiles: [{ id: 'p1', name: '一号', root: app, rootAlias: 'app', extras: [{ alias: 'api', path: api }] }],
-    sessions: { s1: 'p1' },
+    sessions: { s1: { profileId: 'p1' } },
   }))
   return { home, app, api }
 }
@@ -209,19 +209,23 @@ test('没有 fileReferences 服务时 apply 不抛（精简组合）', async () 
   }
 })
 
-test('注册五个会话工具，卸载时一并注销', async () => {
-  const { home } = await makeHome()
-  const previous = process.env['DSH_HOME']
-  process.env['DSH_HOME'] = home
-  const registered = new Map()
-  const tools = {
+/** 所有装配用例都走和宿主一致的 output schema 门禁。 */
+function toolRegistry(registered) {
+  return {
     register(definition) {
       assertHostOutputSchema(definition.output?.schema, definition.name ?? 'tool')
       registered.set(definition.name, definition)
       return () => registered.delete(definition.name)
     },
   }
-  const ctx = makeContext(undefined, { tools })
+}
+
+test('注册五个会话工具，卸载时一并注销', async () => {
+  const { home } = await makeHome()
+  const previous = process.env['DSH_HOME']
+  process.env['DSH_HOME'] = home
+  const registered = new Map()
+  const ctx = makeContext(undefined, { tools: toolRegistry(registered) })
   try {
     apply(ctx)
     assert.deepEqual([...registered.keys()].sort(), ['session_create', 'session_list', 'session_recall', 'session_send', 'session_worktree'])
@@ -232,6 +236,39 @@ test('注册五个会话工具，卸载时一并注销', async () => {
     }
     assert.equal(registered.size, 0, '卸载后五个工具都应注销')
   } finally {
+    if (previous === undefined) delete process.env['DSH_HOME']
+    else process.env['DSH_HOME'] = previous
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('工作树装配：默认源依次取有效会话主目录、所属工作区、header.cwd，不取工作目录投影', async () => {
+  const { home, app, api } = await makeHome()
+  const previous = process.env['DSH_HOME']
+  process.env['DSH_HOME'] = home
+  const tools = new Map()
+  const ctx = makeContext({ list: async () => [] }, {
+    tools: toolRegistry(tools),
+    workspaceRegistry: { list: () => [{ path: app, sessionIds: ['fork', 'plain'] }, { path: api, sessionIds: ['old'] }] },
+    workingDirectory: { get: () => join(home, 'projection') },
+  })
+  try {
+    await writeFile(join(home, 'workspace-sidebar.json'), JSON.stringify({
+      version: 3, profiles: [{ id: 'p1', name: '一号', root: app, rootAlias: 'app', extras: [{ alias: 'api', path: api }] }],
+      sessions: { fork: { profileId: 'p1', mainDir: api }, old: { profileId: 'p1' } },
+    }))
+    apply(ctx)
+    // 临时目录均不是 Git 仓库；预检错误直接报告选中的源，判定不触及检出和用户目录。
+    for (const [id, cwd, source] of [['fork', app, api], ['old', api, app], ['plain', undefined, app], ['detached', api, api]]) {
+      const agent = { session: { id, header: { cwd } } }
+      await assert.rejects(
+        tools.get('session_worktree').execute({ name: 'dev' }, { agent }),
+        error => error.code === 'WORKTREE_INVALID_BRANCH' && error.message.endsWith(`：${source}`),
+        id,
+      )
+    }
+  } finally {
+    for (const dispose of ctx.effects) dispose?.()
     if (previous === undefined) delete process.env['DSH_HOME']
     else process.env['DSH_HOME'] = previous
     await rm(home, { recursive: true, force: true })
@@ -249,7 +286,7 @@ test('worktree 接线：主检出消失时退出模式并留提示，附加检�
   await mkdir(aliveExtra, { recursive: true })
   const record = (path, extras = []) => ({ primary: { path, branch: 'dev', source: app }, createdAt: '', extras })
   await writeFile(join(home, 'workspace-sidebar.json'), JSON.stringify({
-    version: 2,
+    version: 3,
     profiles: [{ id: 'p1', name: '一号', root: app, rootAlias: 'app' }],
     sessions: {},
     worktrees: {

@@ -56,7 +56,7 @@ function session(id = 's1', cwd = 'D:\\work\\alpha') {
 test('没有绑定时不注入也不登记：目录相同也不会自动归属', () => {
   const ctx = makeCtx()
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [profile({ extras: [{ alias: 'ide', path: 'D:\\ide\\harness' }] })],
     sessions: {},
   })
@@ -71,25 +71,25 @@ test('没有绑定时不注入也不登记：目录相同也不会自动归属',
 test('已绑定的会话：附加目录登记为可写根，与工作目录重叠的项跳过', () => {
   const ctx = makeCtx()
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [profile({ extras: [
       { alias: 'ide', path: 'D:\\ide\\harness' },
       { alias: 'inner', path: 'D:\\work\\alpha\\docs' },
     ] })],
-    sessions: { s1: 'p1' },
+    sessions: { s1: { profileId: 'p1' } },
   })
   const runtime = createProfileRuntime(ctx, store, () => {})
 
   runtime.attach({ session: session() })
 
   assert.deepEqual(ctx.calls, [{ kind: 'register', sessionId: 's1', directory: 'D:\\ide\\harness' }])
-  assert.deepEqual(store.state.sessions, { s1: 'p1' }, '已有绑定不被改写')
+  assert.deepEqual(store.state.sessions, { s1: { profileId: 'p1' } }, '已有绑定不被改写')
 })
 
 test('bind 立即登记、解除立即撤销（配置面板的显式选择走这条）', () => {
   const ctx = makeCtx({ agents: [{ session: session() }] })
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [profile({ extras: [{ alias: 'ide', path: 'D:\\ide\\harness' }] })],
     sessions: {},
   })
@@ -106,7 +106,7 @@ test('bind 立即登记、解除立即撤销（配置面板的显式选择走这
 
 test('bind 拒绝空会话 id 与不存在的配置', () => {
   const ctx = makeCtx()
-  const runtime = createProfileRuntime(ctx, makeStore({ version: 2, profiles: [profile()], sessions: {} }), () => {})
+  const runtime = createProfileRuntime(ctx, makeStore({ version: 3, profiles: [profile()], sessions: {} }), () => {})
   assert.deepEqual(runtime.bind(' ', 'p1'), { ok: false, error: '会话 id 不能为空' })
   assert.deepEqual(runtime.bind('s1', 'ghost'), { ok: false, error: '配置不存在' })
 })
@@ -114,9 +114,9 @@ test('bind 拒绝空会话 id 与不存在的配置', () => {
 test('重复刷新同一配置不重复登记', () => {
   const ctx = makeCtx()
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [profile({ extras: [{ alias: 'ide', path: 'D:\\ide\\harness' }] })],
-    sessions: { s1: 'p1' },
+    sessions: { s1: { profileId: 'p1' } },
   })
   const runtime = createProfileRuntime(ctx, store, () => {})
   const own = session()
@@ -132,9 +132,9 @@ test('配置改为另一组附加目录时先撤销旧登记再登记新的', ()
   // save 的刷新走宿主 Agent 注册表；假 ctx 要把该会话列进去。
   const ctx = makeCtx({ agents: [{ session: own }] })
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [profile({ extras: [{ alias: 'one', path: 'D:\\ide\\one' }] })],
-    sessions: { s1: 'p1' },
+    sessions: { s1: { profileId: 'p1' } },
   })
   const runtime = createProfileRuntime(ctx, store, () => {})
   runtime.attach({ session: own })
@@ -158,9 +158,9 @@ test('配置改为另一组附加目录时先撤销旧登记再登记新的', ()
 test('对外服务 workspaceGroups：绑定给出目录集合，未绑定为 undefined，写操作触发通知', () => {
   const ctx = makeCtx()
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [profile({ extras: [{ alias: 'ide', path: 'D:\\ide\\harness' }] })],
-    sessions: { s1: 'p1' },
+    sessions: { s1: { profileId: 'p1' } },
   })
   const runtime = createProfileRuntime(ctx, store, () => {})
   const api = runtime.groups()
@@ -185,7 +185,7 @@ test('对外服务 workspaceGroups：绑定给出目录集合，未绑定为 und
 
 test('保存时校验失败不落盘、不刷新', () => {
   const ctx = makeCtx()
-  const runtime = createProfileRuntime(ctx, makeStore({ version: 2, profiles: [], sessions: {} }), () => {})
+  const runtime = createProfileRuntime(ctx, makeStore({ version: 3, profiles: [], sessions: {} }), () => {})
   const result = runtime.save({ name: 'x', root: 'relative', rootAlias: 'x', extras: [] })
   assert.equal(result.ok, false)
   assert.match(result.error, /绝对路径/)
@@ -194,9 +194,9 @@ test('保存时校验失败不落盘、不刷新', () => {
 test('会话销毁时撤销它自己的登记', () => {
   const ctx = makeCtx()
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [profile({ extras: [{ alias: 'ide', path: 'D:\\ide\\harness' }] })],
-    sessions: { s1: 'p1' },
+    sessions: { s1: { profileId: 'p1' } },
   })
   const own = session()
   const runtime = createProfileRuntime(ctx, store, () => {})
@@ -210,9 +210,9 @@ test('工作区不可解析时信任绑定：注册表缺失或会话不在任�
   const ctx = makeCtx()
   const elsewhere = profile({ id: 'p2', name: '二号', root: 'E:\\elsewhere' })
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [profile(), elsewhere],
-    sessions: { s9: 'p2' },
+    sessions: { s9: { profileId: 'p2' } },
   })
   const runtime = createProfileRuntime(ctx, store, () => {})
 
@@ -220,20 +220,20 @@ test('工作区不可解析时信任绑定：注册表缺失或会话不在任�
   assert.equal(runtime.resolveFor(session('s8', 'D:\\work\\alpha')), undefined)
 
   // 绑定指向已删除的配置时视为未绑定
-  store.state = { ...store.state, sessions: { s9: 'gone' } }
+  store.state = { ...store.state, sessions: { s9: { profileId: 'gone' } } }
   assert.equal(runtime.resolveFor(session('s9', 'D:\\work\\alpha')), undefined)
 })
 
 test('绑定判据：目录集合必须包含会话工作区；已归属的会话可以直接改绑', () => {
   const ctx = makeCtx({ workspaces: [{ path: 'D:\\work\\alpha', sessionIds: ['s1', 's9'] }] })
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [
       profile({ extras: [{ alias: 'ide', path: 'D:\\ide\\harness' }] }),
       profile({ id: 'p2', name: '二号', root: 'E:\\elsewhere' }),
       profile({ id: 'p3', name: '三号', root: 'D:\\work\\alpha' }),
     ],
-    sessions: { s1: 'p1' },
+    sessions: { s1: { profileId: 'p1' } },
   })
   const runtime = createProfileRuntime(ctx, store, () => {})
 
@@ -244,16 +244,19 @@ test('绑定判据：目录集合必须包含会话工作区；已归属的会�
   // 已归属：任务中途换归属是正常操作，直接覆盖旧绑定
   const rebind = runtime.bind('s1', 'p3')
   assert.equal(rebind.ok, true)
-  assert.deepEqual(store.state.sessions, { s1: 'p3' })
+  // 绑定同时落地会话主目录 = 该会话的工作区（D:\work\alpha）。
+  assert.deepEqual(store.state.sessions, {
+    s1: { profileId: 'p3', mainDir: 'D:\\work\\alpha' },
+  })
 })
 
 test('失效绑定不挡改绑：工作区已不在原组时直接覆盖', () => {
   // s1 的工作区在 E:\other，原绑定 p1 只含 D:\work\alpha + D:\ide\harness。
   const ctx = makeCtx({ workspaces: [{ path: 'E:\\other', sessionIds: ['s1'] }] })
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [profile(), profile({ id: 'p3', name: '三号', root: 'E:\\other' })],
-    sessions: { s1: 'p1' },
+    sessions: { s1: { profileId: 'p1' } },
   })
   const runtime = createProfileRuntime(ctx, store, () => {})
 
@@ -261,15 +264,17 @@ test('失效绑定不挡改绑：工作区已不在原组时直接覆盖', () =>
   assert.equal(runtime.resolveFor(session('s1', 'E:\\other')), undefined)
   const rebound = runtime.bind('s1', 'p3')
   assert.equal(rebound.ok, true)
-  assert.deepEqual(store.state.sessions, { s1: 'p3' })
+  assert.deepEqual(store.state.sessions, {
+    s1: { profileId: 'p3', mainDir: 'E:\\other' },
+  })
 })
 
 test('绑定与工作区不匹配时按未归属处理：不注入提示、不登记可写根', () => {
   const ctx = makeCtx({ workspaces: [{ path: 'E:\\other', sessionIds: ['s1'] }] })
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [profile({ extras: [{ alias: 'ide', path: 'D:\\ide\\harness' }] })],
-    sessions: { s1: 'p1' },
+    sessions: { s1: { profileId: 'p1' } },
   })
   const runtime = createProfileRuntime(ctx, store, () => {})
   const own = session('s1', 'E:\\other')
@@ -283,9 +288,9 @@ test('绑定与工作区不匹配时按未归属处理：不注入提示、不�
 test('会话工作区是附加目录时：主目录也登记为可写根（目录集合对称）', () => {
   const ctx = makeCtx({ workspaces: [{ path: 'D:\\work\\beta', sessionIds: ['s1'] }] })
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [profile({ extras: [{ alias: 'beta', path: 'D:\\work\\beta' }] })],
-    sessions: { s1: 'p1' },
+    sessions: { s1: { profileId: 'p1' } },
   })
   const runtime = createProfileRuntime(ctx, store, () => {})
   const own = session('s1', 'D:\\work\\beta')
@@ -299,9 +304,9 @@ test('会话工作区是附加目录时：主目录也登记为可写根（目�
 test('提示文本的别名表覆盖每条目录、只标注当前工作目录（别名不随相对可达而省略）', () => {
   const ctx = makeCtx({ workspaces: [{ path: 'D:\\ide\\harness', sessionIds: ['s1'] }] })
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [profile({ extras: [{ alias: 'ide', path: 'D:\\ide\\harness' }] })],
-    sessions: { s1: 'p1' },
+    sessions: { s1: { profileId: 'p1' } },
   })
   const runtime = createProfileRuntime(ctx, store, () => {})
 
@@ -324,9 +329,9 @@ test('提示文本的别名表覆盖每条目录、只标注当前工作目录�
 test('worktree 记录在：工作组说明按有效目录渲染（别名指向检出并标注源）、对外服务同口径', () => {
   const ctx = makeCtx({ workspaces: [{ path: 'D:\\work\\alpha', sessionIds: ['s1'] }] })
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [profile({ extras: [{ alias: 'beta', path: 'D:\\work\\beta' }] })],
-    sessions: { s1: 'p1' },
+    sessions: { s1: { profileId: 'p1' } },
     worktrees: {
       s1: {
         primary: { path: 'D:\\work\\alpha\\.worktrees\\dev', branch: 'dev', source: 'D:\\work\\alpha' },
@@ -356,9 +361,9 @@ test('worktree 记录在：工作组说明按有效目录渲染（别名指向�
 test('setWorktree 写记录触发 onChange（enter/exit 后对外服务跟改）', () => {
   const ctx = makeCtx({ workspaces: [{ path: 'D:\\work\\alpha', sessionIds: ['s1'] }] })
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [profile()],
-    sessions: { s1: 'p1' },
+    sessions: { s1: { profileId: 'p1' } },
     worktrees: {},
   })
   const runtime = createProfileRuntime(ctx, store, () => {})
@@ -377,9 +382,9 @@ test('setWorktree 写记录触发 onChange（enter/exit 后对外服务跟改）
 test('单目录的工作组也写成「工作组…的目录」', () => {
   const ctx = makeCtx({ workspaces: [{ path: 'D:\\work\\alpha', sessionIds: ['s1'] }] })
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [profile({ id: 'p4', name: '单目录' })],
-    sessions: { s1: 'p4' },
+    sessions: { s1: { profileId: 'p4' } },
   })
   const runtime = createProfileRuntime(ctx, store, () => {})
 
@@ -392,9 +397,9 @@ test('单目录的工作组也写成「工作组…的目录」', () => {
 test('单目录的工作组且工作目录就是该目录：别名照常告知，不下发解析纪律', () => {
   const ctx = makeCtx({ workspaces: [{ path: 'D:\\work\\alpha', sessionIds: ['s1'] }] })
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [profile({ id: 'p4', name: '单目录' })],
-    sessions: { s1: 'p4' },
+    sessions: { s1: { profileId: 'p4' } },
   })
   const runtime = createProfileRuntime(ctx, store, () => {})
 
@@ -405,7 +410,7 @@ test('单目录的工作组且工作目录就是该目录：别名照常告知�
 
 test('工作目录未知：别名照常列出、不标当前工作目录', () => {
   const ctx = makeCtx({ workspaces: [{ path: 'D:\\work\\alpha', sessionIds: ['s1'] }] })
-  const store = makeStore({ version: 2, profiles: [profile()], sessions: { s1: 'p1' } })
+  const store = makeStore({ version: 3, profiles: [profile()], sessions: { s1: { profileId: 'p1' } } })
   const runtime = createProfileRuntime(ctx, store, () => {})
 
   const text = runtime.contextFor({ id: 's1', header: {} })
@@ -417,9 +422,9 @@ test('工作目录未知：别名照常列出、不标当前工作目录', () =>
 test('保存冲突：先报出会被解绑的会话，确认后才保存并解绑', () => {
   const ctx = makeCtx({ workspaces: [{ path: 'D:\\work\\beta', sessionIds: ['s1'] }] })
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [profile({ extras: [{ alias: 'beta', path: 'D:\\work\\beta' }] })],
-    sessions: { s1: 'p1' },
+    sessions: { s1: { profileId: 'p1' } },
   })
   const runtime = createProfileRuntime(ctx, store, () => {})
   const withoutBeta = {
@@ -433,7 +438,7 @@ test('保存冲突：先报出会被解绑的会话，确认后才保存并解�
   const conflicted = runtime.save(withoutBeta)
   assert.equal(conflicted.ok, false)
   assert.deepEqual(conflicted.conflicts, ['s1'])
-  assert.deepEqual(store.state.sessions, { s1: 'p1' }, '未确认前不落盘')
+  assert.deepEqual(store.state.sessions, { s1: { profileId: 'p1' } }, '未确认前不落盘')
 
   const saved = runtime.save(withoutBeta, { acknowledgeUnbind: true })
   assert.equal(saved.ok, true)
@@ -444,9 +449,9 @@ test('保存冲突：先报出会被解绑的会话，确认后才保存并解�
 test('删除配置时清掉指向它的绑定', () => {
   const ctx = makeCtx({ agents: [{ session: session() }] })
   const store = makeStore({
-    version: 2,
+    version: 3,
     profiles: [profile({ extras: [{ alias: 'ide', path: 'D:\\ide\\harness' }] })],
-    sessions: { s1: 'p1' },
+    sessions: { s1: { profileId: 'p1' } },
   })
   const runtime = createProfileRuntime(ctx, store, () => {})
   runtime.bind('s1', 'p1')
@@ -459,19 +464,19 @@ test('删除配置时清掉指向它的绑定', () => {
 
 test('saveDisplay 归一化条数与小时，并保留工作组与绑定', () => {
   const ctx = makeCtx()
-  const store = makeStore({ version: 2, profiles: [profile()], sessions: { s1: 'p1' } })
+  const store = makeStore({ version: 3, profiles: [profile()], sessions: { s1: { profileId: 'p1' } } })
   const runtime = createProfileRuntime(ctx, store, () => {})
 
   const result = runtime.saveDisplay({ visibleLimit: 0, collapseHours: 999999 })
   assert.equal(result.ok, true)
   assert.deepEqual(store.state.display, { visibleLimit: 1, collapseHours: DISPLAY_HOURS_MAX })
-  assert.deepEqual(store.state.sessions, { s1: 'p1' })
+  assert.deepEqual(store.state.sessions, { s1: { profileId: 'p1' } })
   assert.equal(store.state.profiles.length, 1)
 })
 
 test('saveMessaging 归一化窗口与条数，并保留工作组与绑定', () => {
   const ctx = makeCtx()
-  const store = makeStore({ version: 2, profiles: [profile()], sessions: { s1: 'p1' } })
+  const store = makeStore({ version: 3, profiles: [profile()], sessions: { s1: { profileId: 'p1' } } })
   const runtime = createProfileRuntime(ctx, store, () => {})
 
   const result = runtime.saveMessaging({ windowSeconds: 0, maxMessages: 99999 })
@@ -480,13 +485,13 @@ test('saveMessaging 归一化窗口与条数，并保留工作组与绑定', () 
     windowSeconds: MESSAGING_WINDOW_MIN,
     maxMessages: MESSAGING_MAX_MAX,
   })
-  assert.deepEqual(store.state.sessions, { s1: 'p1' })
+  assert.deepEqual(store.state.sessions, { s1: { profileId: 'p1' } })
   assert.equal(store.state.profiles.length, 1)
 })
 
 test('存活会话的解析结果只列绑定的那一份', () => {
   const ctx = makeCtx({ agents: [{ session: session('s1') }, { session: session('s2', 'E:\\other') }] })
-  const store = makeStore({ version: 2, profiles: [profile()], sessions: { s1: 'p1' } })
+  const store = makeStore({ version: 3, profiles: [profile()], sessions: { s1: { profileId: 'p1' } } })
   const runtime = createProfileRuntime(ctx, store, () => {})
 
   assert.deepEqual(runtime.resolvedSessions(), [
@@ -497,19 +502,19 @@ test('存活会话的解析结果只列绑定的那一份', () => {
 
 test('saveWorktree 归一化目录与深度，并保留工作组与绑定', () => {
   const ctx = makeCtx()
-  const store = makeStore({ version: 2, profiles: [profile()], sessions: { s1: 'p1' } })
+  const store = makeStore({ version: 3, profiles: [profile()], sessions: { s1: { profileId: 'p1' } } })
   const runtime = createProfileRuntime(ctx, store, () => {})
 
   const result = runtime.saveWorktree({ directory: '/abs', depth: 99 })
   assert.equal(result.ok, true)
   assert.deepEqual(store.state.worktree, { directory: DEFAULT_WORKTREE.directory, depth: WORKTREE_DEPTH_MAX })
-  assert.deepEqual(store.state.sessions, { s1: 'p1' })
+  assert.deepEqual(store.state.sessions, { s1: { profileId: 'p1' } })
   assert.equal(store.state.profiles.length, 1)
 })
 
 test('worktree 记录：写入、读取、清除；空会话 id 不写', () => {
   const ctx = makeCtx()
-  const store = makeStore({ version: 2, profiles: [profile()], sessions: {} })
+  const store = makeStore({ version: 3, profiles: [profile()], sessions: {} })
   const runtime = createProfileRuntime(ctx, store, () => {})
   const record = { primary: { path: 'D:\\checkouts\\fix', branch: 'fix', source: 'D:\\work\\alpha' }, createdAt: '', extras: [] }
 
@@ -527,7 +532,7 @@ test('快照只带检出目录还在的 worktree 记录', async () => {
   const home = await mkdtemp(join(tmpdir(), 'dshwm-snapshot-'))
   try {
     const ctx = makeCtx()
-    const store = makeStore({ version: 2, profiles: [profile()], sessions: {} })
+    const store = makeStore({ version: 3, profiles: [profile()], sessions: {} })
     const runtime = createProfileRuntime(ctx, store, () => {})
     const aliveExtra = join(home, 'extra')
     await mkdir(aliveExtra, { recursive: true })
@@ -548,4 +553,84 @@ test('快照只带检出目录还在的 worktree 记录', async () => {
   } finally {
     await rm(home, { recursive: true, force: true })
   }
+})
+
+test('主目录：显式值原样返回，存量绑定回落组默认主目录，组编辑删目录也回落', () => {
+  // s1 的工作区是 beta（附加目录），主目录显式选了 gamma；s2 没有 mainDir（存量绑定）。
+  const ctx = makeCtx({ workspaces: [{ path: 'D:\\work\\beta', sessionIds: ['s1', 's2'] }] })
+  const store = makeStore({
+    version: 3,
+    profiles: [profile({
+      extras: [
+        { alias: 'beta', path: 'D:\\work\\beta' },
+        { alias: 'gamma', path: 'D:\\work\\gamma' },
+      ],
+    })],
+    sessions: {
+      s1: { profileId: 'p1', mainDir: 'D:\\work\\gamma' },
+      s2: { profileId: 'p1' },
+    },
+  })
+  const runtime = createProfileRuntime(ctx, store, () => {})
+
+  assert.equal(runtime.mainDirOf('s1'), 'D:\\work\\gamma', '显式主目录原样返回')
+  assert.equal(runtime.mainDirOf('s2'), 'D:\\work\\alpha', '存量绑定没有 mainDir → 回落默认主目录')
+  assert.equal(runtime.mainDirOf('s3'), undefined, '未绑定 → undefined')
+  assert.deepEqual(runtime.mainDirsForSnapshot(), {
+    s1: 'D:\\work\\gamma',
+    s2: 'D:\\work\\alpha',
+  }, '快照只带仍成立的绑定')
+
+  // 组编辑删掉 gamma（工作区 beta 还在，绑定仍成立）：显式值失效，回落默认主目录
+  // （读时兜底，不反写用户数据）。
+  const edited = runtime.save(profile({ extras: [{ alias: 'beta', path: 'D:\\work\\beta' }] }))
+  assert.equal(edited.ok, true)
+  assert.equal(runtime.mainDirOf('s1'), 'D:\\work\\alpha')
+  assert.deepEqual(store.state.sessions, {
+    s1: { profileId: 'p1', mainDir: 'D:\\work\\gamma' },
+    s2: { profileId: 'p1' },
+  }, '回落仅影响读取，不反写旧值或给存量记录补值')
+})
+
+test('bind 的显式 mainDir 失效时退回会话工作区并记诊断，不阻断绑定', () => {
+  const beta = 'D:\\work\\beta'
+  const gamma = 'D:\\work\\gamma'
+  const ctx = makeCtx({ workspaces: [{ path: beta, sessionIds: ['s1', 'fork'] }] })
+  const notes = []
+  const store = makeStore({ version: 3, profiles: [profile({ extras: [
+    { alias: 'beta', path: beta }, { alias: 'gamma', path: gamma },
+  ] })], sessions: {} })
+  const runtime = createProfileRuntime(ctx, store, (source, error) => { notes.push(`${source}: ${String(error)}`) })
+
+  const result = runtime.bind('s1', 'p1', 'D:\\elsewhere')
+  assert.equal(result.ok, true)
+  assert.deepEqual(store.state.sessions, { s1: { profileId: 'p1', mainDir: beta } })
+  assert.equal(notes.length, 1)
+  assert.match(notes[0], /主目录 D:\\elsewhere 不在工作组/)
+
+  // fork 继承的主目录可以同时不同于默认主目录和子会话工作区；落盘取命中的配置路径。
+  const explicit = runtime.bind('fork', 'p1', 'd:/WORK/./gamma/')
+  assert.equal(explicit.ok, true)
+  assert.deepEqual(store.state.sessions.fork, { profileId: 'p1', mainDir: gamma })
+  assert.equal(runtime.mainDirOf('fork'), gamma)
+})
+
+test('同组重复绑定不改会话主目录、不回填旧记录；改绑到另一组和解绑照常', () => {
+  const beta = 'D:\\work\\beta'
+  const gamma = 'D:\\work\\gamma'
+  const ctx = makeCtx({ workspaces: [{ path: beta, sessionIds: ['fork', 'old'] }] })
+  const extras = [{ alias: 'beta', path: beta }, { alias: 'gamma', path: gamma }]
+  const sessions = { fork: { profileId: 'p1', mainDir: gamma }, old: { profileId: 'p1' } }
+  const store = makeStore({ version: 3, profiles: [profile({ extras }), profile({ id: 'p2', extras })], sessions })
+  const runtime = createProfileRuntime(ctx, store, () => {})
+
+  assert.equal(runtime.bind('fork', 'p1', beta).ok, true)
+  assert.equal(runtime.bind('old', 'p1').ok, true)
+  assert.deepEqual(store.state.sessions, { fork: { profileId: 'p1', mainDir: gamma }, old: { profileId: 'p1' } })
+  assert.equal(runtime.mainDirOf('old'), 'D:\\work\\alpha')
+  assert.equal(runtime.bind('fork', 'p2').ok, true)
+  assert.deepEqual(store.state.sessions.fork, { profileId: 'p2', mainDir: beta })
+  assert.equal(runtime.bind('fork', null).ok, true)
+  assert.equal(runtime.mainDirOf('fork'), undefined)
+  assert.deepEqual(store.state.sessions, { old: sessions.old })
 })

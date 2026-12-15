@@ -10,11 +10,12 @@
  * 预检（名字格式、分支存在、池内位置）全过才建，失败整体抛错、零副作用。
  * 已有检出不在池内预期位置的按非本工具创建处理，不切换、不新建。
  *
- * **一次一目录、只有主目录切 cwd**：模型工具一次只进入一条源目录。主目录（绑定工作组
- * 时是组主目录，未绑定时是会话工作区/工作目录）的检出成为主检出并把会话 cwd 切进去；
+ * **一次一目录、只有主目录切 cwd**：模型工具一次只进入一条源目录。会话主目录（未绑定
+ * 时取所属工作区，再退会话头 cwd）的检出成为主检出并把会话 cwd 切进去；
  * 其余源目录的检出只登记为附加检出（可写根 + `@` 补全 + 有效目录说明），cwd 不动——
  * 跨仓库进入不再触发宿主的 `working-directory` 通知，也不会让根 `AGENTS.md` 被重发。
- * 对话框多选与 `session_create` 的内部批量先全量预检再逐条进入。
+ * HTTP 创建动作与 `session_create` 的内部批量先全量预检再逐条进入。对话框多选则
+ * 随下一条消息交给模型逐个调用单源工具。
  *
  * **子仓库自动跟随**：工作组的目录是仓库时，它下面最多 N 层（插件配置，默认 3）的独立仓库
  * （多仓库项目，如 `dsh-plugins` 下每个插件各是一个 git）不单独选，随父检出一并建出，
@@ -53,7 +54,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fail } from './tool-errors.ts'
 import type { SessionLike, ToolExecution } from './recall/types.ts'
-import { insideDirectory, type WorkspaceWorktreeCheckout, type WorkspaceWorktreeRecord } from './profiles.ts'
+import { insideDirectory, isAbsolutePath, type WorkspaceWorktreeCheckout, type WorkspaceWorktreeRecord } from './profiles.ts'
 
 /** 子进程输出上限：`git status` 在又大又脏的检出里可能很长，默认的 1MB 不够。 */
 const GIT_MAX_BUFFER = 64 * 1024 * 1024
@@ -105,8 +106,9 @@ export interface WorktreeHost {
   /** 记录里指向该检出路径的会话（含其它会话），用于「共享检出」提示。 */
   worktreeOwnersOf(path: string): readonly string[]
   /**
-   * 该会话的主目录：绑定工作组时是组主目录，未绑定时是会话所属工作区（再退会话头 cwd）。
-   * 只有主目录的检出会把会话 cwd 切进检出；其余目录的检出只登记为附加项。
+   * 该会话的主目录：绑定工作组时是绑定记录里的会话主目录（缺失/失效回落组默认主目录），
+   * 未绑定时是会话所属工作区（再退会话头 cwd）。只有主目录的检出会把会话 cwd 切进
+   * 检出；其余目录的检出只登记为附加项。
    */
   primaryDirOf(sessionId: string, session?: SessionLike): string | undefined
   /** 写入该会话的 worktree 记录（供状态标记与回源）。 */
@@ -127,9 +129,9 @@ export interface WorktreeIntoRequest {
   readonly name: string
 }
 
-/** 批量迁移请求（对话框路由与 `session_create` 的内部批量走这一条，模型工具只用单源）。 */
+/** 批量迁移请求（HTTP 创建动作与 `session_create` 共用，`session_worktree` 只用单源）。 */
 export interface WorktreeManyRequest {
-  /** 选中的源目录（至少一条）；顺序不影响主检出——主目录优先。 */
+  /** 选中的源目录，空数组表示按工作组取各仓库；顺序不影响主检出。 */
   readonly sources: readonly string[]
   /** 原始分支名；分支须事先在每个目标仓库中存在。 */
   readonly name: string
@@ -139,7 +141,7 @@ export interface WorktreeManyRequest {
 export interface WorktreeIntoResult {
   /** worktree 检出目录。 */
   readonly path: string
-  /** 新分支名。 */
+  /** 已存在的分支名。 */
   readonly branch: string
   /** 基准提交。 */
   readonly baseCommit: string
@@ -151,7 +153,7 @@ export interface WorktreeIntoResult {
 
 /** 多选迁移结果。 */
 export interface WorktreeManyResult {
-  /** 主检出：会话工作目录所在的那个；本次只登记了附加检出（cwd 未动）时为 null。 */
+  /** 主检出：没有主检出时为 null；只追加附加检出不会清掉已有主检出。 */
   readonly primary: WorktreeIntoResult | null
   /** 本次进入的那条检出（批量时是第一条成功的）；回执用它说清进了哪里。 */
   readonly entered: WorktreeIntoResult
@@ -520,8 +522,8 @@ async function checkoutAt(source: string, target: string, branch: string): Promi
     await gitChange(target, ['--work-tree', target, 'reset', '--hard', '--no-recurse-submodules', baseCommit], env)
   } catch (error) {
     // 检出一半（worktree 已登记、文件不全）是最坏的状态：下一次 enter 会把它当成
-    // 「已有检出」直接切回，模型在一个缺文件的目录里工作。删掉这次的检出台，
-    // 保证「要么成功、要么零残留」；回滚失败也别掩盖原始错误，把它写进提示。
+    // 「已有检出」直接切回，模型在一个缺文件的目录里工作。尝试移除这次的检出，
+    // 回滚失败时保留原始错误并提示手工清理路径。
     let rolledBack = true
     await gitChange(repositoryRoot, ['worktree', 'remove', '--force', '--', target], env)
       .catch(() => { rolledBack = false })
@@ -700,8 +702,8 @@ export async function resolveWorktreeTarget(
  * 该会话可用的源目录：绑定工作组时是工作组的目录；未绑定时是会话所属工作区（主目录）。
  *
  * 候选集合与「会话当前工作目录」无关：这个工具按目录工作，cwd 只是工具读写相对路径的
- * 基准，不参与「这次要动哪个仓库」的判定。未绑定且读不到工作区时返回空表，调用方报错
- * 要求显式给出 `source`。
+ * 基准，不参与「这次要动哪个仓库」的判定。未绑定、读不到工作区且会话头没有 cwd
+ * 时返回空表，不允许用任意路径补入候选。
  * @param host - 宿主面。
  * @param sessionId - 目标会话。
  * @param session - 会话对象（读会话头 cwd 兜底）。
@@ -714,10 +716,22 @@ function candidateDirs(host: WorktreeHost, sessionId: string, session: SessionLi
   return primary === undefined ? [] : [primary]
 }
 
+/** 单源与批量都只接收候选中的绝对目录，不能让 samePath 把相对输入按 Host 进程的 cwd 补全。 */
+function matchSource(dirs: readonly string[], requested: string): string {
+  const match = isAbsolutePath(requested) ? dirs.find(dir => samePath(dir, requested)) : undefined
+  if (match === undefined) {
+    throw fail(
+      `源目录不在该会话可用的目录里：${requested}；可用目录：${dirs.join('、')}`,
+      'WORKTREE_SOURCE_NOT_IN_GROUP',
+    )
+  }
+  return match
+}
+
 /**
  * 单源工具的源目录解析（一次负责一个目录）：
- * 显式 `source` 必须落在候选目录集合里；省略时取**主目录**（绑定工作组时是组主目录，
- * 未绑定时是会话工作区）。
+ * 显式 `source` 必须落在候选目录集合里；省略时取**主目录**（绑定工作组时是绑定记录里
+ * 的会话主目录，未绑定时是会话工作区）。
  *
  * 省略时不再按「cwd 落在哪条目录下」推断：那样会让同一个调用随会话当前目录漂移，
  * 而这个工具的目标只由目录集合与主目录决定。
@@ -734,20 +748,11 @@ function resolveSingleSource(
   requested: string | undefined,
 ): string {
   const dirs = candidateDirs(host, sessionId, session)
-  if (requested !== undefined) {
-    const match = dirs.find(dir => samePath(dir, requested))
-    if (match === undefined) {
-      throw fail(
-        `源目录不在该会话可用的目录里：${requested}；可用目录：${dirs.join('、')}`,
-        'WORKTREE_SOURCE_NOT_IN_GROUP',
-      )
-    }
-    return match
+  const source = requested ?? host.primaryDirOf(sessionId, session)
+  if (source === undefined) {
+    throw fail('判定不到会话主目录，请检查工作组绑定、所属工作区与会话头目录', 'WORKTREE_INVALID_ARGS')
   }
-  if (dirs.length === 0) {
-    throw fail('判定不到会话的主目录（未绑定工作组且读不到所属工作区），请显式给出 source', 'WORKTREE_INVALID_ARGS')
-  }
-  return dirs[0]!
+  return matchSource(dirs, source)
 }
 
 /**
@@ -796,21 +801,14 @@ async function pickSources(
   requested: readonly string[],
 ): Promise<string[]> {
   const dirs = candidateDirs(host, sessionId, session)
-  const entries = host.groupEntriesOf(sessionId) ?? []
-  const rootPath = entries[0]?.path ?? host.primaryDirOf(sessionId, session)
+  const rootPath = host.primaryDirOf(sessionId, session)
   const wanted = requested.length === 0 ? await defaultSources(host, sessionId, session, dirs) : [...requested]
   const sources: string[] = []
   for (const source of wanted) {
-    const match = dirs.find(dir => samePath(dir, source))
-    if (match === undefined) {
-      throw fail(
-        `源目录不在该会话可用的目录里：${source}；可用目录：${dirs.join('、')}`,
-        'WORKTREE_SOURCE_NOT_IN_GROUP',
-      )
-    }
+    const match = matchSource(dirs, source)
     if (!sources.some(existing => samePath(existing, match))) sources.push(match)
   }
-  // 主目录优先，保证会话落在工作组的主仓库检出里。
+  // 配置首项只是默认值；会话主目录可能排在后面，同仓去重也必须优先留它。
   sources.sort((left, right) => {
     const leftRoot = rootPath !== undefined && samePath(left, rootPath) ? 0 : 1
     const rightRoot = rootPath !== undefined && samePath(right, rootPath) ? 0 : 1
@@ -845,7 +843,7 @@ async function pickSources(
 }
 
 /**
- * 解析并预检一次批量请求（对话框多选与 `session_create` 的内部批量）：先把所选源
+ * 解析并预检一次批量请求（HTTP 创建动作与 `session_create` 的内部批量）：先把所选源
  * 目录全部预检完（名字、分支存在、池内位置），任一不过整体抛错、不建一半。
  * @param host - 宿主面。
  * @param target - 会话与它的 Agent。
@@ -860,7 +858,7 @@ async function prepareWorktree(
   await assertValidBranchName(request.name)
   const sources = await pickSources(host, target.sessionId, target.session, request.sources)
   if (sources.length === 0) {
-    throw fail('判定不到可用源目录（未绑定工作组且读不到所属工作区），请显式给出 source', 'WORKTREE_INVALID_ARGS')
+    throw fail('判定不到可用源目录，请检查工作组绑定、所属工作区与会话头目录', 'WORKTREE_INVALID_ARGS')
   }
   const plans: WorktreePlan[] = []
   for (const source of sources) {
@@ -1006,10 +1004,6 @@ async function enterOne(
   // 同一源目录已有别的分支时先拒（建检出前判，避免留下一个没人认领的池内检出）。
   const prior = host.worktreeOf(target.sessionId)
   assertBranchMatches(prior, plan.source, branch)
-  // 只有主目录的检出切 cwd：其余源目录只登记为附加项，跨仓库进入不改变会话 cwd，
-  // 宿主也就不会发「工作目录变了」通知、不会重发根 AGENTS.md。
-  const primaryDir = host.primaryDirOf(target.sessionId, target.session)
-  const becomesPrimary = primaryDir !== undefined && samePath(primaryDir, plan.source)
   const created = await buildFromPlan(host, plan, branch)
   const entry: WorktreeIntoResult = { ...created, source: plan.source }
   // 共享同一份检出时提示而不是硬拒绝（恢复旧会话、临时接手都是合理用法）。
@@ -1023,6 +1017,11 @@ async function enterOne(
     await checkoutChildren(plan.source, created.path, branch, skipChildren, host.worktreeDepthOf(), failures)
     warnings.push(...dependencyHints(created.path))
   }
+  // 等 git 时可能改绑或删掉目录。切 cwd 前按最新归属复查，不能用预检时的主目录
+  // 把会话带进已移除或降为附加项的仓库；拒绝时保留磁盘检出，不改会话记录。
+  matchSource(candidateDirs(host, target.sessionId, target.session), plan.source)
+  const primaryDir = host.primaryDirOf(target.sessionId, target.session)
+  const becomesPrimary = primaryDir !== undefined && samePath(primaryDir, plan.source)
   // 空闲复查与 cwd 切换都排在写记录之前：中途抛错时记录与 cwd 保持一致（不会出现
   // 「记录说在检出里、cwd 还在源目录」）。建检出要花时间，解析目标时还空闲不代表现在
   // 还空闲；调用方自己除外（它本来就处在自己的轮次里）。已建出的检出不回滚——同名再进
@@ -1092,7 +1091,7 @@ async function resolvePrimary(
 
 /**
  * 为校验好的源目录各建一个同分支检出，并把会话迁进主检出（内部批量：
- * 对话框多选与 `session_create`）。全部预检先行（见 prepareWorktree），
+ * HTTP 创建动作与 `session_create`）。全部预检先行（见 prepareWorktree），
  * 任一预检失败整体抛错、不建一半；执行阶段失败走 `failures`。
  * @param host - 宿主面。
  * @param target - 已解析的目标。
@@ -1149,7 +1148,7 @@ async function buildMany(
 }
 
 /**
- * 内部批量进入：对话框多选与 `session_create` 走这一条（模型工具只用
+ * 内部批量进入：HTTP 创建动作与 `session_create` 走这一条（`session_worktree` 只用
  * {@link worktreeInto} 单源）。先解析目标（必要时恢复冷会话），全部预检，
  * 再逐条进入（只有主目录那条定为主检出并切 cwd，其余登记附加项）。
  * @param host - 宿主面。

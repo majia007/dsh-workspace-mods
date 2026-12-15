@@ -3,26 +3,25 @@
  * 注册成会话级可写根，并在配置变化或工作目录变化后刷新两者。
  *
  * **目录集合对称**：绑定时只要求工作组的目录集合包含会话所属工作区（`profiles.ts`
- * 的 `profileContainsDirectory`），所以会话的工作区可以是主目录，也可以是任意附加
+ * 的 `profileContainsDirectory`），所以会话的工作区可以是默认主目录，也可以是任意附加
  * 目录。可写根因此登记「除会话当前工作目录之外的每一条目录」，不再只登记 extras
- * ——否则命中的是附加目录时，主目录既不是工作目录、也没登记，`workspace-write`
+ * ——否则命中的是附加目录时，默认主目录既不是工作目录、也没登记，`workspace-write`
  * 会拒绝写它。提示文本同理，按实际工作目录渲染（见 `prompt.ts`）。
  *
  * 可写根走 `sandboxPolicy.registerWritableRoot(session, dir)`：它按会话登记、
  * 运行时有效（会话恢复/分叉后必须重登记），所以刷新入口统一在本模块，注册
  * 结果按会话缓存，配置没变、工作目录没变时不重复登记、也不撤销后重登记。
  *
- * 会话归属只走显式绑定，写在三处：从工作组新建会话、面板的「用于此会话」、分叉继承
- * （客户端包 `sessions.fork`）。从工作组新建会话时，客户端在会话成为主视图**之前**就
- * 补上绑定（`beforeOpen`）——会话创建走的 `sessions.create` 会复用已有的空白会话，这条
- * 路径不产生 `agent/created`，因此绑定不能依赖创建事件。
+ * 会话归属只走显式绑定，新建、继承与面板改绑都走同一写入口。从工作组新建会话时，
+ * 客户端在会话成为主视图**之前**就补上绑定（`beforeOpen`）——`sessions.create` 会复用
+ * 已有的空白会话，这条路径不产生 `agent/created`，因此绑定不能依赖创建事件。
  * @module host/runtime
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { existsSync } from 'node:fs'
 import {
   bindSession, insideDirectory, normalizeProfileInput, newProfileId, profileContainsDirectory,
-  profileDirectories, removeProfile, resolveProfile, upsertProfile, type WorkspaceProfile,
+  profileDirectories, profileDirectoryOf, removeProfile, resolveProfile, upsertProfile, type WorkspaceProfile,
   type WorkspaceProfileState, type WorkspaceWorktreeRecord,
 } from './profiles.ts'
 import { renderProfileContext } from './prompt.ts'
@@ -67,11 +66,10 @@ export interface WorkspaceGroupView {
   /** 展示名。 */
   readonly name: string
   /**
-   * 首个有效目录（配置主目录，被检出覆盖时是其检出路径）：**不要**拿它当「从工作组
-   * 新建会话的落地目录」用——那个语义只有配置里的主目录有，需要时读本插件状态。
+   * 首个有效目录（默认主目录，被检出覆盖时是其检出路径），不是会话主目录或创建落点。
    */
   readonly root: string
-  /** 全部有效目录，配置主目录在前，顺序即编辑器里的顺序。 */
+  /** 全部有效目录，默认主目录在前，顺序即编辑器里的顺序。 */
   readonly dirs: readonly string[]
 }
 
@@ -100,6 +98,14 @@ export interface ProfileRuntime {
   workdirOf(session: SessionLike): string | undefined
   /** 该会话所属工作区的目录（宿主注册表的成员关系，稳定锚，不随 cwd 变化）。 */
   workspaceOf(sessionId: string): string | undefined
+  /**
+   * 该会话的主目录（工作组绑定里的 `mainDir`，校验仍在配置目录集合内）。
+   *
+   * 未绑定或绑定失效时返回 undefined；绑定有效但主目录缺失或已从组内移除时回落默认主目录。
+   */
+  mainDirOf(sessionId: string): string | undefined
+  /** 快照用：会话 id → 有效主目录（只含仍成立、且配置仍在的绑定）。 */
+  mainDirsForSnapshot(state?: WorkspaceProfileState): Readonly<Record<string, string>>
   /** 该会话的运行时上下文文本（与可写根同一口径）。 */
   contextFor(session: SessionLike): string
   /**
@@ -123,8 +129,17 @@ export interface ProfileRuntime {
   save(input: unknown, options?: SaveOptions): SaveResult
   /** 删除一份配置并清掉指向它的绑定。 */
   remove(id: string): { ok: true; state: WorkspaceProfileState } | { ok: false; error: string }
-  /** 写入/解除会话绑定（显式选择）；已归属的会话可直接改绑到其它包含其工作区的工作组。 */
-  bind(sessionId: string, profileId: string | null): { ok: true; state: WorkspaceProfileState } | { ok: false; error: string }
+  /**
+   * 写入/解除会话绑定（显式选择）；已归属的会话可直接改绑到其它包含其工作区的工作组。
+   * @param mainDir - 会话主目录；省略时按会话工作区落地（拿不到则不写，读取方回落默认主目录）。
+   * @param options - 创建工具的落地目录必须仍然有效；普通绑定与分叉允许失效的提示值回退。
+   */
+  bind(
+    sessionId: string,
+    profileId: string | null,
+    mainDir?: string,
+    options?: { readonly strictMainDir?: boolean },
+  ): { ok: true; state: WorkspaceProfileState } | { ok: false; error: string }
   /** 保存侧栏显示配置（条数与自动折叠小时）；Host 只做区间归一化，不信任客户端值。 */
   saveDisplay(input: unknown): { ok: true; state: WorkspaceProfileState }
   /** 保存会话间消息的限流配置（窗口秒数与条数）；同样只做区间归一化。 */
@@ -132,13 +147,16 @@ export interface ProfileRuntime {
   /** 保存 Git 工作树配置（池目录 / 子仓库递归深度）。 */
   saveWorktree(input: unknown): { ok: true; state: WorkspaceProfileState }
   /** 存活会话当前的解析结果（配置面板据此显示「此会话正在用哪份」）。 */
-  resolvedSessions(): Array<{ sessionId: string; profileId?: string; name?: string }>
+  resolvedSessions(
+    state?: WorkspaceProfileState,
+    mainDirs?: Readonly<Record<string, string>>,
+  ): Array<{ sessionId: string; profileId?: string; name?: string }>
   /** 该会话的 worktree 记录；没有迁移过时为 undefined。 */
   worktreeOf(sessionId: string): WorkspaceWorktreeRecord | undefined
   /** 写入或清除会话的 worktree 记录（唯一写入口，落盘并通知）。 */
   setWorktree(sessionId: string, record: WorkspaceWorktreeRecord | null): void
   /** 快照用：丢弃检出目录已不存在的记录（手动删了目录不该继续显示）。 */
-  worktreesForSnapshot(): Readonly<Record<string, WorkspaceWorktreeRecord>>
+  worktreesForSnapshot(state?: WorkspaceProfileState): Readonly<Record<string, WorkspaceWorktreeRecord>>
   /** 对外只读服务面（会话目录集合 + 变更通知）。 */
   groups(): WorkspaceGroupsApi
 }
@@ -173,33 +191,41 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
   }
 
   /**
-   * 会话所属工作区的目录（稳定锚，不随用户 cd 变化）。
-   *
-   * 宿主的 Workspace 成员资格本身就是「header cwd 与工作区路径相等」校验过的，所以
-   * 这里只按成员关系查路径；注册表缺失/会话已不在任何工作区时返回 undefined，调用方
-   * 必须把 undefined 当「无法判定」，而不是「判定失败」。
+   * 只取宿主已按 header.cwd 校验的工作区成员关系，不从可变的工作目录投影猜归属。
+   * 单会话命中即停，快照与编辑冲突检查才遍历整张表。
    */
-  const workspacePathOf = (sessionId: string): string | undefined => {
+  function* workspaces(): Generator<{ path: string; ids: readonly unknown[] }> {
     try {
       const registry = ctx.get('workspaceRegistry') as
         { list?: () => Array<{ path?: unknown; sessionIds?: unknown }> } | undefined
       for (const entry of registry?.list?.() ?? []) {
         const ids = entry.sessionIds
-        if (!Array.isArray(ids) || !ids.includes(sessionId)) continue
-        if (typeof entry.path === 'string' && entry.path !== '') return entry.path
+        if (Array.isArray(ids) && typeof entry.path === 'string' && entry.path !== '') yield { path: entry.path, ids }
       }
     } catch (error) {
       note('workspaceRegistry', error)
     }
+  }
+
+  const workspacePathOf = (sessionId: string): string | undefined => {
+    for (const { path, ids } of workspaces()) if (ids.includes(sessionId)) return path
     return undefined
+  }
+
+  /** 宿主 Workspace.sessionIds 每次读取都重新过滤成员，批量解析时只取一次，不跨次缓存。 */
+  const workspaceIndex = (): Map<string, string> => {
+    const paths = new Map<string, string>()
+    for (const { path, ids } of workspaces()) {
+      for (const id of ids) if (typeof id === 'string' && !paths.has(id)) paths.set(id, path)
+    }
+    return paths
   }
 
   /**
    * 绑定是否仍然成立：能解析到会话工作区时要求目录集合包含它；解析不到（会话已不在
    * 任何工作区、注册表缺失）时信任既有绑定，避免删工作区的瞬间把绑定全判失效。
    */
-  const bindingHolds = (profile: WorkspaceProfile, sessionId: string): boolean => {
-    const workspace = workspacePathOf(sessionId)
+  const bindingHolds = (profile: WorkspaceProfile, workspace: string | undefined): boolean => {
     return workspace === undefined || profileContainsDirectory(profile, workspace)
   }
 
@@ -208,7 +234,36 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
     if (profile === undefined) return undefined
     const sessionId = sessionIdOf(session)
     if (sessionId === undefined) return profile
-    return bindingHolds(profile, sessionId) ? profile : undefined
+    return bindingHolds(profile, workspacePathOf(sessionId)) ? profile : undefined
+  }
+
+  /**
+   * 会话的有效主目录：绑定里的 `mainDir`，但必须仍在配置的目录集合里；缺失或已失效
+   * （组编辑删掉了那条目录）就回落默认主目录，不反写绑定。
+   */
+  const effectiveMainDir = (profile: WorkspaceProfile, declared?: string): string =>
+    declared === undefined ? profile.root : profileDirectoryOf(profile, declared) ?? profile.root
+
+  const mainDirOf = (sessionId: string): string | undefined => {
+    if (typeof sessionId !== 'string' || sessionId === '') return undefined
+    const state = store.state
+    const profile = resolveProfile(state, sessionId)
+    if (profile === undefined || !bindingHolds(profile, workspacePathOf(sessionId))) return undefined
+    return effectiveMainDir(profile, state.sessions[sessionId]?.mainDir)
+  }
+
+  const mainDirsForSnapshot = (state = store.state): Readonly<Record<string, string>> => {
+    const dirs: Record<string, string> = {}
+    const bindings = Object.entries(state.sessions)
+    if (bindings.length === 0) return dirs
+    const paths = workspaceIndex()
+    const profiles = new Map(state.profiles.map(profile => [profile.id, profile]))
+    for (const [id, binding] of bindings) {
+      const profile = profiles.get(binding.profileId)
+      if (profile === undefined || !bindingHolds(profile, paths.get(id))) continue
+      dirs[id] = effectiveMainDir(profile, binding.mainDir)
+    }
+    return dirs
   }
 
   /** 撤销一次登记；单个 disposer 失败不阻断其它。 */
@@ -367,9 +422,16 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
     },
   }
 
-  const commit = (next: WorkspaceProfileState): { ok: true; state: WorkspaceProfileState } => {
+  const commit = (next: WorkspaceProfileState, previous?: WorkspaceProfileState): { ok: true; state: WorkspaceProfileState } => {
+    // 工作组与绑定是用户可重试的整笔修改，落盘失败须保留原归属，不能先更新可写根或
+    // 返回成功快照。工作树登记发生在宿主切 cwd 之后，不在此处回退那类运行时记录。
     store.state = next
-    store.persistNow()
+    try {
+      store.persistNow(previous !== undefined)
+    } catch (error) {
+      if (previous !== undefined) store.state = previous
+      throw error
+    }
     refreshAll()
     notifyGroupsChanged()
     return { ok: true, state: next }
@@ -384,6 +446,8 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
   return {
     state: () => store.state,
     resolveFor,
+    mainDirOf,
+    mainDirsForSnapshot,
     workdirOf: cwdOf,
     workspaceOf: workspacePathOf,
     contextFor(session) {
@@ -412,10 +476,11 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
       const profile = result.profile
       const current = currentForWrite()
       // 改目录可能让已绑定的会话不再属于这份配置：先列出会被解绑的会话，让客户端二次确认。
+      const paths = workspaceIndex()
       const conflicts = Object.entries(current.sessions)
-        .filter(([, profileId]) => profileId === profile.id)
+        .filter(([, binding]) => binding.profileId === profile.id)
         .map(([sessionId]) => sessionId)
-        .filter(sessionId => !bindingHolds(profile, sessionId))
+        .filter(sessionId => !bindingHolds(profile, paths.get(sessionId)))
       if (conflicts.length > 0 && options.acknowledgeUnbind !== true) {
         return { ok: false, error: `保存会解除 ${conflicts.length} 个会话的绑定`, conflicts }
       }
@@ -427,12 +492,12 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
           sessions: Object.fromEntries(Object.entries(next.sessions).filter(([sessionId]) => !drop.has(sessionId))),
         }
       }
-      return commit(next)
+      return commit(next, current)
     },
     remove(id) {
       const current = currentForWrite()
       if (!current.profiles.some(profile => profile.id === id)) return { ok: false, error: '配置不存在' }
-      return commit(removeProfile(current, id))
+      return commit(removeProfile(current, id), current)
     },
     saveDisplay(input) {
       return commit({ ...currentForWrite(), display: normalizeDisplay(input) })
@@ -443,27 +508,40 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
     saveWorktree(input) {
       return commit({ ...currentForWrite(), worktree: normalizeWorktree(input) })
     },
-    bind(sessionId, profileId) {
+    bind(sessionId, profileId, mainDir, options = {}) {
       if (sessionId.trim() === '') return { ok: false, error: '会话 id 不能为空' }
       const current = currentForWrite()
-      if (profileId === null) return commit(bindSession(current, sessionId, null))
+      if (profileId === null) return commit(bindSession(current, sessionId, null), current)
       const profile = current.profiles.find(candidate => candidate.id === profileId)
       if (profile === undefined) return { ok: false, error: '配置不存在' }
       // 换绑是正常操作（任务中途改归属）：直接覆盖旧绑定，不要求先解绑。
       const workspace = workspacePathOf(sessionId)
-      if (workspace !== undefined && !profileContainsDirectory(profile, workspace)) {
+      const fallback = workspace === undefined ? undefined : profileDirectoryOf(profile, workspace)
+      if (workspace !== undefined && fallback === undefined) {
         return { ok: false, error: `该会话的工作区（${workspace}）不在这份工作组的目录里` }
       }
-      return commit(bindSession(current, sessionId, profileId))
+      const requested = mainDir === undefined ? undefined : profileDirectoryOf(profile, mainDir)
+      const missing = mainDir !== undefined && requested === undefined
+        ? `主目录 ${mainDir} 不在工作组「${profile.name}」的目录里`
+        : undefined
+      // session_create 已按这个目录建了会话；写前强制跟盘发现它已被删，不能改投默认主目录。
+      if (missing !== undefined && options.strictMainDir) return { ok: false, error: missing }
+      // 重试同一个绑定不能改会话主目录，也不能把存量绑定按当前工作区回填。
+      if (current.sessions[sessionId]?.profileId === profileId) {
+        refreshAll()
+        return { ok: true, state: current }
+      }
+      if (missing !== undefined) note('bind mainDir', new Error(`${missing}，按会话工作区落地`))
+      return commit(bindSession(current, sessionId, profileId, requested ?? fallback), current)
     },
-    resolvedSessions() {
+    resolvedSessions(state = store.state, mainDirs = mainDirsForSnapshot(state)) {
       const rows: Array<{ sessionId: string; profileId?: string; name?: string }> = []
       for (const candidate of liveAgents()) {
         const session = (candidate as AgentLike | undefined)?.session
         if (session === undefined || session === null) continue
         const sessionId = sessionIdOf(session)
         if (sessionId === undefined) continue
-        const profile = resolveFor(session)
+        const profile = Object.hasOwn(mainDirs, sessionId) ? resolveProfile(state, sessionId) : undefined
         rows.push(profile === undefined ? { sessionId } : { sessionId, profileId: profile.id, name: profile.name })
       }
       return rows
@@ -479,11 +557,11 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
       else worktrees[sessionId] = record
       commit({ ...current, worktrees })
     },
-    worktreesForSnapshot() {
+    worktreesForSnapshot(state = store.state) {
       // 逐条对账：主检出目录没了就退化成「只有附加检出」，附加项没了就摘掉；
       // 两边都空才丢弃整条记录（面板不该展示已经不存在的检出）。
       const live: Record<string, WorkspaceWorktreeRecord> = {}
-      for (const [sessionId, record] of Object.entries(store.state.worktrees ?? {})) {
+      for (const [sessionId, record] of Object.entries(state.worktrees ?? {})) {
         const primary = record.primary !== null && existsSync(record.primary.path) ? record.primary : null
         const extras = record.extras.filter(extra => existsSync(extra.path))
         if (primary === null && extras.length === 0) continue

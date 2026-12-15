@@ -14,7 +14,7 @@ function profile(over = {}) {
 }
 
 function state(over = {}) {
-  return { version: 2, profiles: [], sessions: {}, worktrees: {}, ...over }
+  return { version: 3, profiles: [], sessions: {}, worktrees: {}, ...over }
 }
 
 test('路径包含：同路径、子目录、前缀陷阱与大小写', () => {
@@ -41,7 +41,7 @@ test('目录集合：主目录在前，包含判定按目录相等而不是包�
 })
 
 test('解析：只认显式绑定，目录相同不会自动归属', () => {
-  const current = state({ profiles: [profile()], sessions: { s1: 'p1' } })
+  const current = state({ profiles: [profile()], sessions: { s1: { profileId: 'p1' } } })
   assert.equal(resolveProfile(current, 's1')?.id, 'p1')
   // 同一主目录下没有绑定的会话不注入任何东西——两个工作组共用主目录时目录匹配只能挑一个
   assert.equal(resolveProfile(current, 's2'), undefined)
@@ -49,14 +49,16 @@ test('解析：只认显式绑定，目录相同不会自动归属', () => {
 })
 
 test('解析：绑定指向已删除的配置时视为未绑定', () => {
-  const current = state({ profiles: [profile()], sessions: { s1: 'gone' } })
+  const current = state({ profiles: [profile()], sessions: { s1: { profileId: 'gone' } } })
   assert.equal(resolveProfile(current, 's1'), undefined)
 })
 
-test('校验：拒绝相对主目录、坏别名、重复别名与重复目录', () => {
+test('校验：拒绝相对默认主目录、坏别名、重复别名与重复目录', () => {
   const relative = normalizeProfileInput({ name: 'x', root: 'relative\\dir', extras: [] }, WIN)
   assert.equal(relative.ok, false)
-  assert.match(relative.error, /绝对路径/)
+  assert.match(relative.error, /默认主目录必须是绝对路径/)
+  assert.equal(normalizeProfileInput({ name: 'x', root: '' }, WIN).error, '默认主目录不能为空')
+  assert.match(normalizeProfileInput({ name: 'x', root: 'D:/a', rootAlias: 'a/b' }, WIN).error, /默认主目录别名/)
 
   const nativeDrive = normalizeProfileInput({ name: 'x', root: 'D:work', extras: [] }, WIN)
   assert.equal(nativeDrive.ok, false)
@@ -119,14 +121,45 @@ test('归一化：丢弃坏配置、去重 id、剪掉悬空绑定', () => {
       { id: 'bad', name: '', root: 'D:\\x' },
       { id: 'bad2', name: 'y', root: 'relative' },
     ],
-    sessions: { s1: 'a', s2: 'b', s3: 'ghost' },
+    // v2 的字符串绑定与 v3 的对象绑定混在一起：两种都读得懂，不回填缺失的 mainDir。
+    sessions: { s1: 'a', s2: { profileId: 'b' }, s3: 'ghost', s4: { profileId: 'a', mainDir: 'D:\\work\\alpha' } },
   }
   const normalized = normalizeProfileState(raw, WIN)
   assert.deepEqual(normalized.profiles.map(item => item.id), ['a', 'b'])
-  assert.deepEqual(normalized.sessions, { s1: 'a', s2: 'b' })
-  assert.equal(normalized.version, 2)
+  assert.deepEqual(normalized.sessions, {
+    s1: { profileId: 'a' },
+    s2: { profileId: 'b' },
+    s4: { profileId: 'a', mainDir: 'D:\\work\\alpha' },
+  })
+  assert.equal(normalized.version, 3)
   // 旧文件没有 display：读入时补默认值，不把坏字段带进运行时。
   assert.deepEqual(normalized.display, { visibleLimit: 5, collapseHours: 0 })
+})
+
+test('归一化：绑定里的 mainDir 必须是绝对路径，缺失或非法就不写（读取方回落默认主目录）', () => {
+  const raw = {
+    profiles: [profile({ id: 'a' })],
+    sessions: {
+      ok: { profileId: 'a', mainDir: 'D:\\work\\alpha\\sub' },
+      relative: { profileId: 'a', mainDir: 'relative\\dir' },
+      drive: { profileId: 'a', mainDir: 'D:work\\alpha' },
+      rooted: { profileId: 'a', mainDir: '\\work\\alpha' },
+      invalid: { profileId: 'a', mainDir: 'D:\\work\\alpha\0bad' },
+      nonText: { profileId: 'a', mainDir: 123 },
+      empty: { profileId: 'a', mainDir: '   ' },
+      wrong: { profileId: 7 },
+    },
+  }
+  const normalized = normalizeProfileState(raw, WIN)
+  assert.deepEqual(normalized.sessions, {
+    ok: { profileId: 'a', mainDir: 'D:\\work\\alpha\\sub' },
+    relative: { profileId: 'a' },
+    drive: { profileId: 'a' },
+    rooted: { profileId: 'a' },
+    invalid: { profileId: 'a' },
+    nonText: { profileId: 'a' },
+    empty: { profileId: 'a' },
+  })
 })
 
 test('归一化：v1 文件读得懂，补出主目录别名并让出冲突的名字', () => {
@@ -145,7 +178,7 @@ test('归一化：v1 文件读得懂，补出主目录别名并让出冲突的�
   assert.equal(migrated.rootAlias, 'alpha-2')
   assert.equal(migrated.extras[0].alias, 'alpha')
   assert.equal('default' in migrated, false)
-  assert.deepEqual(normalized.sessions, { s1: 'a' })
+  assert.deepEqual(normalized.sessions, { s1: { profileId: 'a' } })
 })
 
 test('归一化：显示配置坏值被夹紧，合法值原样保留', () => {
@@ -179,19 +212,24 @@ test('写入：新配置追加到末尾，编辑保持原位', () => {
 test('删除：清掉指向它的会话绑定', () => {
   const base = state({
     profiles: [profile({ id: 'a' }), profile({ id: 'b' })],
-    sessions: { s1: 'a', s2: 'b' },
+    sessions: { s1: { profileId: 'a' }, s2: { profileId: 'b' } },
   })
   const next = removeProfile(base, 'a')
   assert.deepEqual(next.profiles.map(item => item.id), ['b'])
-  assert.deepEqual(next.sessions, { s2: 'b' })
+  assert.deepEqual(next.sessions, { s2: { profileId: 'b' } })
 })
 
 test('绑定：写入有效配置，解除或指向未知配置时清除', () => {
   const base = state({ profiles: [profile({ id: 'a' })] })
   const bound = bindSession(base, 's1', 'a')
-  assert.deepEqual(bound.sessions, { s1: 'a' })
+  assert.deepEqual(bound.sessions, { s1: { profileId: 'a' } })
   assert.deepEqual(bindSession(bound, 's1', null).sessions, {})
   assert.deepEqual(bindSession(bound, 's1', 'ghost').sessions, {})
+  // 显式主目录写在绑定里；空串按未指定处理（读取方回落配置主目录）。
+  assert.deepEqual(bindSession(base, 's1', 'a', 'D:\\work\\alpha').sessions, {
+    s1: { profileId: 'a', mainDir: 'D:\\work\\alpha' },
+  })
+  assert.deepEqual(bindSession(base, 's1', 'a', '').sessions, { s1: { profileId: 'a' } })
 })
 
 test('归一化：会话间消息配置坏值被夹紧，缺省补默认值', () => {
@@ -212,9 +250,9 @@ test('归一化：会话间消息配置坏值被夹紧，缺省补默认值', ()
   assert.deepEqual(kept.messaging, { windowSeconds: 120, maxMessages: 50 })
 })
 
-test('空状态是有效的 v2 状态，并带默认显示与会话间消息配置', () => {
+test('空状态是有效的 v3 状态，并带默认显示与会话间消息配置', () => {
   assert.deepEqual(defaultProfileState(), {
-    version: 2,
+    version: 3,
     profiles: [],
     sessions: {},
     worktrees: {},

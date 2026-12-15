@@ -3,7 +3,7 @@
  *
  * 状态落在 `$DSH_HOME/workspace-sidebar.json`（`DSH_HOME` 未设置时用 `~/.dsh`），
  * 与侧栏的浏览器存储键无关：后者只存视图状态，配置必须让 Host 在装配时读到。
- * 写入走「临时文件 + rename」并做 400ms 防抖，卸载时冲刷。
+ * 同步写入走「临时文件 + rename」。另有防抖入口，卸载时冲刷。
  * @module host/state-store
  */
 import { randomUUID } from 'node:crypto'
@@ -34,7 +34,8 @@ export interface ProfileStore {
    * @param force - 写操作前传 true，跳过节流窗口以防覆盖别的实例刚落盘的写入。
    */
   syncFromDisk(force?: boolean): void
-  persistNow(): void
+  /** 显式修改组或绑定时须把落盘错误交回调用方，不能只写一条诊断。 */
+  persistNow(throwOnFailure?: boolean): void
   persistSoon(): void
   /** 卸载时冲刷未落盘的防抖写入。 */
   flush(): void
@@ -48,7 +49,7 @@ const SYNC_INTERVAL_MS = 50
 
 /**
  * 创建状态存取器。
- * @param note - 诊断记录（读取/写入失败不抛出，只记诊断，配置面保持可用）。
+ * @param note - 诊断记录（后台跟盘、冲刷失败不抛出）。
  * @returns 存取器。
  */
 export function createProfileStore(note: NoteFn): ProfileStore {
@@ -114,7 +115,7 @@ export function createProfileStore(note: NoteFn): ProfileStore {
         }
       }
     },
-    persistNow() {
+    persistNow(throwOnFailure = false) {
       const path = profileStatePath()
       // 独立临时文件名：多实例并发写盘时不共用同一个 `.tmp`，避免互相截断或 rename 撞车。
       const temp = `${path}.${process.pid}.${randomUUID()}.tmp`
@@ -131,6 +132,7 @@ export function createProfileStore(note: NoteFn): ProfileStore {
           // 清理临时文件失败不掩盖写入错误。
         }
         note('persist', error)
+        if (throwOnFailure) throw error
       }
     },
     persistSoon() {

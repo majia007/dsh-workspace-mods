@@ -43,7 +43,7 @@ test('createProfileStore：跨实例跟盘、写前强制同步与坏盘不清�
     assert.equal(rtB.bind('s1', 'p1').ok, true)
     b.syncFromDisk(true)
     assert.equal(b.state.profiles.length, 1)
-    assert.deepEqual(b.state.sessions, { s1: 'p1' })
+    assert.deepEqual(b.state.sessions, { s1: { profileId: 'p1' } })
 
     // 磁盘瞬间读到损坏 JSON 时保留合法内存态，且修好文件后下一次跟盘可恢复。
     await writeFile(join(home, 'workspace-sidebar.json'), '{broken json', 'utf8')
@@ -52,9 +52,9 @@ test('createProfileStore：跨实例跟盘、写前强制同步与坏盘不清�
     assert.ok(notes.some(entry => entry.source === 'sync'))
 
     await writeFile(join(home, 'workspace-sidebar.json'), JSON.stringify({
-      version: 2,
+      version: 3,
       profiles: [{ id: 'p1', name: '组一改名', root: 'D:\\work\\alpha', rootAlias: 'alpha', extras: [] }],
-      sessions: { s1: 'p1' },
+      sessions: { s1: { profileId: 'p1' } },
     }), 'utf8')
     a.syncFromDisk(true)
     assert.equal(a.state.profiles[0].name, '组一改名', '损坏未推进 stamp，修复后下一次跟盘恢复')
@@ -75,5 +75,63 @@ test('createProfileStore：有待落盘防抖写入时 syncFromDisk 先冲刷本
     const onDisk = JSON.parse(await readFile(join(home, 'workspace-sidebar.json'), 'utf8'))
     assert.equal(onDisk.profiles[0].name, '待落盘')
     store.flush()
+  })
+})
+
+test('v2 只读不升级；多实例首写 v3 时保留旧绑定缺省和主检出，后续写不丢新主目录', async () => {
+  await withTempHome(async home => {
+    const root = join(home, 'app')
+    const api = join(home, 'api')
+    const primary = { source: root, path: join(root, '.worktrees', 'dev'), branch: 'dev' }
+    const file = join(home, 'workspace-sidebar.json')
+    const old = {
+      version: 2, profiles: [{ id: 'p1', name: '组一', root, rootAlias: 'app', extras: [{ alias: 'api', path: api }] }],
+      sessions: { old: 'p1' }, worktrees: { old: { primary, extras: [], createdAt: '' } },
+    }
+    await writeFile(file, JSON.stringify(old))
+    const open = () => {
+      const store = createProfileStore(() => {})
+      store.load()
+      return createProfileRuntime(makeCtx(), store, () => {})
+    }
+    const a = open()
+    const b = open()
+    assert.equal(a.mainDirOf('old'), root)
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), old)
+    assert.equal(a.bind('new', 'p1', api).ok, true)
+    b.saveDisplay({ visibleLimit: 11, collapseHours: 3 })
+    const saved = JSON.parse(await readFile(file, 'utf8'))
+    assert.equal(saved.version, 3)
+    assert.deepEqual(saved.sessions, { old: { profileId: 'p1' }, new: { profileId: 'p1', mainDir: api } })
+    assert.deepEqual(saved.worktrees, old.worktrees)
+    assert.equal(b.mainDirOf('new'), api)
+  })
+})
+
+test('绑定或解除写盘失败不发布错误快照，原归属仍在且可以重试', async () => {
+  await withTempHome(async home => {
+    const store = createProfileStore(() => {})
+    const runtime = createProfileRuntime(makeCtx(), store, () => {})
+    const root = join(home, 'app')
+    runtime.save({ id: 'p1', name: '一号', root, rootAlias: 'app', extras: [] })
+    runtime.bind('s1', 'p1', root)
+    let published = 0
+    runtime.groups().onChange(() => { published++ })
+    // 用普通文件挡住临时目录的创建，稳定制造写失败，不依赖本机权限。
+    const blocked = join(home, 'blocked')
+    await writeFile(blocked, 'x')
+    process.env.DSH_HOME = blocked
+    try {
+      assert.throws(() => runtime.bind('s1', null), /EEXIST|ENOTDIR/)
+      assert.equal(runtime.mainDirOf('s1'), root)
+      assert.throws(() => runtime.bind('s2', 'p1', root), /EEXIST|ENOTDIR/)
+      assert.equal(runtime.mainDirOf('s2'), undefined)
+      assert.equal(published, 0)
+    } finally {
+      process.env.DSH_HOME = home
+    }
+    assert.equal(runtime.bind('s1', null).ok, true)
+    assert.equal(published, 1)
+    assert.deepEqual(JSON.parse(await readFile(join(home, 'workspace-sidebar.json'), 'utf8')).sessions, {})
   })
 })

@@ -332,9 +332,9 @@ test('候选数不超过上限', async () => {
 
 test('runtime.completionRoots：返回工作目录之外的目录，未归属时为空', async () => {
   const state = {
-    version: 2,
+    version: 3,
     profiles: [profile('D:\\work\\app', [{ alias: 'api', path: 'D:\\work\\api' }])],
-    sessions: { s1: 'p1' },
+    sessions: { s1: { profileId: 'p1' } },
   }
   const runtime = runtimeFor(state)
   assert.deepEqual(

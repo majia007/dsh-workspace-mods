@@ -219,6 +219,65 @@ test('source 必须是可用目录里的一条，否则列出来', async () => {
   )
 })
 
+test('session_worktree 省略 source 只进会话主目录，不按工作组首项或当前 cwd 选仓', async () => {
+  await withRoot('dshwm-wt-session-main-', async (root) => {
+    const app = join(root, 'app')
+    const api = join(root, 'api')
+    await mkdir(app)
+    initRepo(api)
+    const { host, calls } = makeHost({ dirs: [app, api], primaryDir: api, cwd: app })
+    const entered = await createSessionWorktreeTool(host).execute({ name: 'dev' }, exec())
+    assert.equal(entered.source, api)
+    assert.deepEqual(calls.sets.map(call => call.path), [entered.path])
+    const record = host.worktreeOf(SESSION_ID)
+    assert.equal(record.primary.source, api)
+    assert.deepEqual(record.extras, [])
+    assert.equal((await worktreeExit(host, SESSION_ID, exec())).path, api)
+  })
+})
+
+test('建检出期间发生解绑或组编辑：切 cwd 前重判主目录与可用源', async () => {
+  await withRoot('dshwm-wt-recheck-main-', async root => {
+    const repo = join(root, 'repo')
+    const other = join(root, 'other')
+    initRepo(repo)
+    await mkdir(other)
+    for (const removed of [false, true]) {
+      let primary = repo
+      let dirs = [repo, other]
+      // 此钩子在磁盘检出完成后执行，精确模拟等待 git 期间绑定发生变化。
+      const { host, calls } = makeHost({ cwd: other, ownersOf: () => {
+        primary = other
+        if (removed) dirs = [other]
+        return []
+      } })
+      host.primaryDirOf = () => primary
+      host.groupDirsOf = () => dirs
+      const entering = worktreeInto(host, SESSION_ID, { name: 'dev' }, exec())
+      if (removed) {
+        await assert.rejects(entering, error => error.code === 'WORKTREE_SOURCE_NOT_IN_GROUP')
+        assert.deepEqual(calls.records, [])
+      } else {
+        const result = await entering
+        assert.equal(result.becamePrimary, false)
+        assert.equal(result.primary, null)
+        assert.equal(result.extras[0].source, repo)
+      }
+      assert.deepEqual(calls.sets, [])
+    }
+  })
+})
+
+test('worktree 单源和批量都不把相对 source 按 Host 进程目录补成合法候选', async () => {
+  const { host, calls } = makeHost({ dirs: [process.cwd()] })
+  host.worktreeDirectoryOf = () => { throw new Error('相对路径不应进入仓库预检') }
+  const rejected = error => error.code === 'WORKTREE_SOURCE_NOT_IN_GROUP'
+  await assert.rejects(worktreeInto(host, SESSION_ID, { source: '.', name: 'dev' }, exec()), rejected)
+  await assert.rejects(worktreeIntoMany(host, SESSION_ID, { sources: ['.'], name: 'dev' }, exec()), rejected)
+  assert.deepEqual(calls.records, [])
+  assert.deepEqual(calls.sets, [])
+})
+
 test('其他会话运行中拒绝；冷会话经 sessionController 恢复', async () => {
   // 调用方自己永远在自己的轮次里，迁移它是允许的（同轮后续工具按新 cwd）；这里测的是别的会话。
   const running = makeHost({ status: 'running' })
@@ -590,6 +649,14 @@ test('同一仓库的多条目录只建一条检出：留主目录那条', async
     const result = await worktreeIntoMany(byDefault, SESSION_ID, { sources: [], name: 'dev' })
     assert.equal(sameDir(result.primary.source, repo), true)
     assert.equal(result.extras.length, 0)
+
+    // session_create 的内部批量：会话主目录可以是组里第二条；去重不能把它降成附加检出。
+    const { host: nested, calls } = makeHost({ cwd: web, dirs: [repo, web], primaryDir: web })
+    const preferred = await worktreeIntoMany(nested, SESSION_ID, { sources: [], name: 'dev' })
+    assert.equal(preferred.entered.source, web)
+    assert.equal(preferred.primary?.source, web)
+    assert.deepEqual(preferred.extras, [])
+    assert.deepEqual(calls.sets.map(call => call.path), [preferred.primary.path])
   })
 })
 
