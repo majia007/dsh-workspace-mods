@@ -1,7 +1,7 @@
 /**
  * 离线激活脚手架:按 loader 的方式加载 lib/client.js,捕获 lazy factory,用桩模块表
  * 物化插件并调用 apply,回答「apply 会不会抛、抛在哪」。桩表只供本 bundle 声明的
- * 四个外部行(react、react/jsx-runtime、store、primitives)——生产里请求面是平台种子表,
+ * 五个外部行(react、react/jsx-runtime、react-dom、store、primitives)——生产里请求面是平台种子表,
  * 构建期已与 checkout 校验过。桩只证明模块求值与 apply 的同步部分,不是真实宿主。
  */
 import { readFileSync } from 'node:fs'
@@ -15,16 +15,19 @@ const ReactDOM = require('react-dom')
 const jsxRuntime = require('react/jsx-runtime')
 
 let captured = null
-globalThis.window = { __ModuleLoader__: { load(def) { captured = def } } }
-// document 桩:捕获八个 module.css 注入器(tokens + 七张有类名的表)的样式写入。
+// 槽位必须读自己的会话，即使浏览器存储里有另一个主视图的会话。
+const storage = { getItem: key => key === 'dsh.sessions.current' ? '{"sessionId":"other-tab"}' : null }
+globalThis.window = { __ModuleLoader__: { load(def) { captured = def } }, localStorage: storage }
+// 只算真正 append 的样式表：给游离标签写过 textContent 不等于挂上了样式。
 const appended = []
 globalThis.document = {
   querySelector: () => null,
-  createElement: () => ({ dataset: {}, set textContent(value) { appended.push(value) } }),
-  head: { appendChild: () => {} },
+  createElement: name => ({ name, dataset: {} }),
+  head: { appendChild: tag => { appended.push(tag) } },
 }
 
-new Function('window', 'document', readFileSync(fileURLToPath(new URL('../lib/client.js', import.meta.url)), 'utf8'))(globalThis.window, globalThis.document)
+const bundle = readFileSync(fileURLToPath(new URL('../lib/client.js', import.meta.url)), 'utf8')
+new Function('window', 'document', 'localStorage', bundle)(globalThis.window, globalThis.document, storage)
 assert.equal(captured?.id, JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')).name, 'factory id 必须是包名')
 
 // ui-primitives 桩:任意导出名都是哑组件——apply 只引用组件、从不渲染。
@@ -53,28 +56,34 @@ const face = captured.factory((name) => {
   if (name === 'react') return React
   if (name === 'react/jsx-runtime') return jsxRuntime
   if (name === 'react-dom') return ReactDOM
-  if (name === '@deepseek-ai/cordis') return { Service: class {}, Context: class {} }
   if (name === '@deepseek-ai/dsh-client-store') return storeStub
   if (name === '@deepseek-ai/dsh-client-ui-primitives') return primitives
   throw new Error(`模块表没有 ${name}`)
 })
 
-assert.equal(appended.length, 11, '十一个样式表(tokens + Picker + Rows + Browser + Archive + FilterSelect + HeroChip + WorktreeChip + ProfilesDialog + WorktreeDialog + ConfigSection)各注入一次')
-// 注入顺序是视觉契约(同名冲突类的胜者由后者决定,见 build/preset.mjs 的 CSS_SHEET_ORDER):
-// tokens(共享字号变量块)必须最先注入;其余保持迁移前聚合表的 Picker → Rows → Browser 序,
-// 归档弹窗与带筛选的下拉随后,工作组 hero chip 与 worktree chip 在配置对话框之前,配置类
-// 样式表(ProfilesDialog、WorktreeDialog、ConfigSection)最后注入。
-assert.ok(appended[0].startsWith('body{'), '第一张是 tokens.module.css(共享字号变量块)')
-assert.ok(appended[1].includes('.dsws-modalAction'), '第二张是 WorkspacePicker.module.css')
-assert.ok(appended[2].includes('.dsws-sessionRow'), '第三张是 Rows.module.css')
-assert.ok(appended[3].includes('.dsws-headerMenu'), '第四张是 WorkspaceBrowser.module.css')
-assert.ok(appended[4].includes('.dsws-archiveDaysRow'), '第五张是 archive/ArchiveDialog.module.css')
-assert.ok(appended[5].includes('.dsws-filterSelectTrigger'), '第六张是 ui/FilterSelect.module.css')
-assert.ok(appended[6].includes('.dsws-heroChip'), '第七张是 profiles/HeroWorkgroupChip.module.css')
-assert.ok(appended[7].includes('.dsws-worktreeChip'), '第八张是 profiles/WorktreeChip.module.css')
-assert.ok(appended[8].includes('.dsws-profilesDirAlias'), '第九张是 profiles/ProfilesDialog.module.css')
-assert.ok(appended[9].includes('.dsws-worktreeRow'), '第十张是 profiles/WorktreeDialog.module.css')
-assert.ok(appended[10].includes('.dsws-configSection'), '第十一张是 config/ConfigSection.module.css')
+// 每个标签由包名和文件基名标识；既看注入顺序，也看样式正文是否和标签一一对应。
+const sheets = [
+  ['tokens', 'body{'],
+  ['WorkspacePicker', '.dsws-modalAction'],
+  ['Rows', '.dsws-sessionRow'],
+  ['WorkspaceBrowser', '.dsws-headerMenu'],
+  ['ArchiveDialog', '.dsws-archiveDaysRow'],
+  ['FilterSelect', '.dsws-filterSelectTrigger'],
+  ['HeroWorkgroupChip', '.dsws-heroChip'],
+  ['MainDirChip', '.dsws-mainDirChip'],
+  ['WorktreeChip', '.dsws-worktreeChip'],
+  ['ProfilesDialog', '.dsws-profilesDirAlias'],
+  ['WorktreeDialog', '.dsws-worktreeRow'],
+  ['ConfigSection', '.dsws-configSection'],
+]
+assert.equal(appended.length, sheets.length, '十二张样式表各注入一次')
+for (const [index, [name, marker]] of sheets.entries()) {
+  const tag = appended[index]
+  assert.equal(tag.name, 'style')
+  assert.equal(tag.dataset.plugin, captured.id)
+  assert.equal(tag.dataset.pluginCss, `${captured.id}/${name}.module.css`, `第 ${index + 1} 张样式表的标签`)
+  assert.ok(tag.textContent.includes(marker), `${name} 的样式正文应含 ${marker}`)
+}
 
 assert.deepEqual(face.inject, ['slots', 'uiWorkspace', 'locale', 'contextMenus'])
 assert.equal(typeof face.apply, 'function')
@@ -112,8 +121,13 @@ const ctx = {
     },
     inject: (key, callback) => {
       injectedSlots.push(key)
-      callback()
-      return () => {}
+      // contextMenu.icon 用生成器一次注册两个键，只调 callback 而不迭代不会执行注册。
+      const start = slotRegistrations.length
+      const result = callback()
+      const disposers = typeof result === 'function' ? [result] : [...result]
+      assert.ok(slotRegistrations.length > start, `${key} 注入回调没有注册组件`)
+      for (const { options } of slotRegistrations.slice(start)) assert.equal(options.name, key)
+      return () => { for (const dispose of disposers) dispose() }
     },
   },
 }
@@ -122,12 +136,34 @@ assert.deepEqual(injectedSlots, [
   'sidebar.workspaces.session.menu.item',
   'sidebar.workspaces.session.menu.item',
   'conversation.session.header.utilities',
+  'conversation.session.header.utilities',
   'conversation.hero.options',
   'plugins.bundle.config',
   'plugins.row.config',
   'contextMenu.icon',
   'conversation.hero.options',
-], '会话行菜单（归属 + worktree）、会话顶部 worktree 标记、组合包详情页/行配置页、菜单图标与 hero 入口必须挂到宿主槽位')
+], '会话行菜单（归属 + worktree）、会话顶部主目录标记与 worktree 标记、组合包详情页/行配置页、菜单图标与 hero 入口必须挂到宿主槽位')
+// 两个槽各有两条：只数 inject 次数会漏掉注册错组件、顺序反了、会话 id 丢失等问题。
+for (const [name, id, order, component] of [
+  ['conversation.session.header.utilities', 'workspace-sidebar:main-dir', 39, 'MainDirChip'],
+  ['conversation.session.header.utilities', 'workspace-sidebar:worktree', 40, 'WorktreeHeaderChip'],
+  ['conversation.hero.options', 'workspace-sidebar', 11, 'HeroWorkgroupChip'],
+  ['conversation.hero.options', 'workspace-sidebar:worktree', 12, 'WorktreeHeroButton'],
+]) {
+  const matches = slotRegistrations.filter(item => item.options.name === name && item.options.id === id)
+  assert.equal(matches.length, 1, `${name} 内的 ${id} 必须只注册一次`)
+  const entry = matches[0]
+  assert.equal(entry.options.order, order, component)
+  assert.equal(typeof entry.component, 'function', component)
+  assert.equal(entry.component.name, component, id)
+  assert.equal(entry.options.inject('slot-session').sessionId, 'slot-session', component)
+  if (component === 'MainDirChip' || component === 'HeroWorkgroupChip') {
+    assert.equal(entry.options.inject(undefined).sessionId, null, `${component} 不能借用别的主视图会话`)
+  }
+}
+assert.deepEqual(slotRegistrations.filter(item => item.options.name === 'contextMenu.icon').map(item => item.options.key), [
+  'workspace-sidebar:archive', 'workspace-sidebar:edit-workgroup',
+], '菜单图标必须实际注册两个键')
 const configRegistration = slotRegistrations.find(item => item.options?.name === 'plugins.bundle.config' && item.options?.key !== undefined)
 assert.ok(configRegistration, '详情页配置分区必须按包名注册')
 assert.equal(configRegistration.options.key, '@jia-tools/dsh-workspace-mods', '详情页配置的 key 是包名，不是行 id')
@@ -135,7 +171,7 @@ assert.equal(typeof configRegistration.component, 'function', '详情页配置�
 const rowConfigRegistration = slotRegistrations.find(item => item.options?.name === 'plugins.row.config')
 assert.ok(rowConfigRegistration, '行配置页必须按 <包名>#<行 id> 注册')
 assert.equal(rowConfigRegistration.options.key, '@jia-tools/dsh-workspace-mods#workspace-mods', '行配置页 key 是包名加行 id')
-assert.deepEqual(injectedServices, ['sessions', 'uiWorkspace,workspaces,sessions'], '分叉继承与新会话继承等服务出现后再装(服务缺失时静默跳过)')
+assert.deepEqual(injectedServices, ['sessions', 'uiWorkspace,workspaces,sessions'], '分叉继承独立等待，两个新会话入口共用本页会话与工作区服务')
 assert.deepEqual(menuContributions.map(item => [item.id, item.target, item.order]), [
   ['workspace-sidebar:archive-workspace', 'workspace', 200],
   ['workspace-sidebar:workgroup', 'workgroup', 100],

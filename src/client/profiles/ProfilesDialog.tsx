@@ -12,9 +12,11 @@
  * 2. 已归属的会话可直接改绑到其它包含其工作区的工作组（当前已绑定的那一项只标「此会话」）。
  * 3. 新建工作组预填该会话的工作区，保存前校验它仍在目录表里。
  *
- * 编辑器里所有目录都是同一种行（别名 + 目录下拉 + 移除），主目录只是其中被标记的
- * 那一个：右侧的「设为主目录」直接改标记，不需要先把某个目录填进单独的「主目录」
- * 槽。目录只能从侧栏已有的工作区里选，不接受手输路径：手输只会打错一个看着对的
+ * 编辑器里所有目录都是同一种行（别名 + 目录下拉 + 移除），默认主目录只是其中被标记
+ * 的那一个：右侧的「设为默认主目录」直接改标记，不需要先把某个目录填进单独的槽。
+ * 从工作组新建默认落在这条目录；会话自己的主目录在创建/绑定时定，缺失或失效才用
+ * 组默认值。顶部只读 chip 和工作树默认源看的是会话主目录。
+ * 目录只能从侧栏已有的工作区里选，不接受手输路径：手输只会打错一个看着对的
  * 路径，然后整份配置静默不命中。当前值不在工作区列表里时（工作区已被删、或旧配置
  * 本来就是手输的）照原样保留并标注，下拉不得顺手把已经配好的目录清掉。
  * @module client/profiles/ProfilesDialog
@@ -22,7 +24,8 @@
 import { useEffect, useState } from 'react'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { WorkspaceExtraView, WorkspaceProfileView } from './api.ts'
-import { clearEditRequest, closeProfiles, runProfileMutation, useProfilesUi } from './ui.ts'
+import { bindProfileSession, clearEditRequest, closeProfiles, runProfileMutation, useProfilesUi, type ProfilesUiState } from './ui.ts'
+import { useUnbinding } from './unbinding.ts'
 import { profileContainsPath, samePath } from './paths.ts'
 import type { FilterSelectOption } from '../ui/filter-select.ts'
 import { FilterSelect } from '../ui/FilterSelect.tsx'
@@ -31,7 +34,7 @@ import css from './ProfilesDialog.module.css'
 /**
  * 局部类名映射。CSS Modules 的编译模式是 `dsws-[local]`，本文件的局部名必须带
  * `profiles` 前缀：`root`/`list`/`empty`/`rowActions` 这类裸名会与 fork 里同名的
- * 宿主类坍缩成同一个全局选择器，而本文件在 `CSS_SHEET_ORDER` 里最后注入——冲突
+ * 宿主类坍缩成同一个全局选择器，而本文件在 `CSS_SHEET_ORDER` 里晚于侧栏注入——冲突
  * 属性的胜者会变成对话框，反过来改掉侧栏布局。映射层让 JSX 保持短名，类名本身
  * 仍是全限定的。
  */
@@ -76,7 +79,7 @@ const cls = {
   formFooter: css.profilesFormFooter,
 }
 
-/** 编辑器里的一行目录：别名 + 路径。主目录只是被标记的那一行。 */
+/** 编辑器里的一行目录：别名 + 路径。默认主目录只是被标记的那一行。 */
 interface DraftDir {
   alias: string
   path: string
@@ -87,7 +90,7 @@ interface Draft {
   id?: string
   name: string
   dirs: DraftDir[]
-  /** 主目录在 `dirs` 里的下标。 */
+  /** 默认主目录在 `dirs` 里的下标。 */
   main: number
 }
 
@@ -103,7 +106,7 @@ export interface ProfilesDialogWorkspace {
 interface ProfilesDialogProps {
   /** 可选的目录：侧栏工作区列表（空表时下拉只有占位项）。 */
   readonly workspaces: readonly ProfilesDialogWorkspace[]
-  /** 在这份工作组的主目录里新建一个会话（目录解析与 navigation 调用在浏览区）。 */
+  /** 在这份工作组的默认主目录里新建一个会话（目录解析与 navigation 调用在浏览区）。 */
   readonly onStartSession: (profile: WorkspaceProfileView) => void
   /** 从会话进入时的锚点：该会话所属工作区（未知时 null，不做包含校验）。 */
   readonly sessionWorkspace: ProfilesDialogWorkspace | null
@@ -164,9 +167,10 @@ function DirectorySelect({ value, workspaces, label, exclude, onChange, classNam
   const options: FilterSelectOption[] = workspaces
     .filter(workspace => !used(workspace.path))
     .map(workspace => ({ value: workspace.path, label: choiceLabel(workspace), title: workspace.path }))
-  // 当前值可能被 exclude 掉（同一目录不能在两组里重复）或整个不在工作区列表里，两种都要有
+  // 当前值可能被 exclude 掉（同一组内不能重复目录）或整个不在工作区列表里，两种都要有
   // 落点，否则受控控件会退化成空白占位而用户以为值丢了。
-  if (value !== '' && !options.some(option => samePath(option.value, value))) {
+  const selected = value === '' ? undefined : options.find(option => samePath(option.value, value))
+  if (value !== '' && selected === undefined) {
     options.unshift({
       value,
       label: known ? value : `${value}（不在工作区列表中）`,
@@ -176,7 +180,8 @@ function DirectorySelect({ value, workspaces, label, exclude, onChange, classNam
   }
   return (
     <FilterSelect
-      value={value}
+      // FilterSelect 用字符串全等标勾；旧配置的大小写或分隔符可能与已登记工作区不同。
+      value={selected?.value ?? value}
       options={options}
       label={label}
       placeholder={workspaces.length === 0 ? '还没有工作区目录' : '选择工作区目录…'}
@@ -204,8 +209,18 @@ function containsPath(profile: WorkspaceProfileView, path: string): boolean {
  * @param props - 可选目录、新建会话回调、会话工作区锚点与会话标题查询。
  * @returns Modal 元素。
  */
-export function ProfilesDialog({ workspaces, onStartSession, sessionWorkspace, sessionTitleOf }: ProfilesDialogProps) {
-  const { open, sessionId, sessionTitle, editProfileId, snapshot, loading, error } = useProfilesUi()
+export function ProfilesDialog(props: ProfilesDialogProps) {
+  const ui = useProfilesUi()
+  // 关闭或换会话时让本次编辑与请求反馈一并退场，晚到的绑定结果不能写到下次打开的面板。
+  return ui.open ? <OpenProfilesDialog key={ui.sessionId} {...props} ui={ui} /> : null
+}
+
+/** 一次打开期间的编辑、确认与反馈；快照仍由公共状态持有。 */
+function OpenProfilesDialog({ workspaces, onStartSession, sessionWorkspace, sessionTitleOf, ui }: ProfilesDialogProps & { ui: ProfilesUiState }) {
+  const { open, sessionId, sessionTitle, editProfileId, snapshot, error } = ui
+  const [binding, setBinding] = useState<'bind' | 'unbind' | null>(null)
+  const unbinding = useUnbinding(sessionId)
+  const loading = ui.loading || binding !== null || unbinding
   const [draft, setDraft] = useState<Draft | null>(null)
   const [pendingDelete, setPendingDelete] = useState<string | null>(null)
   /** 保存冲突：这些会话会被解绑，等用户确认后才真正保存。 */
@@ -214,34 +229,26 @@ export function ProfilesDialog({ workspaces, onStartSession, sessionWorkspace, s
   const [localError, setLocalError] = useState<string | null>(null)
 
   const profiles = snapshot?.profiles ?? []
-  const current = sessionId === null
-    ? undefined
-    : snapshot?.resolved.find(entry => entry.sessionId === sessionId)
-  const bound = current?.profileId !== undefined
+  // resolved 只有存活的 agent；从侧栏直接打开冷会话时，也要能看到并解除已有归属。
+  const live = sessionId === null ? undefined : snapshot?.resolved.find(entry => entry.sessionId === sessionId)
+  const currentId = live === undefined && sessionId !== null ? snapshot?.sessions[sessionId] : live?.profileId
+  const current = profiles.find(profile => profile.id === currentId)
+  const bound = current !== undefined
   /** 会话工作区锚点：只有它能判断「包含」，未知时不做包含筛选或校验。 */
   const anchorPath = sessionWorkspace === null ? null : sessionWorkspace.path
   const anchorLabel = sessionWorkspace === null ? '' : (sessionWorkspace.title.trim() || sessionWorkspace.path)
   const visibleProfiles = anchorPath === null
     ? profiles
-    : profiles.filter(profile => containsPath(profile, anchorPath) || current?.profileId === profile.id)
+    : profiles.filter(profile => containsPath(profile, anchorPath) || current?.id === profile.id)
   const hiddenCount = profiles.length - visibleProfiles.length
 
   // 工作区行的编辑入口：快照到位后才找得到那份配置，取到即进入编辑器；请求只用一次。
   useEffect(() => {
-    if (!open || editProfileId === null || snapshot === null) return
+    if (loading || error !== null || editProfileId === null || snapshot === null) return
     const target = snapshot.profiles.find(profile => profile.id === editProfileId)
     if (target !== undefined) setDraft(draftOf(target))
     clearEditRequest()
-  }, [open, editProfileId, snapshot])
-
-  const close = (): void => {
-    setDraft(null)
-    setPendingDelete(null)
-    setPendingUnbind(null)
-    setNotice(null)
-    setLocalError(null)
-    closeProfiles()
-  }
+  }, [loading, error, editProfileId, snapshot])
 
   /**
    * 保存草稿。
@@ -294,10 +301,15 @@ export function ProfilesDialog({ workspaces, onStartSession, sessionWorkspace, s
   }
 
   const bind = async (profileId: string | null): Promise<void> => {
-    if (sessionId === null) return
-    const result = await runProfileMutation({ action: 'bind', sessionId, profileId })
-    setLocalError(result.error)
-    setNotice(result.error === null
+    if (sessionId === null || loading) return
+    // 绑定队列是静默写入，不占公共 loading；面板需单独防重并展示进度。
+    setBinding(profileId === null ? 'unbind' : 'bind')
+    setLocalError(null)
+    setNotice(null)
+    const error = await bindProfileSession(sessionId, profileId).catch((reason: unknown) => (reason as Error)?.message || String(reason))
+    setBinding(null)
+    setLocalError(error)
+    setNotice(error === null
       ? (profileId === null ? '已解除绑定' : '已绑定到该工作组')
       : null)
   }
@@ -325,7 +337,7 @@ export function ProfilesDialog({ workspaces, onStartSession, sessionWorkspace, s
     })
   }
 
-  /** 移除一行；主目录被移除时由同位的下一行（或新的末行）接手主目录。 */
+  /** 移除默认主目录时由同位的下一行（或新的末行）接手标记。 */
   const removeDir = (index: number): void => {
     changeDraft(current => {
       if (current === null || current.dirs.length <= 1) return current
@@ -338,23 +350,24 @@ export function ProfilesDialog({ workspaces, onStartSession, sessionWorkspace, s
   }
 
   const shownError = localError ?? error
+  const shownNotice = unbinding || binding === 'unbind' ? '正在解除绑定…' : binding === 'bind' ? '正在绑定工作组…' : notice
 
   return (
     <Modal
       open={open}
-      onClose={close}
+      onClose={closeProfiles}
       closeLabel="关闭"
       title="工作组管理"
       className={cls.modal}
-      footer={<Button variant="outline" disabled={loading} onClick={close}>关闭</Button>}
+      footer={<Button variant="outline" disabled={loading} onClick={closeProfiles}>关闭</Button>}
     >
       <div className={cls.root}>
         <div className={cls.hintGroup}>
           <p className={cls.hint}>
-            工作组：一组目录（主目录 + 若干附加目录）。绑定的会话会拿到其余目录的「别名 → 路径」，这些目录同时登记为可写目录。
+            工作组：一组目录（默认主目录 + 若干附加目录）。绑定的会话会拿到其余目录的「别名 → 路径」，这些目录同时登记为可写目录。
           </p>
           <p className={cls.hint}>
-            编辑工作组：目录只能从侧栏工作区里选；主目录是「新建会话」的落地目录。
+            编辑工作组：目录只能从侧栏工作区里选。点击工作组的「新建会话」会在默认主目录打开会话。
           </p>
           <p className={cls.hint}>
             {sessionId === null || anchorPath === null
@@ -373,18 +386,17 @@ export function ProfilesDialog({ workspaces, onStartSession, sessionWorkspace, s
           <div className={cls.notice}>无法确定该会话的工作区：只能查看或编辑工作组，不能绑定。</div>
         )}
         {sessionId !== null && (
-          <div className={cls.sessionLine}>
+          <div className={cls.sessionLine} aria-busy={loading}>
             <span className={cls.sessionLabel}>此会话</span>
             {/* 会话标题：从行菜单带过来的 displayTitle；空白会话没有标题。 */}
             <span className={cls.sessionValue} title={sessionTitle ?? undefined}>
               {sessionTitle === null || sessionTitle.trim() === '' ? '未命名会话' : sessionTitle}
             </span>
-            {/* 归属状态：Host 快照里没有 profileId 就是没绑，不能显示成「未命名」。 */}
-            <span className={cls.sessionState} title={current?.name ?? '未归属工作组'}>
-              {current?.name ?? '未归属工作组'}
+            <span className={cls.sessionState} title={current?.name}>
+              {current?.name ?? (snapshot === null ? (loading ? '正在读取归属…' : '归属未知') : '未归属工作组')}
             </span>
             {bound && (
-              <Button variant="ghost" size="sm" onClick={() => { void bind(null) }}>解除绑定</Button>
+              <Button variant="ghost" size="sm" disabled={loading} onClick={() => { void bind(null) }}>解除绑定</Button>
             )}
           </div>
         )}
@@ -403,13 +415,14 @@ export function ProfilesDialog({ workspaces, onStartSession, sessionWorkspace, s
             </div>
           </div>
         )}
-        {notice !== null && <div className={cls.notice}>{notice}</div>}
+        {shownNotice !== null && <div className={cls.notice} role="status">{shownNotice}</div>}
         {shownError !== null && <div className={cls.error} role="alert">{shownError}</div>}
 
         {draft === null && (
           <>
             <div className={cls.list}>
-              {profiles.length === 0 && <div className={cls.empty}>还没有工作组。新建一个，把几个目录放进同一个工作组。</div>}
+              {snapshot === null && loading && <div className={cls.empty} role="status">正在读取工作组…</div>}
+              {snapshot !== null && profiles.length === 0 && <div className={cls.empty}>还没有工作组。新建一个，把几个目录放进同一个工作组。</div>}
               {profiles.length > 0 && visibleProfiles.length === 0 && (
                 <div className={cls.empty}>没有包含「{anchorLabel}」的工作组：可以新建一个。</div>
               )}
@@ -418,9 +431,9 @@ export function ProfilesDialog({ workspaces, onStartSession, sessionWorkspace, s
                   <div className={cls.rowMain}>
                     <div className={cls.titleLine}>
                       <span className={cls.name}>{profile.name}</span>
-                      {sessionId !== null && current?.profileId === profile.id && <span className={cls.badgeSession}>此会话</span>}
+                      {sessionId !== null && current?.id === profile.id && <span className={cls.badgeSession}>此会话</span>}
                     </div>
-                    <div className={cls.pathLine} title={profile.root}>主目录：{profile.root}（{profile.rootAlias}）</div>
+                    <div className={cls.pathLine} title={profile.root}>默认主目录：{profile.root}（{profile.rootAlias}）</div>
                     <div className={cls.extrasLine} title={profile.extras.map(extra => `${extra.alias} → ${extra.path}`).join('\n')}>
                       {extrasSummary(profile)}
                     </div>
@@ -442,13 +455,13 @@ export function ProfilesDialog({ workspaces, onStartSession, sessionWorkspace, s
                       variant="ghost"
                       size="sm"
                       disabled={loading}
-                      onClick={() => { onStartSession(profile); close() }}
+                      onClick={() => { onStartSession(profile); closeProfiles() }}
                     >
                       新建会话
                     </Button>
                     {/* 允许任务中途改绑：候选须包含该会话工作区，当前已绑定的那一项不再重复显示。 */}
-                    {sessionId !== null && anchorPath !== null && current?.profileId !== profile.id && containsPath(profile, anchorPath) && (
-                      <Button variant="ghost" size="sm" onClick={() => { void bind(profile.id) }}>用于此会话</Button>
+                    {sessionId !== null && anchorPath !== null && current?.id !== profile.id && containsPath(profile, anchorPath) && (
+                      <Button variant="ghost" size="sm" disabled={loading} onClick={() => { void bind(profile.id) }}>用于此会话</Button>
                     )}
                     {pendingDelete === profile.id
                       ? (
@@ -523,14 +536,15 @@ export function ProfilesDialog({ workspaces, onStartSession, sessionWorkspace, s
                     />
                     <span className={cls.dirMain}>
                       {index === draft.main
-                        ? <span className={cls.mainBadge}>主目录</span>
+                        ? <span className={cls.mainBadge}>默认主目录</span>
                         : (
                             <Button
                               variant="ghost"
                               size="sm"
+                              aria-label={`设为默认主目录：${dir.alias || dir.path || `目录 ${index + 1}`}`}
                               onClick={() => { patchDraft({ main: index }); setLocalError(null) }}
                             >
-                              设为主目录
+                              设为默认主目录
                             </Button>
                           )}
                     </span>
@@ -555,7 +569,7 @@ export function ProfilesDialog({ workspaces, onStartSession, sessionWorkspace, s
                 </div>
               </div>
               <p className={cls.hint}>
-                主目录是「新建会话」的落地目录；绑定的会话以自己的工作区为准，组里其余目录都会登记为可写目录。
+                会话主目录在创建或绑定时确定，决定工作树的默认源目录。会话未记录主目录，或原目录已移出工作组时，使用组的默认主目录。
               </p>
             </div>
             <div className={cls.formFooter}>

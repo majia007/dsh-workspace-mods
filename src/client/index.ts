@@ -140,6 +140,7 @@ import { SessionMenuEntry } from './profiles/SessionMenuEntry.tsx'
 import { WorktreeMenuEntry } from './profiles/WorktreeMenuEntry.tsx'
 import { WorktreeHeaderChip, WorktreeHeroButton } from './profiles/WorktreeChip.tsx'
 import { HeroWorkgroupChip } from './profiles/HeroWorkgroupChip.tsx'
+import { MainDirChip } from './profiles/MainDirChip.tsx'
 import { ConfigSection } from './config/ConfigSection.tsx'
 import { openArchive } from './archive/ui.ts'
 import { claimProfileSession, currentProfileClaims, releaseProfileSession } from './profiles/claims.ts'
@@ -416,9 +417,16 @@ export function apply(ctx: Context): void {
     { name: 'sidebar.workspaces.session.menu.item', id: 'workspace-sidebar:worktree', order: 410 },
     WorktreeMenuEntry as never,
   ))
-  // 会话顶部（右对齐状态区）的 worktree 标记：有检出才渲染。utilities 的 owner props
-  // 没有会话 id，session 作用域槽位的渲染器会把 binding.key 作为位置参数传给 inject；
-  // 拿不到时退回主视图选择键（只读），与 start-inherit 同一份解析。
+  // 主目录只认当前槽的会话，不能在嵌入视图里借用主视图或另一标签页的归属。
+  ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register(
+    {
+      name: 'conversation.session.header.utilities',
+      id: 'workspace-sidebar:main-dir',
+      order: 39,
+      inject: (sessionId: unknown) => ({ sessionId: sessionIdFrom(sessionId) }),
+    },
+    MainDirChip as never,
+  ))
   ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register(
     {
       name: 'conversation.session.header.utilities',
@@ -428,7 +436,7 @@ export function apply(ctx: Context): void {
     },
     WorktreeHeaderChip as never,
   ))
-  // 新会话 hero 行的 worktree 入口：与工作组 chip 同一槽位，order 取只读状态标记段的下一档。
+  // 新会话 hero 行的 worktree 入口：与工作组 chip 同一槽位，排在它后面。
   ctx.slots.inject('conversation.hero.options', () => ctx.slots.register(
     {
       name: 'conversation.hero.options',
@@ -462,13 +470,8 @@ export function apply(ctx: Context): void {
     yield ctx.slots.register({ name: 'contextMenu.icon', key: ARCHIVE_ICON_KEY }, IconArchiveOutlineRegular)
     yield ctx.slots.register({ name: 'contextMenu.icon', key: EDIT_WORKGROUP_ICON_KEY }, IconEditOutlineRegular)
   })
-  // 新会话 hero 行的工作组只读标记：宿主那个「工作区」chip 显示 Workspace 标题、本身是
-  // 工作区选择器，插件不能改写；工作组归属只有本插件知道，所以另挂一枚只读 chip（没有
-  // 归属时不渲染）。`options` 槽只在 hero（空白会话）行渲染，不会出现在普通会话里。
-  // 槽位 order 取「只读状态标记」段（10–19，档位 chip 是 10、本 chip 紧跟 11）只定同区
-  // 先后；跨界区号自声明（本 chip 负区 −10 在 HeroWorkgroupChip.module.css，工作树按钮
-  // 默认区 30 在 WorktreeChip.module.css），摊平 .heroOptions 归 dsh-remote-web-ui，
-  // 见根 _docs/slot-mount-points.md 的 hero 行 order 契约。
+  // hero 工作组 chip 只提供解除归属，不接管宿主工作区选择器。这里的 order 只排同区
+  // 先后，跨区排序由条目自己声明，见 docs/workgroups.md 的 hero 行 order 契约。
   ctx.slots.inject('conversation.hero.options', () => ctx.slots.register(
     {
       name: 'conversation.hero.options',

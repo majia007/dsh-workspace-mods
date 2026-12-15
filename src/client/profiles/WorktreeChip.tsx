@@ -11,6 +11,7 @@ import type { ReactElement } from 'react'
 import { ensureProfilesLoaded, refreshProfilesQuietly, useProfilesUi } from './ui.ts'
 import { usePendingWorktree } from './worktree-pending-hook.ts'
 import { openWorktreeDialog } from './worktree-ui.ts'
+import { samePath } from './paths.ts'
 import type { ProfilesSnapshot } from './api.ts'
 import css from './WorktreeChip.module.css'
 
@@ -24,11 +25,6 @@ export function BranchGlyph({ size = 14 }: { readonly size?: number }): ReactEle
       <path d="M4.5 5.1v5.8M11.5 7.1c0 2-2.4 3.1-4.4 3.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
     </svg>
   )
-}
-
-/** 路径比较：win32 下大小写与分隔符都归一。 */
-function samePath(left: string, right: string): boolean {
-  return left.replace(/\\/g, '/').toLowerCase() === right.replace(/\\/g, '/').toLowerCase()
 }
 
 /** 源目录在快照里的别名；找不到时为 null。 */

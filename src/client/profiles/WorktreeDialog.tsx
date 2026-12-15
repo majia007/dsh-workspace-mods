@@ -226,7 +226,7 @@ export function WorktreeDialog(): ReactElement | null {
                   )
                   : (
                     <>
-                      已登记 <strong>{current.extras.length}</strong> 个附加检出（会话工作目录未动，只有主目录的检出会切 cwd）
+                      已登记 <strong>{current.extras.length}</strong> 个附加检出（会话工作目录未变，只有检出会话主目录才会切换工作目录）
                     </>
                   )}
               </span>
@@ -291,9 +291,7 @@ export function WorktreeDialog(): ReactElement | null {
         </p>
         {info !== null && dirs.length > 0 && !ui.loading && (
           <p className={css.worktreeHint}>
-            检出建在源仓库的 <code>{info.directory}/&lt;分支&gt;</code>（分支名里的路径分隔符等不安全字符会转义成单段目录名，中文原样保留）；
-            多选时用同一个分支名逐个进入，只有主目录的检出会成为会话工作目录，其余登记为附加检出（工作目录不动）。父目录下最多 {info.depth} 层的独立仓库会随父检出按原名检出到同一相对位置（须事先有同名分支），不用单独选（层数可在插件配置里改）。
-            工作区归属与工作组绑定不变。
+            检出建在源仓库的 <code>{info.directory}/&lt;分支&gt;</code>（分支名里的路径分隔符等不安全字符会转义成单段目录名，中文原样保留）。多选时用同一个分支名逐个进入，只有会话主目录的检出会成为会话工作目录，其余登记为附加检出。工作区归属与工作组绑定不变。父目录下最多 {info.depth} 层的独立仓库会随父检出按原名检出到同一相对位置（须事先有同名分支），不用单独选（层数可在插件配置里改）。
           </p>
         )}
       </div>

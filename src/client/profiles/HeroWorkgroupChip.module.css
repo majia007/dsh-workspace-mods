@@ -1,7 +1,6 @@
-/* hero 行的只读工作组标记：几何对齐宿主「工作区 / 模式」chip（28 高、8px 内边距、
-   radius-sm、13/20），只是不可点。底色用宿主通用的交互填充、不描边，读起来是
-   「归属信息」而不是另一个可点的选择器。 */
+/* hero 工作组标记：几何对齐宿主「工作区 / 模式」chip，组名不是选择器，只有 × 可点。 */
 .heroChip {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -10,8 +9,8 @@
   min-height: 28px;
   padding: 0 8px;
   border: 0;
-  border-radius: var(--dsw-radius-sm, 8px);
-  background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, CanvasText 6%, transparent));
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
   font-size: var(--dsws-fs-13, 13px);
   line-height: calc(20px + var(--dsws-font-boost, 0px));
@@ -19,11 +18,10 @@
   white-space: nowrap;
 }
 
-/* 负区自声明（−10，工作区 chip 左侧）：跨界区号由条目自己在根元素上声明（契约见根
- * _docs/slot-mount-points.md 的 hero 行 order 契约），双类名只为在自己表内稳住
- * 同类规则、不靠注入顺序。owner（dsh-remote-web-ui）不在（没有摊平）时这行只在
- * .heroOptions 盒内生效，不改变它相对工作区 chip 的位置。 */
-.heroChip.heroChip {
+/* 占位和真 chip 都在根元素自声明负区；摊平插件选项的工作由 dsh-remote-web-ui 独占。
+   见 docs/workgroups.md 的 hero 行 order 契约。 */
+.heroChip.heroChip,
+.heroChipSkeleton.heroChipSkeleton {
   order: -10;
 }
 
@@ -37,4 +35,91 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 首次加载按「两三个汉字 + 图标 + 叉号」预留位置，减少快照到达时的位移。 */
+.heroChipSkeleton {
+  display: inline-flex;
+  min-width: 0;
+  min-height: 28px;
+  width: 88px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-skeleton);
+  opacity: 0.6;
+  animation: heroChipPulse 1.2s ease-in-out infinite;
+}
+
+@keyframes heroChipPulse {
+  50% { opacity: 0.35; }
+}
+
+/* 和文件夹图标共用同一格，转圈出现时 × 不挪位。 */
+.heroChipSpinner {
+  box-sizing: border-box;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  corner-shape: round;
+  opacity: 0.7;
+  animation: heroChipSpin 0.8s linear infinite;
+}
+
+@keyframes heroChipSpin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .heroChipSkeleton,
+  .heroChipSpinner {
+    animation: none;
+  }
+}
+
+/* 点击区延伸到文字间隙和右内边距内，不额外占用标签宽度。 */
+.heroChipRemove {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: 0 -6px 0 -4px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  corner-shape: round;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.heroChipRemove:focus-visible {
+  outline-offset: -1px;
+}
+
+@media (hover: hover) {
+  .heroChipRemove:not(:disabled):hover {
+    color: var(--dsw-alias-label-primary);
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.heroChipRemove:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* 失败提示的描边不占布局。 */
+.heroChipError {
+  color: var(--dsw-alias-state-error-primary);
+  box-shadow: inset 0 0 0 0.5px currentColor;
+}
+
+.heroChipRetry {
+  cursor: pointer;
 }

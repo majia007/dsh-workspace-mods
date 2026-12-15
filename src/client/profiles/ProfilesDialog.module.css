@@ -1,7 +1,7 @@
 /* 工作组配置对话框。
    局部类名一律带 `profiles` 前缀：类名映射是 `dsws-[local]`，`root`/`list`/`empty`/
    `rowActions` 这类裸名会与 fork 里同名的宿主类坍缩成同一个全局选择器，而本文件在
-   `CSS_SHEET_ORDER` 里排在最后、会反过来覆盖侧栏布局（曾经把浏览区的 gap 与 min-width
+   `CSS_SHEET_ORDER` 里晚于侧栏注入、会反过来覆盖侧栏布局（曾经把浏览区的 gap 与 min-width
    改成对话框的）。颜色只取宿主 token，字号走四档变量。 */
 .profilesRoot {
   display: flex;
@@ -129,7 +129,7 @@
   border-radius: var(--dsw-radius-xs);
   corner-shape: round;
   font-size: var(--dsws-fs-11, 11px);
-  line-height: 16px;
+  line-height: calc(16px + var(--dsws-font-boost, 0px));
 }
 
 .profilesBadge {
@@ -286,8 +286,8 @@
   width: 132px;
 }
 
-/* 「主目录」标记与「设为主目录」按钮共用同一格，切换时行宽不跳；宽度够放五个汉字，
-   否则按钮文字会折成两行（曾被 76px 一格折成「设为主目/录」）。 */
+/* 标记和「设为默认主目录」共用同宽格，切换时路径列不跳。
+   宿主 sm 按钮的七个汉字各 12px，左右内距各 10px。 */
 .profilesDirMain {
   display: flex;
   flex: none;
@@ -304,5 +304,5 @@
   color: var(--dsw-alias-state-business-primary);
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
   font-size: var(--dsws-fs-11, 11px);
-  line-height: 16px;
+  line-height: calc(16px + var(--dsws-font-boost, 0px));
 }

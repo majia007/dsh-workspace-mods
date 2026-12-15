@@ -4,6 +4,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { shouldAdoptWorkspaceChange } from '../src/client/profiles/adopt.ts'
+import { mainDirView } from '../src/client/profiles/main-dir.ts'
 import { isUnbinding, markUnbinding } from '../src/client/profiles/unbinding.ts'
 import { installWorkspaceAdoption, skipNonHeroCaller } from '../src/client/profiles/workspace-adopt.ts'
 import { installStartInheritance, mainViewSessionId } from '../src/client/profiles/start-inherit.ts'
@@ -300,6 +301,30 @@ test('保留原 Promise、options、回调与参数个数；宿主拒绝不会�
   await assert.rejects(rejected, error => error === failure)
   assert.deepEqual(events, [])
   restore()
+})
+
+test('顶部主目录 chip：显式主目录反查别名，缺失回落组默认主目录，未归属不渲染', () => {
+  const snapshot = {
+    profiles: [{
+      id: 'ws_a', name: '组一', root: 'D:\\work\\alpha', rootAlias: 'alpha',
+      extras: [{ alias: 'beta', path: 'D:\\work\\beta' }],
+    }],
+    sessions: { s1: 'ws_a', s2: 'ws_a' },
+    mainDirs: { s1: 'D:\\work\\beta' },
+  }
+  assert.deepEqual(mainDirView(snapshot, 's1'), {
+    label: 'beta',
+    path: 'D:\\work\\beta',
+    groupName: '组一',
+  })
+  assert.deepEqual(mainDirView(snapshot, 's2'), {
+    label: 'alpha',
+    path: 'D:\\work\\alpha',
+    groupName: '组一',
+  }, '快照没有 mainDirs 时回落组默认主目录（存量绑定）')
+  assert.equal(mainDirView(snapshot, 's3'), null, '未绑定不渲染')
+  assert.equal(mainDirView(null, 's1'), null)
+  assert.equal(mainDirView({ ...snapshot, profiles: [] }, 's1'), null, '配置已删不渲染')
 })
 
 test('「正在移出」意图标记：同会话旧请求不能提前结束后一次解绑', () => {

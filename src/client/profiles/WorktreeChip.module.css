@@ -24,7 +24,7 @@
 
 /* 新会话 hero 行的默认区（模式选择器右侧）自声明：同一类在会话头部 utilities 槽
  * 也有用（WorktreeHeaderChip），故用「槽位 + 自有类」只定 hero 里的那枚；同区内
- * 先后由槽位 order 定。契约见根 _docs/slot-mount-points.md 的 hero 行 order 契约。 */
+ * 先后由槽位 order 定。见 docs/workgroups.md 的 hero 行 order 契约。 */
 [data-slot="conversation.hero.options"] .worktreeChip {
   order: 30;
 }

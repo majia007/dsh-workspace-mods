@@ -12,7 +12,7 @@ export const CSS_PREFIX = 'dsws'
 /**
  * 样式表注入顺序(相对 `src/client` 的 POSIX 路径)。顺序是视觉契约的一部分:
  * 前缀式类名让跨文件同名类坍缩成同一选择器,冲突属性的胜者由后注入的表决定
- * (rows 两文件的 iconButton/renameInput 同属性冲突,Browser 版在迁移前就是胜者)。
+ * (如 Rows 和 WorkspaceBrowser 共享 renameInput,后注入的 Browser 表决定冲突属性)。
  * `tokens.module.css` 必须首位:它是共享字号变量块的生成文件,后面的表都引用 `--dsws-fs-*`。
  * 新增 *.module.css 必须登记进这里,漏登记构建直接报错。
  */
@@ -24,6 +24,7 @@ const CSS_SHEET_ORDER = [
   'archive/ArchiveDialog.module.css',
   'ui/FilterSelect.module.css',
   'profiles/HeroWorkgroupChip.module.css',
+  'profiles/MainDirChip.module.css',
   'profiles/WorktreeChip.module.css',
   'profiles/ProfilesDialog.module.css',
   'profiles/WorktreeDialog.module.css',

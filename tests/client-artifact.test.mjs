@@ -5,8 +5,8 @@
 // 断言迁移自 esbuild 版(tsdown/rolldown 产物):banner/footer 按 rolldown 重排后的
 // 形状断言(不锚定单行字节);类名映射断言用 "local": "dsws-local" 映射对(与迁移前
 // 自制编译逐字节一致,见 build/preset.mjs 的 CSS_PREFIX);ensureStyles 机制随迁移
-// 删除——CSS Modules 注入器是官方 preset 的 skip-if-present 语义。inject/apply 的
-// 功能性断言在 scripts/harness.mjs(离线激活)。
+// 删除——CSS Modules 注入器按标签复用并更新样式。inject/apply 的功能性断言
+// 在 scripts/harness.mjs(离线激活)。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -27,27 +27,15 @@ test('client bundle is a loader factory registration for this package', () => {
 })
 
 test('client bundle resolves shared modules through the module table only', () => {
-  // The fork's actual request surface: react + jsx-runtime for the components,
-  // store for defineStore/createSnapshotStore, primitives for the UI components
-  // and icons. react-dom and cordis sit in no import the tree keeps — the fork
-  // ships no navigation/shortcut implementation copies at all (the trimmed type
-  // face in contract/workspace.ts is type-only and erased).
-  for (const external of [
+  // 以同一个提取器核对完整集合；漏掉 require 的开引号时必须报缺项，不能把空表当作没有越界。
+  const requested = [...bundle.matchAll(/\brequire\(\s*(["'])([^"']+)\1\s*\)/g)].map(match => match[2])
+  assert.deepEqual([...new Set(requested)].sort(), [
     'react',
     'react/jsx-runtime',
+    'react-dom',
     '@deepseek-ai/dsh-client-store',
     '@deepseek-ai/dsh-client-ui-primitives',
-  ]) {
-    assert.ok(bundle.includes(`require("${external}")`), `${external} must stay an external require`)
-  }
-  // The bundle-purity shape: @deepseek-ai packages may appear only as the
-  // declared module-table requires above — everything else stays type-only
-  // and is erased at build (the api/ui contract faces the fork consumes).
-  const allowed = new Set(['@deepseek-ai/dsh-client-store', '@deepseek-ai/dsh-client-ui-primitives'])
-  const offenders = [...bundle.matchAll(/(?:require\(|from\s*")(@deepseek-ai\/[^"]+)["')]/g)]
-    .map(match => match[1])
-    .filter(name => !allowed.has(name))
-  assert.deepEqual(offenders, [])
+  ].sort())
 })
 
 test('client bundle exports the plugin entry face', () => {
@@ -55,7 +43,7 @@ test('client bundle exports the plugin entry face', () => {
   assert.match(bundle, /exports\.inject = inject;/)
 })
 
-test('injects the eleven stylesheets through the CSS-modules injector', () => {
+test('injects the twelve stylesheets through the CSS-modules injector', () => {
   // Each *.module.css ships as an injector module registering into the ordered
   // registry (CSS_SHEET_ORDER in build/preset.mjs); the flush injects one
   // data-plugin-css tagged <style> per sheet, tag = package/basename.
@@ -67,6 +55,7 @@ test('injects the eleven stylesheets through the CSS-modules injector', () => {
     'archive/ArchiveDialog.module.css',
     'ui/FilterSelect.module.css',
     'profiles/HeroWorkgroupChip.module.css',
+    'profiles/MainDirChip.module.css',
     'profiles/WorktreeChip.module.css',
     'profiles/ProfilesDialog.module.css',
     'profiles/WorktreeDialog.module.css',
@@ -100,8 +89,18 @@ test('class names keep the dsws- prefix of the pre-migration compiler', () => {
   // 快速归档弹窗（同样是带 archive 前缀的域类名）。
   assert.match(bundle, /"archiveDaysRow": "dsws-archiveDaysRow"/)
   assert.match(bundle, /"archiveModal": "dsws-archiveModal"/)
-  // 新会话 hero 行的只读工作组 chip。
+  // 新会话 hero 行的工作组 chip。
   assert.match(bundle, /"heroChip": "dsws-heroChip"/)
+  // hero chip 的加载/移除态：占位、转圈、叉号、错误态。
+  assert.match(bundle, /"heroChipSkeleton": "dsws-heroChipSkeleton"/)
+  assert.match(bundle, /"heroChipSpinner": "dsws-heroChipSpinner"/)
+  assert.match(bundle, /"heroChipRemove": "dsws-heroChipRemove"/)
+  assert.match(bundle, /"heroChipError": "dsws-heroChipError"/)
+  assert.match(bundle, /"heroChipRetry": "dsws-heroChipRetry"/)
+  // 会话顶部的只读主目录 chip。
+  assert.match(bundle, /"mainDirChip": "dsws-mainDirChip"/)
+  assert.match(bundle, /"mainDirChipIcon": "dsws-mainDirChipIcon"/)
+  assert.match(bundle, /"mainDirChipLabel": "dsws-mainDirChipLabel"/)
   // 组合包详情页的显示配置分区。
   assert.match(bundle, /"configSection": "dsws-configSection"/)
 })
@@ -113,16 +112,23 @@ test('archive candidates skip Sessions the list has not pulled yet', () => {
   assert.doesNotMatch(bundle, /lastActivityAt: summary === void 0 \? 0 : sessionUpdatedAt\(summary\)/)
 })
 
+/** 两条断言独立运行也必须读到所有表，否则「无重复」只是在检查空集合。 */
+function classMaps() {
+  const maps = [...bundle.matchAll(/var (\w+)_module_css_default = \{([\s\S]*?)\n\t+\};/g)]
+  assert.equal(maps.length, 11, 'tokens 无类名；类名表按有类名的十一张表计数')
+  return maps.map(([, name, body]) => {
+    const keys = [...body.matchAll(/^\s*"([^"]+)":/gm)].map(match => match[1])
+    assert.ok(keys.length > 0, `${name} 必须含类名`)
+    return { name, keys }
+  })
+}
+
 test('class-map keys are sorted so two builds emit identical bytes', () => {
   // lightningcss hands back `exports` in its hash-map iteration order, which
   // changes per process: unsorted keys make lib/client.js differ on every
   // build (three builds, three hashes, observed). build/preset.mjs sorts the
   // key set; this guards the reproducibility fix on the artifact.
-  const maps = [...bundle.matchAll(/var (\w+)_module_css_default = \{([\s\S]*?)\n\t+\};/g)]
-  assert.equal(maps.length, 10, 'tokens 无类名；类名表按有类名的十张表计数')
-  for (const [, name, body] of maps) {
-    const keys = [...body.matchAll(/^\s*"([^"]+)":/gm)].map(match => match[1])
-    assert.ok(keys.length > 0, `${name} must carry class keys`)
+  for (const { name, keys } of classMaps()) {
     assert.deepEqual(keys, [...keys].sort(), `${name} class keys must be emitted sorted`)
   }
 })
@@ -132,19 +138,21 @@ test('no stylesheet shadows another stylesheet\'s local class name', () => {
   // the later sheet in CSS_SHEET_ORDER wins. A new domain class like `root`
   // therefore rewrites the sidebar layout. Only the pre-existing collisions are
   // allowed; everything else must carry a domain prefix.
-  const deliberate = new Set(['renameInput', 'title'])
-  const maps = [...bundle.matchAll(/var (\w+)_module_css_default = \{([\s\S]*?)\n\t+\};/g)]
-  const counts = new Map()
-  for (const [, , body] of maps) {
-    for (const match of body.matchAll(/^\s*"([^"]+)":/gm)) {
-      counts.set(match[1], (counts.get(match[1]) ?? 0) + 1)
+  // 只放行指定文件之间的历史同名；其它表再用 title 或 renameInput 一样会覆盖侧栏。
+  const deliberate = new Map([
+    ['renameInput', ['Rows', 'WorkspaceBrowser']],
+    ['title', ['Rows', 'WorkspacePicker']],
+  ])
+  const owners = new Map()
+  for (const { name, keys } of classMaps()) {
+    for (const key of keys) {
+      if (!owners.has(key)) owners.set(key, [])
+      owners.get(key).push(name)
     }
   }
-  const duplicates = [...counts]
-    .filter(([key, count]) => count > 1 && !deliberate.has(key))
-    .map(([key]) => key)
-    .sort()
-  assert.deepEqual(duplicates, [], 'a same-named local would override the earlier sheet; prefix it with its domain')
+  for (const [key, names] of owners) {
+    if (names.length > 1) assert.deepEqual(names.sort(), deliberate.get(key), `跨表类名 ${key} 冲突，请加域前缀`)
+  }
 })
 
 test('swaps the shipped workspace browser entry in place, keeping the safety net', () => {

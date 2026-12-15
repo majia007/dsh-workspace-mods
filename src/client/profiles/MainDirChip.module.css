@@ -1,0 +1,34 @@
+/* 会话顶部的只读主目录 chip：几何与 hero 工作组 chip 同款（28 高、8px 内边距、
+   radius-sm、13/20），底色用宿主通用交互填充但不可点——读起来是状态标记。
+   局部类名一律带 `mainDir` 前缀（类名映射是 `dsws-[local]`，裸名会跨表坍缩）。 */
+.mainDirChip {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  /* 宿主右侧工具区不收缩；窄屏时让别名在标题行四分之一宽处省略。 */
+  max-width: min(100%, 200px, 25cqi);
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.mainDirChipIcon {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.mainDirChipLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
