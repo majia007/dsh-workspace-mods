@@ -22,7 +22,7 @@
 
 ```jsonc
 {
-  "version": 2,
+  "version": 3,
   "profiles": [],
   "sessions": {},
   "display": {
@@ -139,7 +139,7 @@
   覆盖三个配置段的旧文件补默认与坏值夹紧；`tests/profile-runtime.test.mjs` 覆盖
   `saveDisplay` / `saveMessaging` / `saveWorktree` 保留工作组/绑定；`tests/host-archive.test.mjs`
   覆盖路由 `display` / `messaging` / `worktree-config` 动作与快照回包。
-- 产物：`pnpm build && pnpm test`；`scripts/harness.mjs` 断言十张样式表按序注入，以及
+- 产物：`pnpm build && pnpm test`；`scripts/harness.mjs` 断言 `CSS_SHEET_ORDER` 中的样式表按序注入，以及
   `plugins.bundle.config` / `plugins.row.config` 两个配置槽的注册键。
 - 真机（由用户执行，待实测）：
   1. 打开「插件」页 → 点 `@jia-tools/dsh-workspace-mods` 的组合包详情页，在说明与组件行

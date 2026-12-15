@@ -8,7 +8,7 @@
 
 ## 设计要点
 
-- **容器与版式取宿主设计语言**：弹窗用 `ui-primitives` 的 `Modal`（标题、关闭钮、`description` 说明段、footer 四个座位都由它提供，不自绘 chrome），输入与按钮用宿主的 `Input` / `Button`；加宽经双类名 `min(440px,100%)`（宿主 `RiskConfirmation` 先例）+ `max-height` + `contentClassName` 滚动。**正文不再套带左右内边距的卡片**——`Modal` 的 body 已给 24px，里面再加内边距就是 34–36px，那是「看起来和宿主弹窗不一样」的来源；候选列表照宿主「停止并归档」确认框：13/20、`padding-left:18px`、允许换行、最高 132px 内滚。几何全文见根 `_docs/dsh-web-ui.md` 2.7（本插件 `AGENTS.md`「样式约定」有完整副本）。
+- **容器与版式取宿主设计语言**：弹窗用 `ui-primitives` 的 `Modal`（标题、关闭钮、`description` 说明段、footer 四个座位都由它提供，不自绘 chrome），输入与按钮用宿主的 `Input` / `Button`；加宽经双类名 `min(440px,100%)`（宿主 `RiskConfirmation` 先例）+ `max-height` + `contentClassName` 滚动。**正文不再套带左右内边距的卡片**——`Modal` 的 body 已给 24px，里面再加内边距就是 34–36px，那是「看起来和宿主弹窗不一样」的来源；候选列表照宿主「停止并归档」确认框：13/20、`padding-left:18px`、允许换行、最高 132px 内滚。完整几何见 `../AGENTS.md`「样式约定」。
 - **判定在客户端、执行在 Host**：阈值比的是「行上显示的那个时间」，而行时间由客户端算（`tree.ts` 的 `sessionUpdatedAt`：宿主 `updatedAt` 与本插件活动投影的最新事件时间取较新者）。所以候选会话由浏览区用自己的快照现算（`WorkspaceBrowser` 的 `archiveSessionsOf`），Host 只接收 id 列表逐个执行——Host 不再复制一份「最近活动」推导，界面写的「将归档 N 个」与侧栏的行来自同一份快照。
 - **边界是严格小于**：`lastActivityAt < now - days × 一天`。刚好 x 天前有活动的不归档（`tests/client-archive.test.mjs` 钉住）。时间取 `Date.now()`，弹窗打开与改阈值时算一次；确认提交的就是弹窗里列出的那份清单（不在提交瞬间重算，否则「归档 N 个」会与真正提交的名单对不上）。
 - **成员口径与单行归档一致**：工作区取宿主注册表里的 `sessionIds`；工作组取 `boundByProfile`（Host 绑定 + 本机认领，与组行成员同一份）。名单是**成员**而不是画出来的行——非当前空白与子代理会话同样计入（很久没动的空白正是要收的旧东西，见「已知限制」）。**已归档的会话先排除**——它们已经不在默认视图里，不该被再数一次，也不该被当作「旧」再提交一遍。**列表快照里还没有摘要的会话也先排除**——名单可能先于列表到达，这样的会话在侧栏上画不出行、也就没有「行上的时间」；拿 0 当时间会把它当成最旧的一批归档掉。判据与 `tree.ts` 的行派生同一条（`list.byId[id] === undefined` 就跳过）。
