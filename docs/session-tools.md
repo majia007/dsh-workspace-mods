@@ -316,7 +316,10 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
 - **待引导意图（三入口共用）**：只存客户端页面内存（`worktree-pending.ts`）。下一条消息发出前，
   客户端在共享 session face 的 `prompt` 上把指引作为独立文本块追加进该轮（消费一次即清，
   不重试），由模型先建好分支再逐个仓库调 `session_worktree`。分支名留空时指引改为先向用户
-  确认。意图不落盘、不进 Host 内存，页面关闭即丢。`restore`（迁回）仍是即时写动作。
+  确认。意图不落盘、不进 Host 内存，页面关闭即丢。有意图而还没有记录时，入口 chip 显示待建态
+  （`<分支> · 待建` / `工作树 · 待确认`），重新打开对话框顶部显示「已记录」条与「取消记录」。
+  `restore`（退出工作树 / 清除检出记录）仍是即时写动作：经 HTTP 直接由 Host 执行，不发送
+  消息、不经过模型。
 - **归档清理**：宿主发出 `workspace/session-archived` 时，本插件在下一拍执行
   `worktreeReclaim`——只删**干净**且没有其它会话（记录或工作目录）引用的检出：主检出、
   其它仓库检出各自补出的子仓库检出都算在内，先删最深的子仓库检出，再删主检出与其它
@@ -337,15 +340,22 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
   `primary` 是会话 cwd 所在的检出（只登记了附加检出时为 null），`extras` 是其余源目录的检出
   （子仓库在父检出里，不进 extras）。检出目录已不存在的记录不出现：主检出没了降级为
   `primary: null`，附加项逐条摘掉，两边都空才丢整条（`runtime.worktreesForSnapshot`）。
-- `POST { action: 'worktree-info', sessionId }`：对话框数据——绑定工作组名、当前记录、
-  池目录 `directory`（插件配置，默认 `.worktrees`）与子仓库深度 `depth`（默认 3）、每条目录
-  `{ alias, path, repo, repositoryRoot,
-   branch, current, kind, parent }`（`branch` 是当前分支，游离 HEAD 时为短提交；`current`
-   按「记录里的源目录/检出路，或会话当前工作目录所在的目录」判定，主目录不算；
-  `repositoryRoot` 是 `rev-parse --show-toplevel` 的结果，子目录属于父仓库时会与 `path`
-  不同；`kind: 'child'` 是工作组的目录下递归发现的独立仓库（`alias` 是相对路径），只展示、
-  不单独勾选）；未绑定工作组时退回会话工作区一条——这条同样可建，创建侧走同一个可用
-  目录集合，不再要求先绑工作组。
+- `POST { action: 'worktree-info', sessionId }`：对话框数据——绑定工作组名、会话主目录
+  `mainDir`（绑定记录里的 `mainDir`，缺失/失效回落组默认主目录，未绑定取所属工作区；判定
+  不到为 null）、当前记录、池目录 `directory`（插件配置，默认 `.worktrees`）与子仓库深度
+  `depth`（默认 3）、每条目录
+  `{ alias, path, repo, repositoryRoot, branch, current, worktree, kind, parent }`
+  （`branch` 是当前分支，游离 HEAD 时为短提交；`current` 按「记录里的源目录/检出路，或会话
+  当前工作目录所在的目录」判定，主目录不算；`worktree` 是这条目录在本会话的工作树状态
+  `{ branch, role: 'primary' | 'extra' | 'follows' } | null`——`primary` 主检出、`extra`
+  附加检出、`follows` 子仓库随父检出（父目录有检出且子仓库目录确实已在父检出里），没有
+  检出为 null；`repositoryRoot` 是 `rev-parse --show-toplevel` 的结果，子目录属于父仓库时
+  会与 `path` 不同；`kind: 'child'` 是工作组的目录下递归发现的独立仓库（`alias` 是相对
+  路径），只展示、不单独勾选）；未绑定工作组时退回会话工作区一条——这条同样可建，创建侧
+  走同一个可用目录集合，不再要求先绑工作组。
+- 客户端 `normalizeWorktreeInfo` 对旧 Host 兜底：回包缺 `mainDir` 时退回主检出的 `source`，
+  缺逐目录 `worktree` 时按会话记录补（子仓库随所属父目录的检出）——客户端热更先于 Host
+  重载时，不会把已有工作树显示成「未创建」。
 - 检出目录名 = **分支名按「中文直留、只转义不安全字符」编码**（单段、可逆）：路径分隔符与
   Windows 保留字符转义（`feature/x` → `feature%2Fx`，`%` 自身 → `%25`），中文原样保留
   （`dev/ID-小元` → `dev%2FID-小元`）——按字节全编码会让一个汉字变 9 个字符，池内路径更容易
@@ -364,8 +374,9 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
   回包除快照外带 `worktreeResult: { extras, failures }`——部分仓库或子仓库失败仍 200，
   明细在这里（失败句带定位）。没选会话主目录时只登记附加项，不动 cwd。`restore` 不需要分支名：
   有主检出时 `workingDirectory.set` 回记录的 `source` 并清记录，只有附加检出时只清记录（检出与
-  分支保留，可再进）。对话框的「迁回源目录」仍走 `restore`；创建按钮只记引导意图，下一条消息带
-  指引由模型调 `session_worktree` 逐个进入。
+  分支保留，可再进）。对话框顶部摘要是即时动作（有主检出时「退出工作树」、只有附加检出时
+  「清除检出记录」，都走 `restore`）；底部主按钮「下一条消息时创建工作树 / 创建 N 个工作树」
+  只记引导意图，下一条消息带指引由模型调 `session_worktree` 逐个进入。
 - 记录只存在于本插件（`workspace-sidebar.json` 的 `worktrees` 段），不写会话日志、
   不产生 `plugin:worktree/created`：fork 出来的会话不继承记录（工作目录可能随日志继承，
   但没有 chip/退出入口）；装了 forge bundle 时两套记录各显示各的。
@@ -392,8 +403,9 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
   附加检出与中文目录名）、检出消失后重建、主目录才切 cwd（附加检出不动、跨源不同分支、
   同源换分支拒绝、附加-only 的 exit 不动 cwd、附加检出升为主检出、换主目录后旧主检出降级）、
   目录名单元（中文直留、保留设备名、结尾点）、git 失败摘要、依赖提示、同物理检出去重清理、
-  多检出退出合计未提交数、`session_worktree` 工具（子代理放行）与 `session_create` 的
-  worktree 参数。
+  多检出退出合计未提交数、`worktree-info` 的逐目录工作树状态（主/附加/子仓库随父检出、
+  子仓库检出缺失不标跟随）与客户端旧响应归一化、`session_worktree` 工具（子代理放行）与
+  `session_create` 的 worktree 参数。
   都用假 ctx，只证明调用时机与顺序（子仓库、创建、退出与清理用例直接跑 git）；
   `tests/worktree-route.test.mjs` / `tests/worktree-config.test.mjs` 覆盖路由与配置归一化。
 - `tests/host-apply.test.mjs` 钉住 `apply` 注册五个工具、卸载后注销，以及检出消失时退出
@@ -427,3 +439,10 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
     `@` 补全里。对另一个**运行中**的会话调用应报 `WORKTREE_TARGET_BUSY`；`action=exit` 后
     cwd 回源目录、chip 消失；同名再 `enter` 切回同一检出。同一分支在超深路径仓库里进入失败时，
     回执应是一段摘要（含 `Filename too long` 与计数），且池里不留半成品检出。
+  - 对话框（「Git 工作树…」/ hero「工作树」/ 会话顶部 chip 任一入口）：每行显示 `当前分支`
+    与 `工作树`（已检出的目录显示检出分支，未检出写「未创建」；不显示完整路径），右侧角色
+    标签为 `当前工作目录 / 附加检出 / 可创建工作树 / 非 Git 仓库`；已有工作树的行没有勾选框；
+    默认没有勾选、主按钮禁用；勾选一个未建工作树的目录（填或不填分支名）点主按钮 → 对话框
+    关闭、入口 chip 变成 `分支 · 待建`（留空为 `工作树 · 待确认`），重新打开顶部有「已记录」
+    条与「取消记录」；点「退出工作树」立即回到源目录（不发消息、对话框不关，列表与摘要
+    同步刷新）；发下一条消息后模型按指引建分支并进入（确认列表里对应行变成检出分支）。
