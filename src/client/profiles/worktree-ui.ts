@@ -5,7 +5,8 @@
  * `worktree-info` 数据与错误；写入全部走 Host 路由，不乐观更新。
  *
  * 三个入口（会话行菜单、新会话 hero、会话顶部 chip）都只调 `openWorktreeDialog()`，
- * 对话框自己读数据——入口不各自拼一份目录列表，避免三处判断「哪条目录可建」漂移。
+ * 对话框自己读数据——入口不各自拼一份目录列表，避免三处判断「哪条目录可创建/进入
+ * 工作树」漂移。
  * @module client/profiles/worktree-ui
  */
 import { useSyncExternalStore } from 'react'
@@ -169,7 +170,8 @@ export async function cancelWorktreePending(): Promise<string | null> {
 }
 
 /**
- * 把当前会话迁回它的源目录并清掉记录。
+ * 退出当前工作树（立即生效）：有主检出时把会话工作目录切回记录的源目录并清记录；
+ * 只有附加检出时只清记录、不动工作目录。
  * @returns 失败原文（成功为 null）。
  */
 export async function restoreWorktree(): Promise<string | null> {

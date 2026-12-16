@@ -1,8 +1,8 @@
 /**
  * 会话行菜单里的「Git 工作树…」入口。
  *
- * 与「设置工作组归属…」同一形状：只把这一行的会话 id 与标题交给对话框，列表与可建性
- * 由对话框现读。用宿主的 `MenuItemButton` 渲染（裸 button 拿不到菜单行样式）。
+ * 与「设置工作组归属…」同一形状：只把这一行的会话 id 与标题交给对话框，目录列表与
+ * 工作树状态由对话框现读。用宿主的 `MenuItemButton` 渲染（裸 button 拿不到菜单行样式）。
  * @module client/profiles/WorktreeMenuEntry
  */
 import { MenuItemButton } from '@deepseek-ai/dsh-client-ui-primitives'
