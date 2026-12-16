@@ -17,6 +17,20 @@ export function samePath(left: string, right: string): boolean {
   return left === right || directoryKey(left) === directoryKey(right)
 }
 
+/**
+ * `candidate` 是否等于 `root` 或位于其下（与 Host `insideDirectory` 同口径）。
+ * 对话框用它把子仓库行挂回所属的工作组目录。
+ * @param candidate - 被判断的绝对路径。
+ * @param root - 待比较的根目录。
+ * @returns 包含关系；Windows 下大小写不敏感。
+ */
+export function insideDirectory(candidate: string, root: string): boolean {
+  const child = directoryKey(candidate)
+  const parent = directoryKey(root)
+  if (child === parent) return true
+  return child.startsWith(parent.endsWith('/') ? parent : `${parent}/`)
+}
+
 function directoryKey(value: string): string {
   // 先识别盘符根与 UNC 共享根，避免 D:\ 退成相对路径 D:，或 .. 越过共享根。
   const trimmed = value.trim()

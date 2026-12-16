@@ -10,6 +10,7 @@
 import { normalizeDisplay, type DisplayConfig } from '../../display.ts'
 import { normalizeMessaging, type MessagingConfig } from '../../messaging.ts'
 import { normalizeWorktree, type WorktreeConfig } from '../../worktree-config.ts'
+import { insideDirectory, samePath } from './paths.ts'
 
 /** 一个附加目录（与 Host 侧同形）。 */
 export interface WorkspaceExtraView {
@@ -52,6 +53,14 @@ export interface WorktreeRecordView {
   readonly extras: readonly WorktreeCheckoutView[]
 }
 
+/** 一条目录在本会话的工作树状态（与 Host 同形）。 */
+export interface WorktreeDirWorktreeView {
+  /** 工作树所在分支；`follows` 用父目录检出的分支。 */
+  readonly branch: string
+  /** `primary` = 会话工作目录所在的主检出；`extra` = 附加检出；`follows` = 子仓库随父检出。 */
+  readonly role: 'primary' | 'extra' | 'follows'
+}
+
 /** 对话框里一条源目录的状态。 */
 export interface WorktreeDirView {
   /** 这条目录在工作组里的别名；未绑定工作组时为 null。 */
@@ -65,6 +74,8 @@ export interface WorktreeDirView {
   readonly branch: string | null
   /** 会话当前的工作面：记录里有它的检出，或会话当前工作目录就在这条目录下。 */
   readonly current: boolean
+  /** 该目录在本会话的工作树状态；没有检出（或子仓库的父目录没检出）为 null。 */
+  readonly worktree: WorktreeDirWorktreeView | null
   /** `group` = 工作组/工作区里登记的目录；`child` = 工作组的目录下发现的独立仓库。 */
   readonly kind: 'group' | 'child'
   /** 子仓库所属的上级目录（工作组的目录之一）；`group` 行为 null。 */
@@ -75,6 +86,8 @@ export interface WorktreeDirView {
 export interface WorktreeInfoView {
   readonly sessionId: string
   readonly profileName: string | null
+  /** 会话主目录（绑定记录里的 mainDir，缺失/失效回落组默认主目录，未绑定取所属工作区）；判定不到为 null。 */
+  readonly mainDir: string | null
   /** 插件配置的检出池目录（相对源仓库根）。 */
   readonly directory: string
   /** 插件配置的子仓库递归层数。 */
@@ -226,7 +239,85 @@ export async function mutateProfiles(body: Record<string, unknown>): Promise<Pro
 }
 
 /**
- * 读一个会话的 worktree 对话框数据（工作组的目录可建性、当前记录、实际池目录）。
+ * 只保留字段完整的一条目录工作树状态；缺字段或角色非法返回 null。
+ * @param raw - Host 给的原始值。
+ * @returns 归一化后的工作树状态。
+ */
+function normalizeDirWorktree(raw: unknown): WorktreeDirWorktreeView | null {
+  if (typeof raw !== 'object' || raw === null) return null
+  const item = raw as Record<string, unknown>
+  const branch = typeof item['branch'] === 'string' ? item['branch'] : ''
+  const role = item['role']
+  if (branch === '' || (role !== 'primary' && role !== 'extra' && role !== 'follows')) return null
+  return { branch, role }
+}
+
+/** 按会话记录补一条源目录的工作树状态（旧 Host 的 `worktree-info` 没有逐目录字段时兜底）。 */
+function deriveDirWorktree(dir: WorktreeDirView, record: WorktreeRecordView | null): WorktreeDirWorktreeView | null {
+  if (record === null || dir.kind !== 'group') return null
+  if (record.primary !== null && (samePath(record.primary.source, dir.path) || samePath(record.primary.path, dir.path))) {
+    return { branch: record.primary.branch, role: 'primary' }
+  }
+  const extra = record.extras.find(entry => samePath(entry.source, dir.path) || samePath(entry.path, dir.path))
+  return extra === undefined ? null : { branch: extra.branch, role: 'extra' }
+}
+
+/**
+ * 归一化 `worktree-info` 的目录列表。新 Host 每条目录自带 `worktree`（对象或 null）；
+ * 客户端先热更、Host 还没重载时旧响应没有该字段，按会话记录补一份（子仓库随所属父目录的
+ * 检出），免得把已有工作树显示成「未创建」。
+ * @param raw - Host 回的 `dirs`。
+ * @param record - 已归一化的会话 worktree 记录。
+ * @returns 每条目录都带 `worktree` 的列表。
+ */
+export function normalizeWorktreeDirs(raw: unknown, record: WorktreeRecordView | null): WorktreeDirView[] {
+  if (!Array.isArray(raw)) return []
+  const items = raw.filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+  const explicit = items.map(item => 'worktree' in item)
+  const dirs: WorktreeDirView[] = items.map((item, index) => {
+    const dir = item as unknown as WorktreeDirView
+    const worktree = explicit[index] ? normalizeDirWorktree(item['worktree']) : deriveDirWorktree(dir, record)
+    return { ...dir, worktree }
+  })
+  if (!explicit.some(flag => !flag)) return dirs
+  // 旧 Host 把子仓库追加在组目录之后，不保证紧邻；按路径前缀找包含它的最深的父目录。
+  const groups = dirs.filter(dir => dir.kind === 'group')
+  return dirs.map((dir, index) => {
+    if (explicit[index] || dir.kind !== 'child') return dir
+    let owner: WorktreeDirView | undefined
+    for (const group of groups) {
+      if (!insideDirectory(dir.path, group.path)) continue
+      if (owner === undefined || group.path.length > owner.path.length) owner = group
+    }
+    const ownerWorktree = owner === undefined ? null : owner.worktree
+    const worktree: WorktreeDirWorktreeView | null = ownerWorktree === null
+      ? null
+      : { branch: ownerWorktree.branch, role: 'follows' }
+    return { ...dir, worktree }
+  })
+}
+
+/**
+ * 归一化 `worktree-info` 回包；旧响应缺 `mainDir` 时退回主检出的源目录。
+ * @param raw - Host 回的 `info`。
+ * @returns 对话框数据。
+ */
+export function normalizeWorktreeInfo(raw: unknown): WorktreeInfoView {
+  const info = typeof raw === 'object' && raw !== null ? raw as Record<string, unknown> : {}
+  const record = normalizeWorktreeRecord(info['worktree'])
+  const rawMainDir = typeof info['mainDir'] === 'string' && info['mainDir'] !== '' ? info['mainDir'] : undefined
+  return {
+    sessionId: typeof info['sessionId'] === 'string' ? info['sessionId'] : '',
+    profileName: typeof info['profileName'] === 'string' ? info['profileName'] : null,
+    mainDir: rawMainDir ?? (record?.primary?.source ?? null),
+    ...normalizeWorktree({ directory: info['directory'], depth: info['depth'] }),
+    worktree: record,
+    dirs: normalizeWorktreeDirs(info['dirs'], record),
+  }
+}
+
+/**
+ * 读一个会话的 worktree 对话框数据（目录的工作树状态、当前记录、实际池目录与会话主目录）。
  * @param sessionId - 目标会话。
  * @returns 对话框数据。
  */
@@ -236,18 +327,11 @@ export async function fetchWorktreeInfo(sessionId: string): Promise<WorktreeInfo
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ action: 'worktree-info', sessionId }),
   })
-  const info = (record as { info?: WorktreeInfoView } | null)?.info
+  const info = (record as { info?: unknown } | null)?.info
   if (record?.ok !== true || info === undefined) {
     throw new Error(typeof record?.error === 'string' ? record.error : `请求失败（HTTP ${status}）`)
   }
-  return {
-    sessionId: info.sessionId,
-    profileName: info.profileName ?? null,
-    // 目录与深度走同一份归一化：Host 已归一过，这里只防旧响应/手改数据，不另抄默认值。
-    ...normalizeWorktree({ directory: info.directory, depth: info.depth }),
-    worktree: normalizeWorktreeRecord(info.worktree),
-    dirs: Array.isArray(info.dirs) ? info.dirs : [],
-  }
+  return normalizeWorktreeInfo(info)
 }
 
 /**

@@ -22,7 +22,7 @@ export const PROFILE_ROUTE = '/workspace-sidebar/api/profiles'
 
 /** worktree 动作的宿主面（由装配层注入，路由不直接依赖 worktree 模块的宿主细节）。 */
 export interface WorktreeRouteActions {
-  /** 读对话框状态：当前 worktree、工作组与每条源目录的可建性（要跑 git，异步）。 */
+  /** 读对话框状态：当前 worktree、工作组、会话主目录与每条目录的工作树状态（要跑 git，异步）。 */
   info(sessionId: string): Promise<WorktreeInfo>
   /** 为选中的仓库建检出并迁移会话；部分失败随结果带回，全部失败抛带错误码的 Error。 */
   create(sessionId: string, request: WorktreeManyRequest): Promise<WorktreeManyResult>

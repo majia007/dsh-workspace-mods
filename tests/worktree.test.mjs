@@ -15,7 +15,7 @@ import { join } from 'node:path'
 import { checkoutDirectoryName, describeGitFailure, renderWorktreeContext, resolveWorktreeTarget, worktreeExit, worktreeInfo, worktreeInto, worktreeIntoMany, worktreeReclaim, worktreeRestore } from '../src/host/worktree.ts'
 import { createSessionWorktreeTool } from '../src/host/session-worktree.ts'
 import { createSessionCreateTool } from '../src/host/session-create.ts'
-import { normalizeWorktreeRecord } from '../src/client/profiles/api.ts'
+import { normalizeWorktreeInfo, normalizeWorktreeRecord } from '../src/client/profiles/api.ts'
 import { assertHostOutputSchema } from './host-schema.mjs'
 
 const SESSION_ID = 's-1'
@@ -466,7 +466,7 @@ test('迁移成功后写一条记录（路径 / 分支 / 源目录 / 时间）',
   })
 })
 
-test('worktreeRestore：迁回源目录、清记录并刷新；没有记录时拒绝', async () => {
+test('worktreeRestore：退出工作树（切回源目录）、清记录并刷新；没有记录时拒绝', async () => {
   const record = { primary: { path: 'D:/repo/.worktrees/wt-1', branch: 'wt-1', source: 'D:/repo' }, createdAt: '2026-01-02T03:04:05.000Z', extras: [] }
   const { host, calls } = makeHost({ worktree: record })
   const result = await worktreeRestore(host, SESSION_ID, exec())
@@ -483,7 +483,7 @@ test('worktreeRestore：迁回源目录、清记录并刷新；没有记录时�
   )
 })
 
-test('worktreeInfo：已绑定工作组时逐条列出目录与可建性', async () => {
+test('worktreeInfo：已绑定工作组时逐条列出目录及其工作树状态', async () => {
   await withRoot('dshwm-wt-info-', async (root) => {
     const repo = join(root, 'repo')
     await mkdir(repo, { recursive: true })
@@ -497,8 +497,11 @@ test('worktreeInfo：已绑定工作组时逐条列出目录与可建性', async
     assert.equal(info.depth, 3)
     assert.equal(info.dirs.length, 2)
     assert.deepEqual(info.dirs.map(dir => [dir.alias, dir.repo, dir.kind]), [['dir0', true, 'group'], ['dir1', false, 'group']])
+    assert.equal(info.mainDir, repo)
     assert.equal(info.dirs[0].current, true)
     assert.equal(info.dirs[0].branch, null, '没有提交的仓库报不出分支')
+    assert.equal(info.dirs[0].worktree, null, '没有记录时逐目录工作树状态为空')
+    assert.equal(info.dirs[1].worktree, null)
   })
 })
 
@@ -510,11 +513,13 @@ test('worktreeInfo：未绑定工作组时退回会话工作区一条', async ()
     const { host } = makeHost({ cwd: repo, registry: [{ path: repo, sessionIds: [SESSION_ID] }] })
     const info = await worktreeInfo(host, SESSION_ID)
     assert.equal(info.profileName, null)
+    assert.equal(info.mainDir, repo)
     assert.equal(info.dirs.length, 1)
     assert.equal(info.dirs[0].alias, null)
     assert.equal(info.dirs[0].repo, true)
     assert.equal(info.dirs[0].current, true)
     assert.equal(info.dirs[0].branch, git(repo, ['rev-parse', '--abbrev-ref', 'HEAD']))
+    assert.equal(info.dirs[0].worktree, null)
   })
 })
 
@@ -540,8 +545,39 @@ test('worktreeInfo：工作组的目录下的独立仓库按配置深度递归�
     assert.equal(info.dirs[1].parent, parent)
     assert.equal(info.dirs[2].parent, join(pkg, 'vendor'))
     assert.equal(info.dirs[1].branch, git(pkg, ['rev-parse', '--abbrev-ref', 'HEAD']))
+    assert.equal(info.mainDir, parent)
+    assert.equal(info.dirs[1].worktree, null, '没有记录时子仓库不标随父检出')
     // 检出池自己是隐藏目录，不会被当成子仓库。
     assert.equal(info.dirs.some(dir => dir.path.includes(POOL)), false)
+  })
+})
+
+test('worktreeInfo：逐条给出工作树分支与角色（主检出 / 附加检出 / 子仓库随父检出）', async () => {
+  await withRoot('dshwm-wt-info-state-', async (root) => {
+    const parent = join(root, 'parent')
+    const child = join(parent, 'pkg-a')
+    const api = join(root, 'api')
+    await mkdir(child, { recursive: true })
+    await mkdir(api, { recursive: true })
+    initRepo(parent)
+    initRepo(child)
+    initRepo(api)
+    const checkout = join(parent, POOL, 'dev')
+    const { host } = makeHost({ cwd: checkout, dirs: [parent, api] })
+    await worktreeIntoMany(host, SESSION_ID, { sources: [parent, api], name: 'dev' }, exec())
+
+    const info = await worktreeInfo(host, SESSION_ID)
+    assert.equal(info.mainDir, parent)
+    const byAlias = Object.fromEntries(info.dirs.map(dir => [dir.alias, dir]))
+    assert.deepEqual(byAlias.dir0.worktree, { branch: 'dev', role: 'primary' })
+    assert.deepEqual(byAlias.dir1.worktree, { branch: 'dev', role: 'extra' })
+    assert.deepEqual(byAlias['pkg-a'].worktree, { branch: 'dev', role: 'follows' })
+    assert.equal(sameDir(byAlias['pkg-a'].path, child), true, 'path 仍是源树里的子仓库目录')
+
+    // 子仓库检出目录被删掉后不再标「随父检出」。
+    await rm(join(checkout, 'pkg-a'), { recursive: true, force: true })
+    const after = await worktreeInfo(host, SESSION_ID)
+    assert.equal(after.dirs.find(dir => dir.kind === 'child').worktree, null)
   })
 })
 
@@ -1303,8 +1339,11 @@ test('worktreeInfo：未进入检出时只有实际 cwd 所在目录标 current�
     initRepo(side)
     const { host } = makeHost({ cwd: side, dirs: [main, side], registry: [{ path: side, sessionIds: [SESSION_ID] }] })
     const info = await worktreeInfo(host, SESSION_ID)
+    assert.equal(info.mainDir, main)
     assert.equal(info.dirs[0].current, false, '主目录不是当前 cwd，不应标当前')
     assert.equal(info.dirs[1].current, true, '当前 cwd 所在目录应标当前')
+    assert.equal(info.dirs[0].worktree, null)
+    assert.equal(info.dirs[1].worktree, null)
   })
 })
 
@@ -1368,4 +1407,45 @@ test('客户端 normalizeWorktreeRecord：兼容旧顶层结构与新 primary=nu
   assert.equal(extrasOnly.extras.length, 1)
   assert.equal(normalizeWorktreeRecord({ primary: null, extras: [] }), null)
   assert.equal(normalizeWorktreeRecord(null), null)
+})
+
+test('客户端 normalizeWorktreeInfo：新 Host 的逐目录状态原样保留，旧 Host 缺字段时按记录补齐', () => {
+  const record = {
+    primary: { path: 'D:/main/.worktrees/dev', branch: 'dev', source: 'D:/main' },
+    createdAt: '',
+    extras: [{ path: 'D:/api/.worktrees/fix', branch: 'fix', source: 'D:/api' }],
+  }
+  const baseDirs = [
+    { alias: 'main', path: 'D:/main', repo: true, repositoryRoot: 'D:/main', branch: 'release', current: true, kind: 'group', parent: null },
+    { alias: 'api', path: 'D:/api', repo: true, repositoryRoot: 'D:/api', branch: 'release', current: true, kind: 'group', parent: null },
+    { alias: 'pkg-a', path: 'D:/main/pkg-a', repo: true, repositoryRoot: 'D:/main/pkg-a', branch: 'release', current: false, kind: 'child', parent: 'D:/main' },
+    { alias: 'plain', path: 'D:/plain', repo: false, repositoryRoot: null, branch: null, current: false, kind: 'group', parent: null },
+  ]
+  const expected = [
+    { branch: 'dev', role: 'primary' },
+    { branch: 'fix', role: 'extra' },
+    { branch: 'dev', role: 'follows' },
+    null,
+  ]
+
+  // 新 Host：逐目录带 worktree（显式 null / 对象）与 mainDir。
+  const fresh = normalizeWorktreeInfo({
+    sessionId: 's1', profileName: '组', mainDir: 'D:/main', directory: '.worktrees', depth: 2, worktree: record,
+    dirs: [
+      { ...baseDirs[0], worktree: { branch: 'dev', role: 'primary' } },
+      { ...baseDirs[1], worktree: { branch: 'fix', role: 'extra' } },
+      { ...baseDirs[2], worktree: { branch: 'dev', role: 'follows' } },
+      { ...baseDirs[3], worktree: null },
+    ],
+  })
+  assert.equal(fresh.mainDir, 'D:/main')
+  assert.deepEqual(fresh.dirs.map(dir => dir.worktree), expected)
+
+  // 旧 Host：没有 mainDir 与逐目录 worktree，按记录补；子仓库随所属父目录的检出。
+  const legacy = normalizeWorktreeInfo({
+    sessionId: 's1', profileName: '组', directory: '.worktrees', depth: 2, worktree: record,
+    dirs: baseDirs,
+  })
+  assert.equal(legacy.mainDir, 'D:/main')
+  assert.deepEqual(legacy.dirs.map(dir => dir.worktree), expected)
 })

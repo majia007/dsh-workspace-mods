@@ -1262,7 +1262,7 @@ export async function worktreeRestore(
     try {
       await workingDirectory.set(target.agent, record.primary.source, exec?.signal)
     } catch (error) {
-      throw fail(`迁回源目录失败：${messageOf(error)}`, 'WORKTREE_RESTORE_FAILED')
+      throw fail(`退出工作树失败：${messageOf(error)}`, 'WORKTREE_RESTORE_FAILED')
     }
     path = record.primary.source
   }
@@ -1495,6 +1495,14 @@ export async function worktreeExit(
   }
 }
 
+/** 一条目录在本会话的工作树状态：主检出 / 附加检出 / 子仓库随父检出。 */
+export interface WorktreeDirCheckout {
+  /** 工作树所在的分支名；`follows` 用父目录检出的分支。 */
+  readonly branch: string
+  /** `primary` = 会话工作目录所在的主检出；`extra` = 附加检出；`follows` = 子仓库随父检出。 */
+  readonly role: 'primary' | 'extra' | 'follows'
+}
+
 /** 对话框里一条源目录的状态。 */
 export interface WorktreeDirInfo {
   /** 这条目录在工作组里的别名；未绑定工作组、退回会话工作区时为 null。 */
@@ -1508,17 +1516,21 @@ export interface WorktreeDirInfo {
   readonly branch: string | null
   /** 会话当前的工作面：记录里有它的检出，或会话当前工作目录就在这条目录下。 */
   readonly current: boolean
+  /** 该目录在本会话的工作树状态；没有检出（或子仓库的父目录没检出）为 null。 */
+  readonly worktree: WorktreeDirCheckout | null
   /** `group` = 工作组/工作区里登记的目录；`child` = 工作组的目录下发现的独立仓库。 */
   readonly kind: 'group' | 'child'
   /** 子仓库所属的上级目录（工作组的目录之一）；`group` 行为 null。 */
   readonly parent: string | null
 }
 
-/** 对话框的数据面：当前会话的 worktree、绑定工作组与每条目录的可建性。 */
+/** 对话框的数据面：当前会话的 worktree、绑定工作组与每条目录的工作树状态。 */
 export interface WorktreeInfo {
   readonly sessionId: string
   /** 绑定工作组名；未绑定为 null。 */
   readonly profileName: string | null
+  /** 会话主目录（绑定记录的 mainDir，缺失/失效回落组默认主目录，未绑定取所属工作区）；判定不到为 null。 */
+  readonly mainDir: string | null
   /** 插件配置的检出池目录（相对源仓库根）。 */
   readonly directory: string
   /** 插件配置的子仓库递归层数。 */
@@ -1541,6 +1553,27 @@ function dirIsCurrent(
     if (checkouts.some(entry => samePath(entry.source, path) || samePath(entry.path, path))) return true
   }
   return cwd !== undefined && insideDirectory(cwd, path)
+}
+
+/** 记录里与这条目录匹配的检出（源目录或检出路）；没有为 undefined。 */
+function checkoutEntryOf(
+  record: WorkspaceWorktreeRecord | null,
+  path: string,
+): WorkspaceWorktreeCheckout | undefined {
+  if (record === null) return undefined
+  const all = [...record.primary === null ? [] : [record.primary], ...record.extras]
+  return all.find(entry => samePath(entry.source, path) || samePath(entry.path, path))
+}
+
+/** 这条目录在本会话的工作树状态（主检出 / 附加检出）；没有检出为 null。 */
+function worktreeStateOf(record: WorkspaceWorktreeRecord | null, path: string): WorktreeDirCheckout | null {
+  if (record === null) return null
+  const primary = record.primary
+  if (primary !== null && (samePath(primary.source, path) || samePath(primary.path, path))) {
+    return { branch: primary.branch, role: 'primary' }
+  }
+  const extra = record.extras.find(entry => samePath(entry.source, path) || samePath(entry.path, path))
+  return extra === undefined ? null : { branch: extra.branch, role: 'extra' }
 }
 
 /** 递归发现的一个独立仓库（多仓库项目里的子项目）。 */
@@ -1632,12 +1665,16 @@ export function renderWorktreeContext(host: WorktreeHost, session: SessionLike):
  * 读对话框要展示的状态。未绑定工作组的会话退回它所属工作区（再退会话头 cwd）一条，
  * 这样「工作区」与「工作组」两种形态共用同一个对话框。
  *
+ * 每条目录给出它在本会话记录里的工作树状态（主检出 / 附加检出；子仓库随父检出且检出
+ * 目录确实存在），对话框逐行显示「当前分支 + 工作树分支」；会话主目录另随 `mainDir`
+ * 返回，供对话框判断勾选是否会切换会话工作目录。
+ *
  * 工作组的目录本身是仓库时，还会递归列出它下面的独立仓库（多仓库项目：`dsh-plugins` 下每个
  * 插件各是一个 git，层数取插件配置）。它们只作展示、不单独勾选——建检出时会随父检出一并
  * 建出，列出来是为了让用户看清哪些仓库会跟着一起检出。
  * @param host - 宿主面。
  * @param sessionId - 目标会话。
- * @returns 当前 worktree、工作组名与每条源目录的状态。
+ * @returns 当前 worktree、工作组名、会话主目录与每条源目录的状态。
  */
 export async function worktreeInfo(host: WorktreeHost, sessionId: string): Promise<WorktreeInfo> {
   const agents = host.get('agents') as AgentsLike | undefined
@@ -1647,6 +1684,7 @@ export async function worktreeInfo(host: WorktreeHost, sessionId: string): Promi
   const record = host.worktreeOf(sessionId) ?? null
   const profileName = host.groupNameOf(sessionId) ?? null
   const depth = host.worktreeDepthOf()
+  const mainDir = host.primaryDirOf(sessionId, session) ?? null
   const dirs: WorktreeDirInfo[] = []
   const entries = host.groupEntriesOf(sessionId)
   if (entries !== undefined && entries.length > 0) {
@@ -1660,13 +1698,14 @@ export async function worktreeInfo(host: WorktreeHost, sessionId: string): Promi
         repositoryRoot: probe.repositoryRoot ?? null,
         branch: probe.branch ?? null,
         current: dirIsCurrent(cwd, entry.path, record),
+        worktree: worktreeStateOf(record, entry.path),
         kind: 'group',
         parent: null,
       })
     }
   } else {
     // 候选与进入侧同一份口径（`candidateDirs` 也只认主目录）：对话框列得出的目录，进入时一定认。
-    const fallback = host.primaryDirOf(sessionId, session)
+    const fallback = mainDir ?? undefined
     if (fallback !== undefined) {
       const probe = await probeRepo(fallback)
       dirs.push({
@@ -1676,6 +1715,7 @@ export async function worktreeInfo(host: WorktreeHost, sessionId: string): Promi
         repositoryRoot: probe.repositoryRoot ?? null,
         branch: probe.branch ?? null,
         current: dirIsCurrent(cwd, fallback, record),
+        worktree: worktreeStateOf(record, fallback),
         kind: 'group',
         parent: null,
       })
@@ -1684,18 +1724,24 @@ export async function worktreeInfo(host: WorktreeHost, sessionId: string): Promi
   // 工作组的目录下递归找独立仓库（深度取插件配置）：父检出里那些位置本来就是空的，只有
   // 把它们列出来才能一起建。
   const seen = new Set(dirs.map(dir => normalizeKey(dir.path)))
-  const children: DescendantRepo[] = []
+  const children: Array<{ readonly owner: WorktreeDirInfo; readonly child: DescendantRepo }> = []
   for (const group of dirs) {
     if (!group.repo) continue
     for (const child of descendantRepos(group.path, seen, depth)) {
       seen.add(normalizeKey(child.path))
-      children.push(child)
+      children.push({ owner: group, child })
     }
   }
-  const childProbes = await mapLimited(children, PROBE_CONCURRENCY, async child => await probeRepo(child.path))
-  for (const [index, child] of children.entries()) {
+  const childProbes = await mapLimited(children, PROBE_CONCURRENCY, async item => await probeRepo(item.child.path))
+  for (const [index, item] of children.entries()) {
     const probe = childProbes[index]!
     if (probe.repositoryRoot === undefined) continue
+    const { owner, child } = item
+    // 子仓库不单独登记记录：父目录在本会话有检出、且子仓库确实已随父检出建出时才算跟随。
+    const ownerCheckout = checkoutEntryOf(record, owner.path)
+    const followedCheckout = ownerCheckout !== undefined && existsSync(join(ownerCheckout.path, ...child.relative))
+      ? ownerCheckout
+      : undefined
     dirs.push({
       alias: child.relative.join('/'),
       path: child.path,
@@ -1703,6 +1749,7 @@ export async function worktreeInfo(host: WorktreeHost, sessionId: string): Promi
       repositoryRoot: probe.repositoryRoot,
       branch: probe.branch ?? null,
       current: dirIsCurrent(cwd, child.path, record),
+      worktree: followedCheckout === undefined ? null : { branch: followedCheckout.branch, role: 'follows' },
       kind: 'child',
       parent: child.parentPath,
     })
@@ -1710,6 +1757,7 @@ export async function worktreeInfo(host: WorktreeHost, sessionId: string): Promi
   return {
     sessionId,
     profileName,
+    mainDir,
     directory: host.worktreeDirectoryOf(),
     depth,
     worktree: record,

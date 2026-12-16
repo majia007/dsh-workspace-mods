@@ -3,8 +3,8 @@
 // 必须与 Host 的 `profileContainsDirectory` 同口径。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { profileContainsPath, samePath } from '../src/client/profiles/paths.ts'
-import { profileContainsDirectory } from '../src/host/profiles.ts'
+import { insideDirectory as clientInside, profileContainsPath, samePath } from '../src/client/profiles/paths.ts'
+import { insideDirectory as hostInside, profileContainsDirectory } from '../src/host/profiles.ts'
 
 test('路径比较：尾分隔符、Windows 盘符大小写与分隔符', () => {
   assert.equal(samePath('D:/', 'd:\\'), true)
@@ -48,5 +48,24 @@ test('换区与主目录别名：盘符、UNC、点段和 POSIX 字面反斜杠�
     const profile = { root, extras: [] }
     assert.equal(profileContainsDirectory(profile, target, platform), expected, `Host: ${target}`)
     assert.equal(profileContainsPath(profile, target), expected, `Client: ${target}`)
+  }
+})
+
+test('目录包含判定：子仓库挂回父目录用，与 Host insideDirectory 同口径', () => {
+  for (const [platform, candidate, root, expected] of [
+    ['win32', 'D:\\main\\pkg-a', 'D:\\main', true],
+    ['win32', 'd:/Main/pkg-a', 'D:\\main', true],
+    ['win32', 'D:\\main', 'D:\\main', true],
+    ['win32', 'D:\\main2', 'D:\\main', false],
+    ['win32', 'D:\\main', 'D:\\main\\pkg-a', false],
+    ['win32', 'D:\\main\\pkg-a\\vendor\\lib', 'D:\\main', true],
+    ['linux', '/work/main/pkg-a', '/work/main', true],
+    ['linux', '/work/main2', '/work/main', false],
+    ['linux', '/work/main/a\\b', '/work/main', true],
+    ['linux', '/work/Main/pkg-a', '/work/main', false],
+  ]) {
+    assert.equal(hostInside(candidate, root, platform), expected, `Host: ${candidate}`)
+    // 浏览器端按路径形状判平台（盘符 / UNC 走 Windows 规则，其余区分大小写），同一批用例同值。
+    assert.equal(clientInside(candidate, root), expected, `Client: ${candidate}`)
   }
 })
