@@ -33,7 +33,7 @@
 | 文件 | 职责 |
 |---|---|
 | `src/host/archive.ts` | 逐条归档会话：`workspaceRegistry` 每次现取（apply 时可能还没出现）、保留服务方法调用上下文、一条失败不影响其余、失败带原文；注册表不可用抛错（路由回 500） |
-| `src/host/routes.ts` | `POST /workspace-sidebar/api/profiles` 的 `action: 'archive'`：校验 `sessionIds`（非空）→ 执行 → `{ ok, archived, failed }`；栅栏与 `application/json` 校验同其它动作 |
+| `src/host/routes.ts` | `POST /workspace-mods/api/profiles`（改名前的 `/workspace-sidebar/api/profiles` 仍作别名保留，同一 handler）的 `action: 'archive'`：校验 `sessionIds`（非空）→ 执行 → `{ ok, archived, failed }`；栅栏与 `application/json` 校验同其它动作 |
 | `src/client/archive/select.ts` | 纯函数：`parseDays`（1..999 整数）、`selectStaleSessions`（严格早于 cutoff）、`unionSessionIds`（整栏归档的名单并集去重）、`DAY_MS`/`MAX_ARCHIVE_DAYS` |
 | `src/client/archive/api.ts` | 一条 POST 与回包收窄（失败清单逐条带 `sessionId`/`error`） |
 | `src/client/archive/ui.ts` | 弹窗模块状态（目标、阈值原文、在途、错误）与 `openArchive`/`closeArchive` 等动作 |
@@ -56,7 +56,7 @@
 - 工作区行「...」（已实测的做法同宿主的菜单）：0.3.0 上菜单里「重命名」与「归档所有会话」（宿主条目）之间出现「按时间归档…」（0.2.2 没有宿主那条，夹在「重命名」与「删除工作区」之间），带归档图标；点开后弹窗标题「按时间归档」，标题下是说明段（`工作区「<名称>」里最后活动超过 N 天没有变动的会话会被归档…`），正文第一行「归档阈值」+ 输入框 +「天」+ 7/30/90/180 天快捷档位，确认按钮文字随候选数变化（「归档 N 个」，无候选时禁用）。版式对齐宿主对话框：标题栏 58px 高、关闭钮 28×28 贴右、正文左右各 24px 缩进（内部不再有第二层内边距）、输入框 32px 高、档位按钮 28px 高。
 - 工作组行（待实测）：行尾「...」按钮（不再有铅笔按钮）打开与工作区行同款的弹窗，「编辑工作组…」打开配置对话框、直接进该组编辑器；「按时间归档…」弹归档弹窗，说明段以「工作组「<名称>」」开头。右键该行也打开同一个菜单；菜单打开时行仍带 `.dsws-menuOpen` 高亮。
 - 标题栏「管理项目」（待实测）：宽态动作簇最右是齿轮按钮（`aria-label="管理项目"`），菜单三行——「添加工作区」（行尾带快捷键）、「配置工作组」、分隔线、「按时间归档…」；点「按时间归档…」后弹窗说明段以「所有工作区、工作组与未分组会话」开头，候选数与侧栏里超过阈值的行数一致。图标栏（收起态）里也只有这一枚按钮，菜单同样可用。
-- 归档效果（待实测）：选一个含旧会话的工作组，阈值填 1 天并确认——弹窗关闭，那些行从侧栏消失；`POST /workspace-sidebar/api/profiles`（带 `{"action":"archive","sessionIds":[…]}`）回 200 且 `archived` 非空；把视图选项切到「全部对话（显示已归档）」，被归档的行以灰态回到原位，点它们提示「已归档对话暂时无法查看」。
+- 归档效果（待实测）：选一个含旧会话的工作组，阈值填 1 天并确认——弹窗关闭，那些行从侧栏消失；`POST /workspace-mods/api/profiles`（带 `{"action":"archive","sessionIds":[…]}`）回 200 且 `archived` 非空；把视图选项切到「全部对话（显示已归档）」，被归档的行以灰态回到原位，点它们提示「已归档对话暂时无法查看」。
 - 失败路径（待实测）：对正在跑一轮的会话所在工作区归档，弹窗不关、显示「已归档 N 个，M 个未能归档：<宿主原文>」，该行仍在。
 - Host 侧改动不会自动热更：先按 `../AGENTS.md`「装载、安装与热重载」对 `include:workspace-mods` 关→开。
 

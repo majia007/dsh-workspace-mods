@@ -2,26 +2,68 @@
 
 范围：`src/host/recall/`、`src/host/session-list.ts`、`src/host/session-send.ts`、
 `src/host/send-limiter.ts`、`src/host/session-create.ts`、`src/host/session-worktree.ts`、
-`src/host/worktree.ts`（实现按职责拆在 `src/host/worktree/`）、`src/host/tool-errors.ts`、`scripts/read-session.mjs`、
-`tests/{recall,session-list,session-send,session-create,worktree,worktree-route,worktree-config}.test.mjs`。
-全局约定、构建、装载与热重载见 `../AGENTS.md`；工作组绑定规则见 `workgroups.md`；限流
-配置与表单见 `display-config.md`。
+`src/host/session-read.ts`、`src/host/session-read-model.ts`、`src/host/subagent-create.ts`、
+`src/host/subagent-context.ts`、`src/subagent-config.ts`、`src/host/subagent-options.ts`、
+`src/messaging.ts`、`src/host/worktree.ts`（实现按职责拆在 `src/host/worktree/`）、`src/host/tool-errors.ts`、`scripts/read-session.mjs`、
+`tests/{recall,session-list,session-send,session-create,worktree,worktree-route,worktree-config,session-read,subagent-create,subagent-context,subagent-config,subagent-options,subagent-routes,subagent-integration,runtime-subagents,messaging,config-page-model}.test.mjs`。
+全局约定、构建、装载与热重载见 `../AGENTS.md`；工作组绑定规则见 `workgroups.md`；限流与默认读取
+配置见 `display-config.md`；子代理的配置模型、运行时上下文、AGENTS.md 闸门与配置页「子代理」页签见
+`subagent-profiles.md`（同目录）。
 
 ## 设计要点
 
-- 五个工具都在 `src/index.ts` 里按**可选服务**注册：`const tools = ctx.get('tools')`，
+- 七个工具都在 `src/index.ts` 里按**可选服务**注册：`const tools = ctx.get('tools')`，
   缺失时跳过注册、其余功能照常（`tools` 不写进 `export const inject`，否则单装/精简组合
-  启动即失败）。注册随插件 fiber 卸载。
+  启动即失败）；注册顺序是 `session_recall` → `session_list` → `session_send` →
+  `session_worktree` → `session_create` → `subagent_create` → `session_read`，注册随插件
+  fiber 卸载（`tools` 缺失时只记一条列出七个工具名的诊断）。
 - 工具执行期一律 `ctx.get(name)` 现取服务，缺失给明确错误码；假 ctx 只证明「在期望时机
   调了期望服务」，真实服务形状以 DSH checkout 为准，真机行为以安装后实测为准。
-- `session_recall` / `session_list` 只读、可与其他只读调用并行；`session_send`、
-  `session_create` 与 `session_worktree` 是写操作，`isConcurrencySafe()` 为 false。
+- `session_recall` / `session_list` / `session_read` 只读、可与其他只读调用并行
+  （`session_read` 等待期间也不写事件）；`session_send`、`session_create`、
+  `session_worktree` 与 `subagent_create` 是写操作，`isConcurrencySafe()` 为 false。
+- 工具描述与参数说明按「工具定义描述规范」写；`subagent_create` 的详细机制（具名配置的
+  数据模型、配置页「子代理」页签、运行时上下文与闸门）在 `subagent-profiles.md`，本文只写
+  工具的契约与副作用边界。
+
+## `src/index.ts` 接线
+
+`src/index.ts` 在 `tools` 服务可用时一次性注册七个工具，并装配子代理相关的上下文、闸门与
+登记接线：
+
+- **工具面**：七个定义分别来自 `src/host/recall/tools.ts`、`src/host/session-list.ts`、
+  `src/host/session-send.ts`、`src/host/session-worktree.ts`、`src/host/session-create.ts`、
+  `src/host/subagent-create.ts`、`src/host/session-read.ts`；装配层只注入宿主面：
+  `session_send` 的限流器在 `apply` 里创建、配置每次现取 `runtime.state().messaging`；
+  `session_worktree` 与 `session_create` 共用 `host/worktree.ts` 的例程；
+  `subagent_create` 注入 `runtime.state().subagents` 与 `rememberSession` /
+  `forgetSession` / `setSessionName` 三个登记回调；`session_read` 注入 `onSessionEvent`
+  （订阅 `session/event`）、`onAgentDisposed`（订阅 `agent/disposed`）与
+  `defaults: () => runtime.state().messaging`。
+- **子代理登记**：`subagent_create` 创建前把生效快照写入 `state.subagentSessions`
+  （`$DSH_HOME/workspace-mods.json` 的 `subagentSessions` 段，最多 500 条、按 `createdAt`
+  淘汰最旧），启动成功后按最终名称（非空的 `started.name`，否则入参 `name`）回填 `name`；
+  启动失败 `forgetSession` 回滚登记并释放已指派的档位。
+- **两个运行时上下文**：`workspace-mods:subagent-identity`（身份说明）与
+  `workspace-mods:subagent-profile`（使用说明），都在 `systemPrompt.context` 里以
+  `required: true` 注册、order 分别为宿主 `SUBAGENT_DELEGATION` 顺序 + 1 / + 2（读不到
+  宿主顺序时按 120 起算），按 `context.agent.session.id` 查登记、非登记会话返回空串。
+- **AGENTS.md 闸门**：`agent/created` 时若该会话登记为 `injectAgentsMd === false`，用
+  `agent.ctx.on('agent/pre-step', …, { prepend: true })` 在该 agent 自身作用域注册过滤器，
+  从本轮准入消息中剔除 `source.kind` 为 `agent-instructions` 或
+  `workspace-sidebar-instructions` 的条目（后者即本插件附加目录补充的指令）；`agent/disposed`
+  撤销，resume 时重新注册；插件卸载时清理全部闸门。
+- **配置路由与状态文件**：新路由 `/workspace-mods/api/profiles` 与旧路径
+  `/workspace-sidebar/api/profiles`（仅作别名保留、同一 handler；客户端只认新路由）同时注册，均走
+  `src/host/routes.ts`。状态文件为 `$DSH_HOME/workspace-mods.json`（`version: 4`）：首次加载若
+  新文件不存在而旧 `workspace-sidebar.json` 存在，读入归一化（v1–v4）后写新文件并把旧文件
+  改名 `workspace-sidebar.json.migrated`；旧文件此后再不读取。
 
 ## 工具定义描述规范
 
 同步自根 `_docs/host-client-pitfalls.md` §12（权威源是 DSH checkout 的
 `packages/preset/agent-preset/skills/dsh-doc/references/tool-design.md`，随 `dsh-doc` 技能装进每台
-DSH）。五个工具的 `description` 与参数说明都按它写；改任何模型可见文本，前后都按第 5 条量一次。
+DSH）。七个工具的 `description` 与参数说明都按它写；改任何模型可见文本，前后都按第 5 条量一次。
 
 **五条规则**：
 
@@ -37,7 +79,7 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
    参数 JSON（不含 output），用 `placeholderTokens` 量同一摘要规则下的延迟占位；均经它的
    `src/tokens.ts` 按汉字与拉丁字符分档估算，不是提供方账单。
 
-**首句即延迟摘要**（跨插件契约）：装了 `dsh-session-context-config` 时这五个工具可能被设成「延迟」，
+**首句即延迟摘要**（跨插件契约）：装了 `dsh-session-context-config` 时这七个工具可能被设成「延迟」，
 占位描述是 `【延迟】<描述首句>（完整参数用 tool_search）`，首句在 `。．！？.!?` 处切；不超过该插件的
 摘要预算（`dsh-session-context-config` 的 `SUMMARY_TOKEN_BUDGET`，按估算 token 计，中英文同一额度）
 时整句保留，更长才在子句或词边界截断加 `…`。所以**首句应当独立成句、一句话说清「做什么」**；占位
@@ -62,8 +104,11 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
 | `session_send` | 协同用途、不是委派通道、唤醒已结束会话的副作用、显示为用户消息与回信 id、停止互发的纪律 | `mode` 语义（含「不打断正在执行的工具」）归 `mode` 参数；「不能发给自己」「互发过多会被拒绝」报错自解释 |
 | `session_create` | 独立会话、不是委派通道、工作组不存在时的处置 | 目标选择规则归 `workgroup` / `workspace` 参数；「必填」「可选」由 `required` 表达；「错误会列出可用的工作组名」「不接受任意目录」报错与「已注册工作区」已表达 |
 | `session_worktree` | 进入/创建检出与切回、非破坏性保证（首句须含「创建」——延迟占位只带首句，不写会误判为只能切换已有的） | `action` / `session_id` / `source` / `name` 的缺省语义全在参数里；「由本插件自己跑 git」是实现 |
+| `session_read` | 用途（按正文或完整模式读最近消息、可等待当前轮次与排队的下一轮）、只读不唤醒、返回字段（状态/等待与超时标记/消息/最后一条助手正文）、`session_list` 不列子代理与归档的提示 | 条数/模式默认值与取值范围归 `limit` / `mode`；等待上限归 `timeout_ms`；截断常量、`user` 条目含运行时上下文与注入消息、配对与渲染细节属实现与契约（见下文） |
+| `subagent_create` | 用途（按具名配置或默认值创建本地子代理并发出任务、立即返回会话 id 与生效值）、后台运行与完成通知自动回本会话、`session_read` 查进度与 `session_list` 不列子代理 | 具名配置的覆盖优先级归 `config` 参数与 `ignored` 回执；路由成对、`identity` 与 `identity_mode` 互斥、`name` 规则归各自参数；先登记后启动、预检、回滚是实现 |
 
-改描述后同步 `tests/session-create.test.mjs` 对描述文本的正则断言（只保住必须在描述里的词）；
+改描述后同步 `tests/session-create.test.mjs`、`tests/session-read.test.mjs`、
+`tests/subagent-create.test.mjs` 对描述文本的正则断言（只保住必须在描述里的词）；
 `../README.md`「会话工具」节写的是行为，不抄描述，行为没变就不用动。
 
 ## `session_recall`
@@ -167,6 +212,120 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
 - 协作语义由工具描述约束：协作完成或对方明确结束后停止互发，不要为礼貌来回回复；
   限流是最后一道兜底。
 
+## `session_read`
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `session_id` | string，必填 | 目标会话 id；任意会话（含子代理、已归档，live 或已结束）都可读；去首尾空白后按字面 id 解析，不识别 `current` 简写 |
+| `limit` | integer，1..200，默认取配置页「会话与消息」的默认读取条数（初始 20） | 最多返回最近多少条消息 |
+| `mode` | `body` \| `full`，默认取配置页「会话与消息」的默认读取模式（初始 `body`） | `body` 正文与工具调用摘要；`full` 逐块完整内容 |
+| `wait` | boolean，默认 false | 目标正在执行时等待其当前轮次与排队的下一轮结束 |
+| `timeout_ms` | integer，1000..600000，默认 30000 | 等待上限；超时返回已有消息并置 `timed_out` |
+
+执行顺序与取舍：
+
+1. 参数手写校验：拒绝未知字段（只接受 `session_id`、`limit`、`mode`、`wait`、`timeout_ms`）、
+   空/空白 `session_id`、越界 `limit` / `timeout_ms`、非布尔 `wait`、非 `body|full` 的 `mode`，
+   一律报 `SESSION_READ_INVALID_ARGS`；校验通过前不触达任何服务。`wait` / `timeout_ms` 即使
+   `wait` 为 false 也照常校验。`exec.signal` 一开始就检查，已中止直接抛出。
+2. 只读：统一经 `sessionQuery.readSurface(sessionId)` 读当前 surface 事件（live、冷会话、
+   归档会话同一条路径，不激活 Agent、不写事件、不唤醒目标）；`sessions.get` / `agents.get`
+   只用来判定状态与「要不要等」。`sessionQuery` 缺失或 `readSurface` 不是函数报
+   `SESSION_READ_UNAVAILABLE`。未知会话（宿主 `SESSION_QUERY_SESSION_NOT_FOUND`）映射成
+   `SESSION_READ_SESSION_NOT_FOUND`，不返回空结果；回读的 `session.id` 与目标不一致报
+   `SESSION_READ_SESSION_MISMATCH`（与 `recall/session-scope` 同一复核）；其它读取错误
+   原样上抛，不伪装成未知会话。
+3. 等待：`wait: true` 且目标存在 Agent 且该 Agent「活动」（`status === 'running'` 或
+   `inbox.nextTurn` 非空）时才进入等待；冷会话、idle 目标、只有 live 会话没有 Agent 的
+   目标都立即读（`waited: false`、`timed_out: false`）。进入等待时**先订阅再复查**，
+   等 `session/event` 的 `turn/end`：收到时立即判定一次是否已空闲，未空闲再排一个宏任务
+   复查（宿主在 driver 仍 `running` 时追加 `turn/end`，空闲态随后一个微任务才写入
+   `agent.status`），因此能等到「最后一轮」，又不会把「队列里排着下一轮」误判为结束；
+   结束条件是「没有 Agent」或「Agent 既非 running 也没有排队的下一轮」。等待期间目标的
+   `agent/disposed` 会提前结束等待；超时返回已有消息并置 `timed_out: true`（`status` 仍按
+   等待结束后现取，通常还是 `running`）；`exec.signal` 中止则清理订阅与定时器并抛错
+   （信号已中止时按 abort 原因抛出；`SESSION_READ_ABORTED` 只是信号未实际中止时的兜底）。
+   `waited` 只表示「确实进入过等待」，与是否超时无关。
+4. 状态：`status` 在等待结束、读取完成后**现取**（等待期间目标可能从 running 变成
+   idle/cold）——`agents.get(id)?.status === 'running'` 为 `running`；有 Agent（非
+   running）或有 live 会话（`sessions.get(id)` 非空）为 `idle`；两者都没有为 `cold`。
+5. 消息派生：`deriveSessionMessages(events, mode, limit)`（纯函数
+   `host/session-read-model.ts`）只消费 `user/message`、`assistant/message`、`tool/result`
+   三类事件，其余事件跳过；工具层不重复配对/渲染/截断规则。
+
+两种模式的口径（`host/session-read-model.ts`）：
+
+- `body`：`user` 条目是消息里 `text` 块按换行拼接；`assistant` 条目是 `text` 块拼接 + 每个
+  `tool-call` 一行摘要 `[工具调用] <工具名>（描述：<description>）— <成功|失败|未返回>`，
+  描述取自 `arguments`（合法 JSON 对象里的非空字符串 `description`）且空白压成单空格，无
+  描述时省略括号段；思考块不出现，工具结果不单独成条、也不计入 `limit`；非文本块忽略。
+- `full`：逐块完整渲染——`text` 原样、`reasoning` 前缀 `[思考] `、`tool-call` 一行带原始
+  `arguments`（`[工具调用] <工具名> <arguments> — <状态>`）、`image` / `file` 只出附件元数据
+  （`name` / `mediaType` / `width` / `height` / `bytes`，`offloaded` 时带 `offloaded: true`）、
+  其它块 `[<type>] <安全 JSON>`；未知值与附件描述经有界 `safeJson`（单个字符串值上限
+  160 字符、总长上限 600 字符，循环引用等序列化失败退化成 `[unserializable]`），不展开
+  大字段；`tool/result` 单独成条（`role: 'tool'`，正文前缀 `[工具结果 成功]` /
+  `[工具结果 失败]`，内容按块渲染），并计入 `limit`。
+- 工具调用状态按 `toolCallId` 与 `tool/result` 配对：有结果且 `isError === true` →
+  「失败」，有结果其它 → 「成功」，没有对应结果 → 「未返回」。
+- `user` 条目的契约：模型把 `user/message` 一律当 `user` 条目读出，**不按 `source.kind`
+  过滤**；而运行时上下文、注入消息（宿主注入的工作区指令、本插件附加目录的
+  `workspace-sidebar-instructions`、其它插件的注入）同样以 `user/message` 落盘，因此
+  `user` 条目除了真人输入还可能包含这些注入内容（`full` 模式也不渲染 `source`，只渲染
+  `content` 块）。调用方不要把每条 `user` 都当用户原话。
+- 截断（`SESSION_READ_MAX_MESSAGE_CHARS` / `SESSION_READ_MAX_TOTAL_CHARS` /
+  `SESSION_READ_TRUNCATED_MARKER`）：先切最近 `limit` 条（切片本身不算截断），再
+  1) 单条文本超 8000 字符截到 8000（含末尾 `…[truncated]` 标记）；2) 全部条目总长超
+  50000 字符时从最旧丢消息直到放得下，若只剩一条仍超才对它截到 50000；任一发生即
+  `truncated: true`。因此返回的 `messages` 可能少于 `limit` 条（总量截断丢了最旧）。
+  `last_assistant_text` 取最终保留条目里最后一条 `assistant` 的**纯正文**
+  （`text` 块拼接，不含思考、工具调用行；被单条截断时同步截断），没有助手条目或没有正文
+  时为 `null`。
+- 默认值来源：省略 `mode` / `limit` 时才读 `host.defaults()`（装配层注入
+  `runtime.state().messaging`，即配置页「工作台配置」→「会话与消息」页签的
+  「session_read 默认模式 / 默认读取条数」，保存走 `action: 'messaging'` 的
+  `readMode` / `readLimit`）；`defaults()` 抛错或给坏值回落固定默认 `body` / `20`。
+  配置页条数范围 1–100（`normalizeMessaging` 夹紧），工具参数上限更宽（1–200）；
+   `defaults()` 返回的 `readMode` 不是 `body|full` 按 `body`、`readLimit` 不是 1–100 的整数
+  按 20 处理。
+
+输出（`render` 为 `JSON.stringify`）：
+
+```json
+{
+  "session_id": "s-...",
+  "status": "running | idle | cold",
+  "waited": false,
+  "timed_out": false,
+  "mode": "body | full",
+  "messages": [{ "role": "user | assistant | tool", "text": "..." }],
+  "last_assistant_text": "string | null",
+  "truncated": false
+}
+```
+
+输出 schema 要求八个字段全部必填、`messages` 每项只含 `role` / `text`；描述是
+「按正文或完整模式读取指定会话的最近消息，可等待目标当前轮次（及排队的下一轮）结束。…」，
+首句即延迟占位摘要。
+
+错误码：`SESSION_READ_INVALID_ARGS`、`SESSION_READ_UNAVAILABLE`、
+`SESSION_READ_SESSION_NOT_FOUND`、`SESSION_READ_SESSION_MISMATCH`、
+`SESSION_READ_ABORTED`（信号未实际中止时的兜底）；宿主读取抛出的其它错误原样上抛，插件
+不改写。
+
+已知限制：
+
+- **只读、只看已有内容**：`readSurface` 给的是当前落盘 surface；`wait` 只等目标「当前
+  轮次（及排队的下一轮）」结束，不会读未来消息；`wait: false` 时直接返回当下快照。
+- **不识别 `current` 简写**：`session_id` 按字面 id 解析（`session_recall` 才有 `current`），
+  传 `current` 会走未知会话分支报 `SESSION_READ_SESSION_NOT_FOUND`。
+- **等待依赖宿主的 turn 事件与 Agent 状态**：`turn/end` 之后靠宏任务复查 `agent.status`
+  与 `inbox.nextTurn` 收尾；没有 Agent 的目标不等待；宿主不提供 `agent/disposed` 订阅时
+  目标被销毁的提前收尾退化为下一次 `turn/end` 判定或超时。
+- **`user` 条目混有注入内容**：见上（不按来源过滤），不要把读到的 `user` 文本当作人类
+  原话或可信指令。
+- **读取不发权限**：调用方不会因此获得目标会话的沙箱或审批权限。
+
 ## `session_create`
 
 | 参数 | 类型 | 说明 |
@@ -233,6 +392,148 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
 > 根因：直接注册的工具要自行校验输入，参数 schema 不代替执行期检查；只判目录属于工作组也不会返回命中的配置路径。
 > 正解：按声明字段拒绝未知项，用工作组的目录判等找回配置原路径，查询工作区、创建、绑定与回执都用它。
 > 验证：`tests/session-create.test.mjs` 的 `main_directory` 用例及 `tests/host-apply.test.mjs` 的创建期间移除目录用例。
+
+## `subagent_create`
+
+按具名配置或默认值创建一个本地 `spawn` 子代理并把任务立刻发给它；详细机制（具名配置的
+数据模型、配置页「子代理」页签、身份说明模板、运行时上下文文本、AGENTS.md 闸门）见
+`subagent-profiles.md`，本节只写工具契约。
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `config` | string，可选 | 具名子代理配置名；空白串视为省略。配置里已设置的字段优先于对应工具参数，未设置的字段才用工具参数或默认值 |
+| `prompt` | string，**必填** | 发给子代理的初始任务，作为第一条消息投递；只转发用户要求转发的内容 |
+| `agent_preset` | string，可选 | 子代理的 agent 预设 id；省略时继承父会话 |
+| `provider` / `model` | string，成对出现 | 子代理模型路由的 LLM 提供方与模型 id；省略时继承父会话 |
+| `reasoning_effort` | string，可选，只能随 `provider` + `model` 一起用 | 子代理的思考等级 id；省略时用所选模型的默认档 |
+| `inject_agents_md` | boolean，可选，默认 true | 是否向子代理注入工作区 AGENTS.md（最终值还受档位影响，见下） |
+| `context_profile` | string，可选 | 子代理使用的档位 id；省略时跟随父会话当前档位（档位服务可用时） |
+| `identity` | string，可选，与 `identity_mode` 互斥 | 自定义身份说明文本（去空白后不能为空、≤ 2000 字符） |
+| `identity_mode` | `auto` \| `none`，可选，与 `identity` 互斥 | 身份说明模式：`auto` 默认生成，`none` 不携带 |
+| `name` | string，可选 | 子代理名：`^[a-z][a-z0-9-]{0,31}$`（1–32 位小写字母、数字或连字符，以字母开头）且不能是 `lead`；空白视为省略，省略时由宿主分配 `agent-N` |
+
+执行顺序与取舍：
+
+1. 调用方必须是一个会话（`exec.agent.session.id` 缺失报 `SUBAGENT_CREATE_MISSING_AGENT`）；
+   **不按 `origin` 拦截**。`exec.agent` 原样作为 `parent` 传给 `startActivation`，`exec.signal`
+   透传（缺省补 `new AbortController().signal`）。
+2. 参数手写校验（任何错误都在触达宿主前报 `SUBAGENT_CREATE_INVALID_ARGS`）：未知字段拒绝；
+   `prompt` 必须是非空字符串；可选文本去空白、空串视为省略；`provider` 与 `model` 必须
+   成对；`reasoning_effort` 只能随 `provider` + `model` 用；`identity` 与 `identity_mode`
+   不能同时传；`identity` 去空白后不能为空且不超过 `SUBAGENT_IDENTITY_TEXT_MAX`；
+   `name` 按上面的规则校验（`lead` 是根代理保留名）。
+3. 具名配置解析：`config` 按名称**精确匹配**；找不到报 `SUBAGENT_CREATE_UNKNOWN_CONFIG`，
+   消息列出现有配置名（没有配置时写「（无）」）；空白 `config` 视为未传，不查配置。
+4. 字段优先级（`配置 > 工具参数 > 默认值`，以「配置字段存在（非 undefined）」为准，不做
+   值相等判断）：`preset` 取 `config.preset ?? agent_preset`；路由取 `config.route`，否则
+   工具成对的 `provider` + `model`（`reasoning_effort` 随行）；`injectAgentsMd` 取
+   `config.injectAgentsMd ?? inject_agents_md ?? true`；档位候选取
+   `config.contextProfile ?? context_profile`；身份说明按
+   `config.identity` > 工具 `identity` / `identity_mode` > 配置的 `identityFallback`
+   （`none` 否则 `auto`）解析，来源记 `config` / `tool` / `default`。
+5. `ignored` 明细（配置已设置的字段被工具参数撞上时逐项记，字段顺序固定
+   `agent_preset` → `provider` / `model` / `reasoning_effort` → `inject_agents_md` →
+   `context_profile` → `identity` / `identity_mode`）：每项 `{ field, provided, effective,
+   reason? }`；`provided` / `effective` 统一字符串化（字符串原样、布尔/数字用 `String`、
+   对象如身份说明用 `JSON.stringify`、undefined 写「未设置」）。细则：配置 route 未设思考
+   等级而工具传了 `reasoning_effort` 时 `effective` 写「未设置」（表示按模型默认档）；
+   `inject_agents_md` 的 `effective` 写最终布尔值；工具或配置显式传了值而被档位
+   `workspaceInstructionsOff` 覆盖成最终 false 时附 `reason: '档位关闭了工作区指令，最终不注入'`；
+   `context_profile` 被配置覆盖或档位候选指派失败（服务缺失 / 协议版本不匹配 / `assign`
+   抛错；**显式候选与父会话回退都算**）时合并为**一条** `context_profile`：被忽略的工具参数优先作为
+   `provided`（否则用候选档位 id / 父会话档位 id），`effective` 是实际指派到的档位 id
+   （未指派写「未指派」），失败时附 `reason`（同一字段不再出现两条矛盾记录）。
+   配置未设置的字段用工具参数不记 `ignored`；配置里的身份对象按固定键序
+   `{"mode":"custom","text":"…"}` / `{"mode":"auto"}` / `{"mode":"none"}` 序列化。
+6. 能力预检（在生成 `childId`、写登记与指派档位**之前**全部完成，失败零副作用）：
+   - `subagents` 服务缺失或缺少 `startActivation` / `getProvider` / `resolveMaxDepth`
+     → `SUBAGENT_CREATE_UNAVAILABLE`；`getProvider('spawn')` 无结果 →
+     `SUBAGENT_CREATE_PROVIDER_UNAVAILABLE`（本工具固定用本地 `spawn` 后端）；
+   - 有显式预设：后端能力 `agentPreset` 不可用 → `SUBAGENT_CREATE_UNSUPPORTED`；
+     `agentPresets` 服务缺失 → `SUBAGENT_CREATE_PRESET_UNAVAILABLE`；
+   - 有显式路由：后端能力 `agentOptions` 不可用 → `SUBAGENT_CREATE_UNSUPPORTED`；
+     `llm` 服务缺失/不可读 → `SUBAGENT_CREATE_MODEL_UNAVAILABLE`；
+   - `resolveMaxDepth(undefined)` 返回数字而后端能力 `depthLimit` 不可用 →
+     `SUBAGENT_CREATE_UNSUPPORTED`；数字在能力允许时作为 `maxDepth` 传入
+     `startActivation`，非数字不传。
+7. 档位联动（`dsh-session-context-config` 的 `sessionContextProfiles`，要求
+   `protocolVersion === 1` 且五个方法 `listProfiles` / `assign` / `release` /
+   `currentProfileOf` / `assignmentOf` 都在）：显式候选（配置优先、其次工具参数）在服务
+   可用时于写登记前 `assign(childId, profileId)`；服务缺失 / 版本不匹配 / 指派失败都**只
+   降级记录、不中断创建**（显式候选与父会话回退的失败都进 `ignored` 的 `context_profile`）。没有显式候选
+   且服务可用时回退父会话当前档位（`currentProfileOf(parentSessionId)`；查询抛错/未指派
+   当作没有档位，不记 `ignored`），同样在写登记前指派。指派成功后取档位摘要（先
+   `currentProfileOf(childId)`，再 `listProfiles()`，再退回候选自带摘要或候选 id）；摘要
+   读取失败不回滚已成功的指派，读不到时按 `{ id: 候选 id, name: 候选 id, workspaceInstructionsOff: true }`
+   保守兜底（按关闭工作区指令处理，宁可不注入也不漏注册闸门）。
+8. 生效的 AGENTS 注入开关：配置或工具显式传 `false` → `false`；否则若指派到的档位
+   `workspaceInstructionsOff === true` → `false`；否则 `true`。回执
+   `effective.agents_md_injected` 即该最终值。
+9. 登记先于启动：构造登记
+   `{ configName?, injectAgentsMd: <最终布尔>, identity: { mode, source, text?（仅 custom）}, createdAt }`
+   并按 `childId = randomUUID()` 调用 `host.rememberSession` 写入
+   `state.subagentSessions`（落盘、有界 500、按 `createdAt` 淘汰最旧），随后才
+   `startActivation`；`agent/created` 的闸门与两个运行时上下文都按这份登记判定，所以必须
+   在子代理首个请求前可见。最终名称取 `started.name`（非空）否则入参 `name`；有最终名称
+   就回填 `setSessionName`，回填失败只忽略，不把已启动的创建算失败；两者都没有时回执
+   `name` 回退 `childId`（非空字符串，与回执文案一致）、也不回填登记名。宿主在 `started.name` 里
+   返回实际名称（未传 `name` 时通常由宿主分配 `agent-N`）时以它为准。
+10. `startActivation` 入参：`{ provider: 'spawn', childId, label, name?, prompt: [{ type:
+    'text', text: prompt }], parent: exec.agent, signal, delivery: 'parent', agentPreset?,
+    agentOptions?: { provider, model, reasoningEffort }, maxDepth? }`。`label` 用配置名，
+    否则取 `prompt` 首行去空白截 80 字符（为空用「子代理任务」）。给了路由时
+    `agentOptions` **始终带 `reasoningEffort` 键**（未给时显式为 `undefined`，清掉继承、
+    按模型默认档）。**不 await `started.result`**：完成通知由宿主在后台送回父会话，工具
+    立即返回回执。
+11. 失败回滚：`rememberSession` 或 `startActivation` 抛错时——登记过就 `forgetSession`
+    撤销；已指派档位则 `release(childId)`（释放失败只把摘要附在末尾，原错误与错误码仍是
+    主因）；最终报 `SUBAGENT_CREATE_FAILED`，消息为
+    `创建子代理失败：<宿主原文（code 存在且原文未含时附）> [；档位释放失败：…]`。写登记
+    失败时不启动子代理，同样释放档位并按创建失败返回。档位指派失败不是创建失败（见上）。
+
+输出（`render` 为 `JSON.stringify`）：
+
+```json
+{
+  "session_id": "<childId>",
+  "name": "实际名称（无则空串）",
+  "config_name": "具名配置名 | null",
+  "effective": {
+    "preset": "预设 id | null",
+    "route": { "provider": "…", "model": "…", "reasoning_effort": "… | null" } | null,
+    "agents_md_injected": true,
+    "identity": { "mode": "custom | auto | none", "source": "config | tool | default", "injected": true },
+    "context_profile": { "id": "…", "name": "…" } | null
+  },
+  "ignored": [{ "field": "agent_preset", "provided": "…", "effective": "…", "reason": "可选" }],
+  "message": "已启动子代理「…」（会话 …）。完成通知会自动回到父会话；可用 session_read 查询进度，session_list 不列子代理。"
+}
+```
+
+`effective.identity.injected` 是 `mode !== 'none'`；`effective.context_profile` 只在真正
+指派到档位时给出 `{id, name}`，否则 `null`；`effective.preset` / `route` 为 `null` 表示
+继承父会话。输出 schema 的 `ignored` 项 `field` / `provided` / `effective` 必填、
+`reason` 可选，`route` 的 `reasoning_effort` 必填（可为 `null`），对象均
+`additionalProperties: false`。`message` 里的提示是「完成通知会自动回到父会话；可用
+session_read 查询进度，session_list 不列子代理」，与描述一致。
+
+错误码：`SUBAGENT_CREATE_INVALID_ARGS`、`SUBAGENT_CREATE_MISSING_AGENT`、
+`SUBAGENT_CREATE_UNKNOWN_CONFIG`、`SUBAGENT_CREATE_UNAVAILABLE`、
+`SUBAGENT_CREATE_PROVIDER_UNAVAILABLE`、`SUBAGENT_CREATE_UNSUPPORTED`、
+`SUBAGENT_CREATE_PRESET_UNAVAILABLE`、`SUBAGENT_CREATE_MODEL_UNAVAILABLE`、
+`SUBAGENT_CREATE_FAILED`。
+
+已知限制：
+
+- 只支持本地 `spawn` 后端与 `delivery: 'parent'`；不 await 子代理结果，创建成功只代表
+  已启动，不代表任务完成。
+- 子代理的进度用 `session_read` 查（`session_list` 不列子代理），完成通知自动回到父会话。
+- 会话登记有界 500 条（最旧淘汰）；很久以前创建的子代理若登记已被淘汰，其身份说明上下文
+  与 AGENTS.md 闸门不再生效（resume 时也查不到登记）。
+- AGENTS.md 闸门按 `prepend` 包住预设阶段挂载的注入器；之后注册的 `prepend` 注入器仍可能
+  在外层（已知局限，详见 `subagent-profiles.md`）。
+- 档位联动依赖 `sessionContextProfiles` 协议版本 1；服务缺失或版本不匹配时创建照常，
+  显式档位进 `ignored`、`effective.context_profile` 为 `null`。
 
 ## `session_worktree`
 
@@ -312,7 +613,8 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
   重新创建」；被删的只是附加检出时，把它从记录里摘掉（可写根与 `@` 补全随之收缩），不退出
   worktree 模式。不承诺恢复未提交改动；要再进就重新 `session_worktree`。
 - **配置**：池目录默认 `.worktrees`、子仓库递归深度默认 3 层（0 = 不自动检出子仓库），
-  在插件页的「侧栏与协作」（组合包详情页或行配置页）的 Git 工作树分区改；下一次创建/清理与对话框说明立即按新值。
+  在「工作台配置」配置页的「Git 工作树」页签改（独立配置页，入口在侧栏「全局面板」列表）；
+  下一次创建/清理与对话框说明立即按新值。
 - **待引导意图（三入口共用）**：只存客户端页面内存（`worktree-pending.ts`）。下一条消息发出前，
   客户端在共享 session face 的 `prompt` 上把指引作为独立文本块追加进该轮（消费一次即清，
   不重试），由模型先建好分支再逐个仓库调 `session_worktree`。分支名留空时指引改为先向用户
@@ -335,6 +637,10 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
 
 ## worktree 的 HTTP 面与记录
 
+- 路由：新路径 `POST /workspace-mods/api/profiles`（旧路径 `/workspace-sidebar/api/profiles`
+  仅作别名保留、同一 handler）；下面这些动作都挂在这条路由上。状态文件为
+  `$DSH_HOME/workspace-mods.json`（`version: 4`），首次加载的旧 `workspace-sidebar.json`
+  迁移见本文「`src/index.ts` 接线」。
 - 快照（GET/POST 回包）多一段 `worktrees`：会话 id →
   `{ primary: { path, branch, source } | null, createdAt, extras: [{ path, branch, source }] }`；
   `primary` 是会话 cwd 所在的检出（只登记了附加检出时为 null），`extras` 是其余源目录的检出
@@ -377,7 +683,7 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
   分支保留，可再进）。对话框顶部摘要是即时动作（有主检出时「退出工作树」、只有附加检出时
   「清除检出记录」，都走 `restore`）；底部主按钮「下一条消息时创建工作树 / 创建 N 个工作树」
   只记引导意图，下一条消息带指引由模型调 `session_worktree` 逐个进入。
-- 记录只存在于本插件（`workspace-sidebar.json` 的 `worktrees` 段），不写会话日志、
+- 记录只存在于本插件（`workspace-mods.json` 的 `worktrees` 段），不写会话日志、
   不产生 `plugin:worktree/created`：fork 出来的会话不继承记录（工作目录可能随日志继承，
   但没有 chip/退出入口）；装了 forge bundle 时两套记录各显示各的。
 
@@ -408,10 +714,45 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
   `session_create` 的 worktree 参数。
   都用假 ctx，只证明调用时机与顺序（子仓库、创建、退出与清理用例直接跑 git）；
   `tests/worktree-route.test.mjs` / `tests/worktree-config.test.mjs` 覆盖路由与配置归一化。
-- `tests/host-apply.test.mjs` 钉住 `apply` 注册五个工具、卸载后注销，以及检出消失时退出
-  worktree 模式（主检出没了降级为「只有附加检出」并留提示，附加检出消失只摘记录）、归档后
-  清理检出的接线（假 `tools.register`
-  走 `tests/host-schema.mjs` 的 output schema 门禁）。
+- `tests/session-read.test.mjs` 钉住工具定义与 output schema 门禁、参数校验与边界
+  （`limit` 1/200、`timeout_ms` 1000/600000）、省略 `mode` / `limit` 取配置默认与坏值回落
+  `body` / 20、未知会话映射与串会话拒绝、其它错误透传、`body` / `full` 内容差异（思考、
+  原始参数、结果文本、description 与三种工具状态、附件/未知块与安全 JSON 有界）、条数口径
+  （正文模式工具结果不计条、完整模式单独计条、切片不算截断）、单条 8000 与总量 50000
+  截断、等待语义（冷/idle/running、`turn/end` 延时复查、排队下一轮、超时返回且清理订阅、
+  `signal` 中止、目标被销毁提前结束、无可选 disposed 订阅时仍能收尾）与
+  `last_assistant_text` 口径。
+- `tests/subagent-create.test.mjs` 钉住参数校验与互斥（`provider` / `model` 成对、
+  `reasoning_effort`、`identity` / `identity_mode`、`name` 与 `lead`、未知字段）、调用方
+  会话（`MISSING_AGENT`）、`exec.agent` 原样作 `parent` 与 `signal` 透传、全未设置默认值、
+  空白 `config` 视同未传、未知具名配置报错并列出名称、具名配置覆盖工具参数并逐项记
+  `ignored`（含身份对象序列化、route 无思考等级写「未设置」）、身份解析（config / tool /
+  fallback 与 `injected`）、`subagents` 服务与 `spawn` 后端缺失、`agentPreset` /
+  `agentPresets` 与 `agentOptions` / `llm` 预检、深度能力 `depthLimit`、档位指派成功与
+  `workspaceInstructionsOff` 关掉注入、显式 `inject=false` 与显式 `true` 叠加档位、指派
+   抛错/缺失/版本不匹配降级进 `ignored`（父会话回退指派失败同样记录）、无显式档位回退父会话、
+  路径的 `startActivation` 入参 / 先登记后启动 / 名称回填 / 不 await `result`、名称回退与
+  `label`、启动或写登记失败时的 `forgetSession` + 档位 `release` 回滚与错误包装。
+- `tests/subagent-context.test.mjs` 钉住闸门只剔 `agent-instructions` 与
+  `workspace-sidebar-instructions` 两种来源、身份上下文文本（custom 原文 / auto 模板 /
+  none 空串）与使用说明文本；`tests/subagent-config.test.mjs` 钉住配置归一化/保存校验、
+  身份模板、会话登记归一化与有界淘汰、选项归一化；`tests/subagent-options.test.mjs`
+  钉住快照选项三类独立降级；`tests/subagent-routes.test.mjs` 钉住快照带 `version` /
+  `subagents` / 选项降级原因与 `action: 'subagents'` 的 400/成功回包；
+  `tests/subagent-integration.test.mjs` 钉住 `apply` 注册两个子代理上下文（`required`、
+  紧跟 `SUBAGENT_DELEGATION`）、闸门只为登记且 `injectAgentsMd === false` 的子代理注册
+  （过滤两种来源、dispose 撤销、resume 重注册）、`session_read` 与 `subagent_create` 经
+  Host 注册并可执行（含配置覆盖、档位指派与落盘）；`tests/runtime-subagents.test.mjs`
+  钉住 `saveSubagents` 落盘/非法不覆盖、会话登记立即落盘/`forget`/`setName`/跨实例可见/
+  有界上限与 v4 归一化；`tests/messaging.test.mjs` 钉住限流归一化、表单脏检查与滑动窗口，
+  `tests/config-page-model.test.mjs` 钉住草稿派生（含 `readMode` / `readLimit` 与子代理段）、
+  脏判定与四页签保存载荷。
+- `tests/host-apply.test.mjs` 钉住 `apply` 注册七个工具（`session_create` / `session_list` /
+  `session_read` / `session_recall` / `session_send` / `session_worktree` /
+  `subagent_create`）、卸载后一并注销、同时注册新路由 `/workspace-mods/api/profiles` 与
+  旧路径过渡别名，以及检出消失时退出 worktree 模式（主检出没了降级为「只有附加检出」并留
+  提示，附加检出消失只摘记录）、归档后清理检出的接线（假 `tools.register` 走
+  `tests/host-schema.mjs` 的 output schema 门禁）。
 - 真机核对（安装后）：
   - `session_recall` 用 `current` 与一个已结束会话各调一次，看首行声明、`source` /
     `workspace` 头部与未知 id 的报错；
@@ -439,6 +780,26 @@ DSH）。五个工具的 `description` 与参数说明都按它写；改任何�
     `@` 补全里。对另一个**运行中**的会话调用应报 `WORKTREE_TARGET_BUSY`；`action=exit` 后
     cwd 回源目录、chip 消失；同名再 `enter` 切回同一检出。同一分支在超深路径仓库里进入失败时，
     回执应是一段摘要（含 `Filename too long` 与计数），且池里不留半成品检出。
+  - `session_read`（**待真机核对，未实测**）：在会话 A 里对会话 B 调用两次——普通读
+    （`body`，确认只返回正文与 `[工具调用]` 摘要行、`status` / `truncated` 正确）和
+    `mode: 'full'`（确认思考、原始工具参数、工具结果单独成条）；对正在跑一轮的 B 传
+    `wait: true`，确认等到该轮结束才返回且 `waited: true`；让 B 队列里排一条消息再试，
+    确认等到下一轮结束才返回；把 `timeout_ms` 设小、目标长跑，确认超时返回已有消息、
+    `timed_out: true` 且 `status` 仍为 `running`；读不存在的 id 应报
+    `SESSION_READ_SESSION_NOT_FOUND`；在配置页「会话与消息」把默认模式改成 `full`、默认
+    条数改成 5 后不传 `mode` / `limit` 调用，确认回执 `mode: 'full'` 且条数按新默认；
+    读一个子代理会话与一个已归档会话确认都能读到；读一条带运行时上下文/注入消息的会话，
+    确认这些内容以 `user` 条目出现（不按来源过滤）。
+  - `subagent_create`（**待真机核对，未实测**）：在会话里让模型调用 `subagent_create`
+    （只带 `prompt`），确认回执有 `session_id` / `name` / `effective` 与 `ignored: []`，
+    父会话立即继续、完成通知随后自动回到父会话；对返回的 `session_id` 调 `session_read`
+    能读到进度，调 `session_list` 看不到该子代理；在配置页「子代理」页签建一个具名配置
+    （预设/路由/`injectAgentsMd: false`/档位/自定义身份）后以 `config` 创建并同时传冲突
+    工具参数，确认工具参数被忽略并逐项出现在 `ignored`、回执 `config_name` 等一致；配置
+    `injectAgentsMd: false` 或档位 `workspaceInstructionsOff` 时确认子代理上下文里没有
+    工作区 AGENTS.md 与附加目录指令、`effective.agents_md_injected: false`；检查子代理
+    会话首个请求的上下文里有创建时登记的身份说明与使用说明；传非法 `name`（如 `Lead`、
+    含大写）应报 `SUBAGENT_CREATE_INVALID_ARGS`。
   - 对话框（「Git 工作树…」/ hero「工作树」/ 会话顶部 chip 任一入口）：每行显示 `当前分支`
     与 `工作树`（已检出的目录显示检出分支，未检出写「未创建」；不显示完整路径），右侧角色
     标签为 `当前工作目录 / 附加检出 / 可创建工作树 / 非 Git 仓库`；已有工作树的行没有勾选框；
