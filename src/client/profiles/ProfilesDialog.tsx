@@ -23,12 +23,16 @@
  */
 import { useEffect, useState } from 'react'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { WorkspaceExtraView, WorkspaceProfileView } from './api.ts'
+import type { WorkspaceProfileView } from './api.ts'
 import { bindProfileSession, clearEditRequest, closeProfiles, runProfileMutation, useProfilesUi, type ProfilesUiState } from './ui.ts'
 import { useUnbinding } from './unbinding.ts'
 import { profileContainsPath, samePath } from './paths.ts'
 import type { FilterSelectOption } from '../ui/filter-select.ts'
 import { FilterSelect } from '../ui/FilterSelect.tsx'
+import {
+  aliasOfPath, buildSavePayload, choiceLabel, draftHasDirectory, draftOf, extrasSummary, newDraft, removeDraftDir,
+  type Draft, type DraftDir, type ProfilesDialogWorkspace,
+} from './profiles-dialog-model.ts'
 import css from './ProfilesDialog.module.css'
 
 /**
@@ -79,28 +83,7 @@ const cls = {
   formFooter: css.profilesFormFooter,
 }
 
-/** 编辑器里的一行目录：别名 + 路径。默认主目录只是被标记的那一行。 */
-interface DraftDir {
-  alias: string
-  path: string
-}
-
-/** 编辑器的草稿：新建时没有 id，编辑时带回原 id。 */
-interface Draft {
-  id?: string
-  name: string
-  dirs: DraftDir[]
-  /** 默认主目录在 `dirs` 里的下标。 */
-  main: number
-}
-
-/** 目录下拉的来源：侧栏已有的工作区（用户在那里看得见的就是这份列表）。 */
-export interface ProfilesDialogWorkspace {
-  /** 绝对目录路径——写进配置的值。 */
-  readonly path: string
-  /** 工作区标题；默认就是目录名，重命名过才带额外信息。 */
-  readonly title: string
-}
+export type { ProfilesDialogWorkspace }
 
 /** 对话框 props。 */
 interface ProfilesDialogProps {
@@ -112,37 +95,6 @@ interface ProfilesDialogProps {
   readonly sessionWorkspace: ProfilesDialogWorkspace | null
   /** 会话 id → 展示标题：保存冲突的二次确认要按标题列出会被解绑的会话。 */
   readonly sessionTitleOf: (sessionId: string) => string
-}
-
-const EMPTY_DRAFT: Draft = { name: '', dirs: [{ alias: '', path: '' }], main: 0 }
-
-function draftOf(profile: WorkspaceProfileView): Draft {
-  return {
-    id: profile.id,
-    name: profile.name,
-    dirs: [{ alias: profile.rootAlias, path: profile.root }, ...profile.extras.map(extra => ({ ...extra }))],
-    main: 0,
-  }
-}
-
-/** 下拉项文案：标题通常就是目录名（与路径尾段重复），只有重命名过才并排显示。 */
-function choiceLabel(workspace: ProfilesDialogWorkspace): string {
-  const title = workspace.title.trim()
-  if (title === '') return workspace.path
-  return workspace.path.toLowerCase().endsWith(title.toLowerCase())
-    ? workspace.path
-    : `${title} — ${workspace.path}`
-}
-
-/**
- * 从目录路径推一个默认别名。Host 要求别名非空且不含空白与路径分隔符（它进的是提示
- * 文本，模型按 `别名 → 路径` 读），所以挑目录尾段并把空白换成 `-`；用户填过的不动。
- * @param path - 选中的目录。
- * @returns 可作为别名的字符串（可能为空，例如路径只有盘符）。
- */
-function aliasOfPath(path: string): string {
-  const segments = path.split(/[\\/]+/).filter(segment => segment !== '')
-  return (segments[segments.length - 1] ?? '').replace(/\s+/g, '-').replace(/[\\/:]/g, '-')
 }
 
 /**
@@ -191,12 +143,6 @@ function DirectorySelect({ value, workspaces, label, exclude, onChange, classNam
       onChange={onChange}
     />
   )
-}
-
-/** 一份配置的附加目录摘要（别名列表；完整路径在悬浮提示里）。 */
-function extrasSummary(profile: WorkspaceProfileView): string {
-  if (profile.extras.length === 0) return '无附加目录'
-  return profile.extras.map(extra => extra.alias).join('、')
 }
 
 /** 一份配置的目录集合是否包含这条路径（与 Host 的 `profileContainsDirectory` 同口径）。 */
@@ -257,26 +203,12 @@ function OpenProfilesDialog({ workspaces, onStartSession, sessionWorkspace, sess
   const save = async (acknowledgeUnbind = false): Promise<void> => {
     if (draft === null) return
     // 从会话进入时：新建/编辑后的目录表必须仍包含该会话的工作区，否则绑定立刻失效。
-    if (anchorPath !== null && !draft.dirs.some(dir => dir.path !== '' && samePath(dir.path, anchorPath))) {
+    if (anchorPath !== null && !draftHasDirectory(draft, anchorPath)) {
       setLocalError(`工作组必须包含此会话的工作区：${anchorLabel}`)
       return
     }
-    const main = draft.dirs[draft.main] ?? draft.dirs[0] ?? { alias: '', path: '' }
-    const extras: WorkspaceExtraView[] = draft.dirs
-      .filter((_, index) => index !== draft.main)
-      .map(dir => ({ alias: dir.alias, path: dir.path }))
     const unboundCount = pendingUnbind?.length ?? 0
-    const result = await runProfileMutation({
-      action: 'save',
-      acknowledgeUnbind,
-      profile: {
-        ...(draft.id === undefined ? {} : { id: draft.id }),
-        name: draft.name,
-        root: main.path,
-        rootAlias: main.alias,
-        extras,
-      },
-    })
+    const result = await runProfileMutation(buildSavePayload(draft, acknowledgeUnbind))
     if (result.error === null) {
       setDraft(null)
       setLocalError(null)
@@ -337,16 +269,8 @@ function OpenProfilesDialog({ workspaces, onStartSession, sessionWorkspace, sess
     })
   }
 
-  /** 移除默认主目录时由同位的下一行（或新的末行）接手标记。 */
   const removeDir = (index: number): void => {
-    changeDraft(current => {
-      if (current === null || current.dirs.length <= 1) return current
-      const dirs = current.dirs.filter((_, position) => position !== index)
-      const main = current.main === index
-        ? Math.min(index, dirs.length - 1)
-        : current.main > index ? current.main - 1 : current.main
-      return { ...current, dirs, main }
-    })
+    changeDraft(current => current === null ? current : removeDraftDir(current, index))
   }
 
   const shownError = localError ?? error
@@ -483,9 +407,7 @@ function OpenProfilesDialog({ workspaces, onStartSession, sessionWorkspace, sess
                 size="sm"
                 onClick={() => {
                   // 从会话进入时预填该会话的工作区，省得再从下拉里找一遍。
-                  setDraft(anchorPath === null
-                    ? { ...EMPTY_DRAFT, dirs: [{ alias: '', path: '' }] }
-                    : { name: '', dirs: [{ alias: aliasOfPath(anchorPath), path: anchorPath }], main: 0 })
+                  setDraft(newDraft(anchorPath))
                   setLocalError(null)
                   setNotice(null)
                   setPendingUnbind(null)
