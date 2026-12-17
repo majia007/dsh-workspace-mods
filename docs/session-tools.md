@@ -2,7 +2,7 @@
 
 范围：`src/host/recall/`、`src/host/session-list.ts`、`src/host/session-send.ts`、
 `src/host/send-limiter.ts`、`src/host/session-create.ts`、`src/host/session-worktree.ts`、
-`src/host/worktree.ts`、`src/host/tool-errors.ts`、`scripts/read-session.mjs`、
+`src/host/worktree.ts`（实现按职责拆在 `src/host/worktree/`）、`src/host/tool-errors.ts`、`scripts/read-session.mjs`、
 `tests/{recall,session-list,session-send,session-create,worktree,worktree-route,worktree-config}.test.mjs`。
 全局约定、构建、装载与热重载见 `../AGENTS.md`；工作组绑定规则见 `workgroups.md`；限流
 配置与表单见 `display-config.md`。

@@ -60,7 +60,7 @@ DSH 的工作区是一目录一记录（`packages/workspace/workspace/src/types.
 | `src/host/profiles.ts` | 配置纯逻辑：类型（`SessionBinding` = `{ profileId, mainDir? }`；`root`/`rootAlias`/`extras`）、`insideDirectory`/`profileDirectories`/`profileContainsDirectory`、`resolveProfile`（只认绑定）、校验/归一化（v3 兼读 v2 字符串绑定与 v1）、upsert/remove/bind（带可选 `mainDir`；无文件与 cordis 依赖，单测直读） |
 | `src/host/state-store.ts` | 落盘：`$DSH_HOME/workspace-sidebar.json`、读入归一化、临时文件 + rename、防抖、卸载冲刷 |
 | `src/host/prompt.ts` | 注入文本：上下文名/order 常量与 `renderProfileContext(profile, cwd)`（别名表覆盖全部目录、标出当前工作目录；解析纪律只约束工作目录之外的目录） |
-| `src/host/instructions.ts` | 附加目录指令补充：触碰记账、按附加目录各自的项目根发现、目录内去重、按本次下发批次做预算裁剪（与宿主同一取舍、整条消息过预算、标记只发一次）、按当前上下文可见性记账（压缩后补发）、变化/移除对账、从 loader 读宿主预算（`readHostInstructionBudget`） |
+| `src/host/instructions.ts` | 附加目录指令补充（实现拆在 `src/host/instructions/`：文件发现/预算、`read` 窗口判据、可见上下文、状态机、触碰工具与宿主预算）：触碰记账、按附加目录各自的项目根发现、目录内去重、按本次下发批次做预算裁剪（与宿主同一取舍、整条消息过预算、标记只发一次）、按当前上下文可见性记账（压缩后补发）、变化/移除对账、从 loader 读宿主预算（`readHostInstructionBudget`） |
 | `src/host/runtime.ts` | 绑定解析与可写根：`mainDirOf`/`mainDirsForSnapshot` 只读回落；同组幂等、允许改绑到包含工作区的另一组；工作组编辑冲突须确认。按会话渲染上下文和登记/撤销可写根，对外提供 `directoriesFor`/`onChange` |
 | `src/host/routes.ts` | 一条 `exact` 路由（GET 快照 / POST 动作）+ 栅栏 + `application/json` 校验；快照把绑定拆成 `sessions`（profileId 表）与 `mainDirs`（有效主目录表）；`bind` 接受可选 `mainDir`，`profileId: null` 即解绑；冲突 → 409 + `conflicts` |
 | `src/client/profiles/api.ts` | 两条 HTTP 调用与快照类型（含 `mainDirs`）；`ProfilesRequestError` 携带 `conflicts` |
@@ -74,9 +74,9 @@ DSH 的工作区是一目录一记录（`packages/workspace/workspace/src/types.
 | `src/client/profiles/workspace-adopt.ts` + `adopt.ts` | 包装 `uiWorkspace.openWorkspace`，按实际调用方和原会话过滤；`beforeOpen` 内同步认领、绑定入队、透传宿主回调和异常 |
 | `src/client/profiles/unbinding.ts` | 同一会话的在途解绑意图：各视图共享忙态，旧请求不能提前清掉下一次标记 |
 | `src/client/profiles/main-dir.ts` + `MainDirChip.tsx` + `MainDirChip.module.css` | 会话顶部的只读主目录 chip：`mainDirView` 从快照的 `mainDirs` 取名（别名反查失败退路径末段），只在绑定会话渲染；样式独立（`dsws-mainDirChip*`），注册在 `conversation.session.header.utilities`（order 39） |
-| `src/client/profiles/ProfilesDialog.tsx` | 对话框：会话模式筛选/已归属只留解除/新建预填/冲突二次确认；列表、目录编辑器、会话归属行；样式在 `ProfilesDialog.module.css` |
+| `src/client/profiles/ProfilesDialog.tsx` + `profiles-dialog-model.ts` | 对话框：会话模式筛选/已归属只留解除/新建预填/冲突二次确认；列表、目录编辑器、会话归属行；样式在 `ProfilesDialog.module.css`。纯草稿模型（建草稿、目录增删、保存载荷）在 `profiles-dialog-model.ts`，供 `tests/profiles-dialog.test.mjs` 直读 |
 | `src/client/ui/FilterSelect.tsx` + `FilterSelect.module.css` + `filter-select.ts` | 带关键词筛选的单选下拉（公共组件）：触发器 + portal 到 `document.body` 的浮层（宿主 `MenuSurface` 当卡片）、关键词筛选、combobox 键盘走位；`filter-select.ts` 是筛选项/高亮走位/浮层定位的纯函数（`tests/filter-select.test.mjs` 直读） |
-| `src/client/profiles/WorktreeChip.tsx` + `WorktreeDialog.tsx` + `WorktreeMenuEntry.tsx` + `worktree-ui.ts` | worktree 三个入口与共用对话框：chip 读快照的 `worktrees` 段、hero 按钮、菜单条目；对话框按会话读 `worktree-info`、建/迁回走 `worktree` 动作；状态在模块单例里（不乐观更新）。样式 `WorktreeChip.module.css` / `WorktreeDialog.module.css` |
+| `src/client/profiles/WorktreeChip.tsx` + `WorktreeDialog.tsx` + `WorktreeMenuEntry.tsx` + `worktree-ui.ts` + `worktree-dialog-model.ts` | worktree 三个入口与共用对话框：chip 读快照的 `worktrees` 段、hero 按钮、菜单条目；对话框按会话读 `worktree-info`、建/迁回走 `worktree` 动作；状态在模块单例里（不乐观更新）。纯展示模型（目录分组、展示名、动态提示与主按钮文案）在 `worktree-dialog-model.ts`，供 `tests/worktree-dialog.test.mjs` 直读。样式 `WorktreeChip.module.css` / `WorktreeDialog.module.css` |
 | `src/client/profiles/SessionMenuEntry.tsx` | 会话行菜单条目（`MenuItemButton` + 双文件夹图标），把 sessionId 与标题交给对话框 |
 | `src/host/archive.ts` + `src/client/archive/` | 快速归档（工作区行/工作组行共用的批量归档）：判定在客户端、执行在 Host，机制见 `quick-archive.md` |
 | `src/host/reference-index.ts` | 工作组的目录遍历 / 列举 / 排序：绝对路径 + `/` 分隔，跳过排除目录与符号链接，排序语言对齐宿主 `file-reference-local/search`（不 import 那份包，子路径导出已移除） |
@@ -86,6 +86,7 @@ DSH 的工作区是一目录一记录（`packages/workspace/workspace/src/types.
 | `tests/host-instructions.test.mjs` | 附加目录指令：首次触碰才发现、与工作目录有包含关系时跳过、按附加目录自己的项目根发现、预算（先省略宽泛 / 只剩最具体才截断 / 截在字符边界 / 只剩标记 / 不限制 / 禁用、只随结果变化下发一次、省略的下次补发、变更文件被省略不报移除）、压缩后按可见性补发、白空白改动不重发、整份读过同一份内容不注入（长行截断与字节/行数上限前段按已读内容匹配；显式 limit/offset、前段变化、未读尾部增删行、读完又改照常注入；压缩后照常注入）、读不到会话面时退回记账、相对路径解析、变更与删除通知、loader 预算读取 |
 | `tests/reference-completion.test.mjs` | `@` 补全包装：空/模糊/绝对/相对查询、越界目录不放行、失败隔离、取消不记诊断、还原与重复安装、按范围共享缓存与作废（作废先答旧值、后台重建，同范围多会话共享一棵）、不重复收录工作目录、合并后统一截取、各目录配额、排除目录、候选上限与缓存淘汰，以及 `runtime.completionRoots` 的口径 |
 | `tests/profiles-paths.test.mjs` | 客户端路径比较与「包含」判定（尾分隔符/大小写/分隔符归一） |
+| `tests/profiles-dialog.test.mjs` + `tests/worktree-dialog.test.mjs` | 对话框纯模型：草稿构造/目录增删/默认主目录调整/保存载荷，工作树目录分组/展示名/摘要/动态提示与主按钮文案 |
 | `tests/fork-inherit.test.mjs` | 分叉继承：包装与透传、还原只撤自己的、父会话未归属不写、已有归属不重写、绑定失败（返回错误或直接抛）撤回认领、认领表幂等、主目录随父会话复制 |
 | `tests/start-inherit.test.mjs` | 新会话继承：判定口径（显式工作区/草稿初始化/无归属透传、`initializeDraft` 同判定直测）、落点为当前会话主目录（缺省默认主目录）、主目录补建、补建失败回退原调用、openWorkspace 失败不回退、绑定失败撤认领、还原与 live 标记、选择键只读解析 |
 | `tests/binding-settle.test.mjs` | 跨页面绑定自愈的判定：新出现的未绑定会话被取出、已绑定跳过、每个会话最多重试两次、输入顺序保持、记账不因重复输入漏项 |
