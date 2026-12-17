@@ -144,17 +144,17 @@ face.apply(ctx)
 assert.deepEqual(injectedSlots, [
   'sidebar.workspaces.session.menu.item',
   'sidebar.workspaces.session.menu.item',
-  'conversation.session.header.utilities',
+  'conversation.session.header.actions',
   'conversation.session.header.utilities',
   'conversation.hero.options',
   'sidebar.panellist',
   'main',
   'contextMenu.icon',
   'conversation.hero.options',
-], '会话行菜单（归属 + worktree）、会话顶部主目录标记与 worktree 标记、侧栏全局面板入口与 main 配置页、菜单图标与 hero 入口必须挂到宿主槽位')
-// 两个槽各有两条：只数 inject 次数会漏掉注册错组件、顺序反了、会话 id 丢失等问题。
+], '会话行菜单（归属 + worktree）、会话头主目录标记（actions）与 worktree 标记（utilities）、侧栏全局面板入口与 main 配置页、菜单图标与 hero 入口必须挂到宿主槽位')
+// 每个 id 只注册一次：只数 inject 次数会漏掉注册错组件、顺序反了、会话 id 丢失等问题。
 for (const [name, id, order, component] of [
-  ['conversation.session.header.utilities', 'workspace-sidebar:main-dir', 39, 'MainDirChip'],
+  ['conversation.session.header.actions', 'workspace-sidebar:main-dir', -20, 'MainDirChip'],
   ['conversation.session.header.utilities', 'workspace-sidebar:worktree', 40, 'WorktreeHeaderChip'],
   ['conversation.hero.options', 'workspace-sidebar', 11, 'HeroWorkgroupChip'],
   ['conversation.hero.options', 'workspace-sidebar:worktree', 12, 'WorktreeHeroButton'],

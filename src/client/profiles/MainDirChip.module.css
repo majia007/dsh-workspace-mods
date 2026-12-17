@@ -7,7 +7,7 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
-  /* 宿主右侧工具区不收缩；窄屏时让别名在标题行四分之一宽处省略。 */
+  /* 宿主头部动作区不收缩；窄屏时让别名在标题行四分之一宽处省略。 */
   max-width: min(100%, 200px, 25cqi);
   min-height: 28px;
   padding: 0 8px;

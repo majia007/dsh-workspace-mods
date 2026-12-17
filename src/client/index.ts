@@ -441,11 +441,12 @@ export function apply(ctx: Context): void {
     WorktreeMenuEntry as never,
   ))
   // 主目录只认当前槽的会话，不能在嵌入视图里借用主视图或另一标签页的归属。
-  ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register(
+  // 放标题右侧的动作区、取最左的 order（宿主「模式」静态标签是 -10），不占行尾工具区。
+  ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register(
     {
-      name: 'conversation.session.header.utilities',
+      name: 'conversation.session.header.actions',
       id: 'workspace-sidebar:main-dir',
-      order: 39,
+      order: -20,
       inject: (sessionId: unknown) => ({ sessionId: sessionIdFrom(sessionId) }),
     },
     MainDirChip as never,
