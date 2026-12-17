@@ -1,5 +1,5 @@
 /**
- * subagent_create 的单测：参数校验、具名配置优先级与 ignored、能力预检、档位指派与回滚、
+ * session_spawn 的单测：参数校验、具名配置优先级与 ignored、能力预检、档位指派与回滚、
  * startActivation 入参、名称回填与输出 schema 门禁。
  *
  * 假 host / 假服务只证明「在期望时机调了期望服务」；真实 subagents / sessionContextProfiles
@@ -188,8 +188,8 @@ async function rejectsWith(promise, code, pattern) {
 
 test('工具注册面通过宿主 output schema 门禁，描述首句与参数说明符合规范', () => {
   const { tool } = makeHost()
-  assert.equal(tool.name, 'subagent_create')
-  assertHostOutputSchema(tool.output?.schema, 'subagent_create')
+  assert.equal(tool.name, 'session_spawn')
+  assertHostOutputSchema(tool.output?.schema, 'session_spawn')
   assert.equal(tool.isConcurrencySafe(), false)
   assert.match(tool.description, /^按具名配置或默认值创建一个本地子代理并向它发出任务，立即返回会话 id 与生效值。/)
   assert.match(tool.description, /完成通知/)
@@ -264,7 +264,7 @@ test('参数校验：缺/空 prompt、未知字段、类型错误、路由与身
   ]
   for (const [args, pattern] of cases) {
     const { tool, calls } = makeHost()
-    await rejectsWith(tool.execute(args, exec()), 'SUBAGENT_CREATE_INVALID_ARGS', pattern)
+    await rejectsWith(tool.execute(args, exec()), 'SESSION_SPAWN_INVALID_ARGS', pattern)
     assert.deepEqual(calls.gets, [], `参数错误不应取宿主服务：${JSON.stringify(args)}`)
     assert.deepEqual(calls.configReads, [], `参数错误不应读配置：${JSON.stringify(args)}`)
     assert.deepEqual(calls.remember, [])
@@ -277,7 +277,7 @@ test('调用方必须有 session.id（缺 agent / 缺 id / 非字符串 id 都�
   for (const agent of cases) {
     const { tool, calls } = makeHost()
     const execution = agent === undefined ? undefined : { agent }
-    await rejectsWith(tool.execute({ prompt: '任务' }, execution), 'SUBAGENT_CREATE_MISSING_AGENT')
+    await rejectsWith(tool.execute({ prompt: '任务' }, execution), 'SESSION_SPAWN_MISSING_AGENT')
     assert.deepEqual(calls.remember, [])
     assert.deepEqual(calls.starts, [])
   }
@@ -354,7 +354,7 @@ test('未知具名配置报 UNKNOWN_CONFIG，消息列出现有名称或「（�
     const { tool, calls } = makeHost({ config: baseConfig({ items: [{ name: 'reviewer' }, { name: 'coder' }] }) })
     await rejectsWith(
       tool.execute({ config: 'missing', prompt: '任务' }, exec()),
-      'SUBAGENT_CREATE_UNKNOWN_CONFIG',
+      'SESSION_SPAWN_UNKNOWN_CONFIG',
       /missing.*reviewer.*coder/,
     )
     assert.deepEqual(calls.starts, [])
@@ -364,7 +364,7 @@ test('未知具名配置报 UNKNOWN_CONFIG，消息列出现有名称或「（�
     const { tool, calls } = makeHost()
     await rejectsWith(
       tool.execute({ config: 'missing', prompt: '任务' }, exec()),
-      'SUBAGENT_CREATE_UNKNOWN_CONFIG',
+      'SESSION_SPAWN_UNKNOWN_CONFIG',
       /（无）/,
     )
     assert.deepEqual(calls.starts, [])
@@ -612,7 +612,7 @@ test('subagents 服务缺失或接口不完整报 UNAVAILABLE，不登记不启�
   ]
   for (const variant of variants) {
     const { tool, calls } = makeHost(variant)
-    await rejectsWith(tool.execute({ prompt: '任务' }, exec()), 'SUBAGENT_CREATE_UNAVAILABLE')
+    await rejectsWith(tool.execute({ prompt: '任务' }, exec()), 'SESSION_SPAWN_UNAVAILABLE')
     assert.deepEqual(calls.remember, [])
     assert.deepEqual(calls.starts, [])
   }
@@ -622,7 +622,7 @@ test('spawn 后端未注册报 PROVIDER_UNAVAILABLE，消息说明 spawn 未注�
   const { tool, calls } = makeHost({ missingProvider: true })
   await rejectsWith(
     tool.execute({ prompt: '任务' }, exec()),
-    'SUBAGENT_CREATE_PROVIDER_UNAVAILABLE',
+    'SESSION_SPAWN_PROVIDER_UNAVAILABLE',
     /spawn.*未注册|未注册.*spawn/,
   )
   assert.deepEqual(calls.providerLookups, ['spawn'])
@@ -633,7 +633,7 @@ test('spawn 后端未注册报 PROVIDER_UNAVAILABLE，消息说明 spawn 未注�
 test('显式预设预检：后端能力缺失报 UNSUPPORTED；agentPresets 缺失或不可读报 PRESET_UNAVAILABLE；预检先于档位', async () => {
   {
     const { tool, calls } = makeHost({ capabilities: { agentPreset: false } })
-    await rejectsWith(tool.execute({ prompt: '任务', agent_preset: 'lean' }, exec()), 'SUBAGENT_CREATE_UNSUPPORTED', /预设|agentPreset/)
+    await rejectsWith(tool.execute({ prompt: '任务', agent_preset: 'lean' }, exec()), 'SESSION_SPAWN_UNSUPPORTED', /预设|agentPreset/)
     assert.deepEqual(calls.remember, [])
     assert.deepEqual(calls.starts, [])
   }
@@ -647,7 +647,7 @@ test('显式预设预检：后端能力缺失报 UNSUPPORTED；agentPresets 缺�
     })
     await rejectsWith(
       tool.execute({ config: 'reviewer', prompt: '任务', context_profile: 'p-default' }, exec()),
-      'SUBAGENT_CREATE_UNSUPPORTED',
+      'SESSION_SPAWN_UNSUPPORTED',
       /预设|agentPreset/,
     )
     assert.deepEqual(profile.calls.assign, [])
@@ -656,13 +656,13 @@ test('显式预设预检：后端能力缺失报 UNSUPPORTED；agentPresets 缺�
   }
   {
     const { tool, calls } = makeHost({ services: { agentPresets: undefined } })
-    await rejectsWith(tool.execute({ prompt: '任务', agent_preset: 'lean' }, exec()), 'SUBAGENT_CREATE_PRESET_UNAVAILABLE', /agentPresets/)
+    await rejectsWith(tool.execute({ prompt: '任务', agent_preset: 'lean' }, exec()), 'SESSION_SPAWN_PRESET_UNAVAILABLE', /agentPresets/)
     assert.deepEqual(calls.remember, [])
     assert.deepEqual(calls.starts, [])
   }
   {
     const { tool, calls } = makeHost({ getErrors: { agentPresets: new Error('presets down') } })
-    await rejectsWith(tool.execute({ prompt: '任务', agent_preset: 'lean' }, exec()), 'SUBAGENT_CREATE_PRESET_UNAVAILABLE')
+    await rejectsWith(tool.execute({ prompt: '任务', agent_preset: 'lean' }, exec()), 'SESSION_SPAWN_PRESET_UNAVAILABLE')
     assert.deepEqual(calls.starts, [])
   }
 })
@@ -670,19 +670,19 @@ test('显式预设预检：后端能力缺失报 UNSUPPORTED；agentPresets 缺�
 test('显式路由预检：后端能力缺失报 UNSUPPORTED；llm 缺失或不可读报 MODEL_UNAVAILABLE', async () => {
   {
     const { tool, calls } = makeHost({ capabilities: { agentOptions: false } })
-    await rejectsWith(tool.execute({ prompt: '任务', provider: 'p', model: 'm' }, exec()), 'SUBAGENT_CREATE_UNSUPPORTED', /agentOptions/)
+    await rejectsWith(tool.execute({ prompt: '任务', provider: 'p', model: 'm' }, exec()), 'SESSION_SPAWN_UNSUPPORTED', /agentOptions/)
     assert.deepEqual(calls.remember, [])
     assert.deepEqual(calls.starts, [])
   }
   {
     const { tool, calls } = makeHost({ services: { llm: undefined } })
-    await rejectsWith(tool.execute({ prompt: '任务', provider: 'p', model: 'm' }, exec()), 'SUBAGENT_CREATE_MODEL_UNAVAILABLE', /llm|模型/)
+    await rejectsWith(tool.execute({ prompt: '任务', provider: 'p', model: 'm' }, exec()), 'SESSION_SPAWN_MODEL_UNAVAILABLE', /llm|模型/)
     assert.deepEqual(calls.remember, [])
     assert.deepEqual(calls.starts, [])
   }
   {
     const { tool, calls } = makeHost({ getErrors: { llm: new Error('llm down') } })
-    await rejectsWith(tool.execute({ prompt: '任务', provider: 'p', model: 'm' }, exec()), 'SUBAGENT_CREATE_MODEL_UNAVAILABLE')
+    await rejectsWith(tool.execute({ prompt: '任务', provider: 'p', model: 'm' }, exec()), 'SESSION_SPAWN_MODEL_UNAVAILABLE')
     assert.deepEqual(calls.starts, [])
   }
 })
@@ -702,7 +702,7 @@ test('深度：resolveMaxDepth(undefined) 的数字在能力允许时传入，un
   }
   {
     const { tool, calls } = makeHost({ maxDepth: 2, capabilities: { depthLimit: false } })
-    await rejectsWith(tool.execute({ prompt: '任务' }, exec()), 'SUBAGENT_CREATE_UNSUPPORTED', /深度|depth/)
+    await rejectsWith(tool.execute({ prompt: '任务' }, exec()), 'SESSION_SPAWN_UNSUPPORTED', /深度|depth/)
     assert.deepEqual(calls.remember, [])
     assert.deepEqual(calls.starts, [])
   }
@@ -1048,7 +1048,7 @@ test('启动失败：forgetSession 回滚登记、释放已指派档位、保留
     const { tool, calls } = makeHost({ startError: hostError })
     await rejectsWith(
       tool.execute({ prompt: '任务', name: 'reviewer' }, exec()),
-      'SUBAGENT_CREATE_FAILED',
+      'SESSION_SPAWN_FAILED',
       /^创建子代理失败：spawn capacity exhausted.*ACTIVATION_LIMIT_REACHED/,
     )
     assert.equal(calls.remember.length, 1)
@@ -1063,7 +1063,7 @@ test('启动失败：forgetSession 回滚登记、释放已指派档位、保留
     const { tool, calls } = makeHost({ order, profileService: profile.service, startError: hostError })
     await rejectsWith(
       tool.execute({ prompt: '任务', context_profile: 'p-off' }, exec()),
-      'SUBAGENT_CREATE_FAILED',
+      'SESSION_SPAWN_FAILED',
       /provider disappeared.*PROVIDER_CHANGED/,
     )
     const childId = calls.remember[0].sessionId
@@ -1083,7 +1083,7 @@ test('启动失败且档位释放也失败：原创建错误与错误码仍是�
   const { tool, calls } = makeHost({ profileService: profile.service, startError: hostError })
   await rejectsWith(
     tool.execute({ prompt: '任务', context_profile: 'p-off' }, exec()),
-    'SUBAGENT_CREATE_FAILED',
+    'SESSION_SPAWN_FAILED',
     /^创建子代理失败：start failed.*BOOM.*release failed/,
   )
   assert.deepEqual(profile.calls.release, [calls.remember[0].sessionId])
@@ -1095,7 +1095,7 @@ test('写登记失败：不启动子代理，释放已指派档位并按创建�
   const { tool, calls } = makeHost({ profileService: profile.service, rememberError: new Error('state write failed') })
   await rejectsWith(
     tool.execute({ prompt: '任务', context_profile: 'p-off' }, exec()),
-    'SUBAGENT_CREATE_FAILED',
+    'SESSION_SPAWN_FAILED',
     /^创建子代理失败：state write failed/,
   )
   assert.deepEqual(calls.starts, [])

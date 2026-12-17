@@ -243,7 +243,7 @@ test('AGENTS.md 闸门：只为登记且不注入的子代理按 agent 作用域
   }
 })
 
-test('接线：session_read 与 subagent_create 经 Host 注册并可执行（含子代理配置覆盖/档位指派与落盘）', async () => {
+test('接线：session_read 与 session_spawn 经 Host 注册并可执行（含子代理配置覆盖/档位指派与落盘）', async () => {
   const { home } = await makeHome()
   const previous = process.env['DSH_HOME']
   process.env['DSH_HOME'] = home
@@ -314,7 +314,7 @@ test('接线：session_read 与 subagent_create 经 Host 注册并可执行（�
     apply(ctx)
     const tools = ctx.toolsMap
     assert.deepEqual([...tools.keys()].sort(), [
-      'session_create', 'session_list', 'session_read', 'session_recall', 'session_send', 'session_worktree', 'subagent_create',
+      'session_create', 'session_list', 'session_read', 'session_recall', 'session_send', 'session_spawn', 'session_worktree',
     ])
 
     // session_read：经注册的 Host 服务读 body 模式（默认来自配置页）
@@ -329,8 +329,8 @@ test('接线：session_read 与 subagent_create 经 Host 注册并可执行（�
     assert.equal(readResult.messages[2].text, '完成')
     assert.equal(readResult.last_assistant_text, '完成')
 
-    // subagent_create：命中具名配置（preset/route/inject/档位/identity）并写登记
-    const receipt = await tools.get('subagent_create').execute(
+    // session_spawn：命中具名配置（preset/route/inject/档位/identity）并写登记
+    const receipt = await tools.get('session_spawn').execute(
       { config: '审查', prompt: '请审查这个改动', name: 'reviewer' },
       { agent: { id: 'parent-agent', session: { id: 'parent-1', header: { cwd: 'D:/app' } } }, signal: new AbortController().signal },
     )

@@ -12,7 +12,7 @@
 **限流不是配额**：会话间消息的窗口只防两个会话互相回信时的死循环。拒绝一次后等窗口滑过即恢复，
 不写会话事件，也不改变任何绑定。
 
-子代理相关的字段语义、`subagent_create`、身份说明、AGENTS.md 闸门与 scc 档位联动见
+子代理相关的字段语义、`session_spawn`、身份说明、AGENTS.md 闸门与 scc 档位联动见
 [subagent-profiles.md](subagent-profiles.md)；本文只记配置页版式、四个页签的字段与数据/接口。
 
 ## 数据与接口
@@ -189,7 +189,7 @@
 
 - 卡片「默认身份说明」：`subagents.identityFallback`（`aria-label="默认身份说明"`），选项
   「默认生成」（`auto`）/「不携带身份上下文」（`none`）；说明具名子代理的「跟随默认」使用这里的设置。
-- 卡片「具名子代理」：说明保存的是具名配置、不会创建子代理，`subagent_create` 的 `config` 参数按名称
+- 卡片「具名子代理」：说明保存的是具名配置、不会创建子代理，`session_spawn` 的 `config` 参数按名称
   引用；空列表有引导文案与「添加子代理」；每条编辑块含名称、agent 预设、模型路由（提供方/模型/思考
   等级）、注入 AGENTS.md、档位、身份说明；「删除」按钮按 `data-action="remove-subagent"` 定位。
 - 页签底部：说明 + 「工作组管理…」按钮打开现有工作组管理对话框（`openProfiles()`）。

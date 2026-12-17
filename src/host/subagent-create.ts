@@ -1,5 +1,5 @@
 /**
- * 子代理创建工具（`subagent_create`）的 Host 半边。
+ * 子代理创建工具（`session_spawn`）的 Host 半边。
  *
  * 把本插件的「具名子代理配置」接到宿主 `ctx.subagents.startActivation`：按配置 →
  * 工具参数 → 默认值的优先级解析出预设、模型路由、AGENTS.md 注入开关、档位与身份说明，
@@ -37,17 +37,17 @@ import {
   describeValue,
   parseSubagentCreateArgs,
   providedValue,
-  SUBAGENT_CREATE_TOOL_NAME,
+  SESSION_SPAWN_TOOL_NAME,
   type ParsedArgs,
 } from './subagent-create-args.ts'
 import {
-  SUBAGENT_CREATE_DESCRIPTION,
-  SUBAGENT_CREATE_OUTPUT_SCHEMA,
-  SUBAGENT_CREATE_PROPERTIES,
+  SESSION_SPAWN_DESCRIPTION,
+  SESSION_SPAWN_OUTPUT_SCHEMA,
+  SESSION_SPAWN_PROPERTIES,
 } from './subagent-create-schema.ts'
 
 /** 工具名。 */
-const TOOL_NAME = SUBAGENT_CREATE_TOOL_NAME
+const TOOL_NAME = SESSION_SPAWN_TOOL_NAME
 /** 固定使用本地 spawn 后端；外部后端不在本工具范围内。 */
 const SPAWN_PROVIDER = 'spawn'
 /** `label` 从 prompt 首行截取的最长字符数。 */
@@ -176,7 +176,7 @@ function resolveNamedConfig(config: SubagentsConfig, requested: string | undefin
       names.length === 0
         ? `具名子代理配置「${requested}」不存在；当前没有具名配置（无）`
         : `具名子代理配置「${requested}」不存在；现有配置：${names.join('、')}`,
-      'SUBAGENT_CREATE_UNKNOWN_CONFIG',
+      'SESSION_SPAWN_UNKNOWN_CONFIG',
     )
   }
   return { configName: item.name, configItem: item }
@@ -206,7 +206,7 @@ function resolveIdentity(
   return { mode: fallback === 'none' ? 'none' : 'auto', source: 'default' }
 }
 
-/** 读取 `subagents` 服务；缺失或接口不完整报 SUBAGENT_CREATE_UNAVAILABLE。 */
+/** 读取 `subagents` 服务；缺失或接口不完整报 SESSION_SPAWN_UNAVAILABLE。 */
 function subagentsServiceOf(host: SubagentCreateHost): SubagentsService {
   let raw: unknown
   try {
@@ -215,7 +215,7 @@ function subagentsServiceOf(host: SubagentCreateHost): SubagentsService {
     raw = undefined
   }
   if (typeof raw !== 'object' || raw === null) {
-    throw fail('这个 Host 不能创建子代理（subagents 服务缺失）；请确认已挂载子代理运行时', 'SUBAGENT_CREATE_UNAVAILABLE')
+    throw fail('这个 Host 不能创建子代理（subagents 服务缺失）；请确认已挂载子代理运行时', 'SESSION_SPAWN_UNAVAILABLE')
   }
   const service = raw as Partial<SubagentsService>
   if (typeof service.startActivation !== 'function'
@@ -223,13 +223,13 @@ function subagentsServiceOf(host: SubagentCreateHost): SubagentsService {
     || typeof service.resolveMaxDepth !== 'function') {
     throw fail(
       '这个 Host 不能创建子代理（subagents 服务缺少 startActivation / getProvider / resolveMaxDepth）',
-      'SUBAGENT_CREATE_UNAVAILABLE',
+      'SESSION_SPAWN_UNAVAILABLE',
     )
   }
   return raw as SubagentsService
 }
 
-/** 取固定的 spawn 后端；未注册报 SUBAGENT_CREATE_PROVIDER_UNAVAILABLE。 */
+/** 取固定的 spawn 后端；未注册报 SESSION_SPAWN_PROVIDER_UNAVAILABLE。 */
 function spawnProviderOf(service: SubagentsService): SubagentProviderLike {
   let provider: SubagentProviderLike | undefined
   try {
@@ -240,7 +240,7 @@ function spawnProviderOf(service: SubagentsService): SubagentProviderLike {
   if (typeof provider !== 'object' || provider === null) {
     throw fail(
       '子代理后端 spawn 未注册（subagents.getProvider("spawn") 无结果）；请确认 spawn 提供方已加载',
-      'SUBAGENT_CREATE_PROVIDER_UNAVAILABLE',
+      'SESSION_SPAWN_PROVIDER_UNAVAILABLE',
     )
   }
   return provider
@@ -260,7 +260,7 @@ function assertPresetSupported(
 ): void {
   if (preset === undefined) return
   if (capabilities.agentPreset !== true) {
-    throw fail('子代理后端 spawn 不支持独立 agent 预设（能力 agentPreset 不可用）', 'SUBAGENT_CREATE_UNSUPPORTED')
+    throw fail('子代理后端 spawn 不支持独立 agent 预设（能力 agentPreset 不可用）', 'SESSION_SPAWN_UNSUPPORTED')
   }
   let presets: unknown
   try {
@@ -269,7 +269,7 @@ function assertPresetSupported(
     presets = undefined
   }
   if (presets === undefined || presets === null) {
-    throw fail('agent 预设服务不可用（agentPresets 缺失）；去掉预设或启用预设服务后重试', 'SUBAGENT_CREATE_PRESET_UNAVAILABLE')
+    throw fail('agent 预设服务不可用（agentPresets 缺失）；去掉预设或启用预设服务后重试', 'SESSION_SPAWN_PRESET_UNAVAILABLE')
   }
 }
 
@@ -281,16 +281,16 @@ function assertRouteSupported(
 ): void {
   if (route === undefined) return
   if (capabilities.agentOptions !== true) {
-    throw fail('子代理后端 spawn 不支持子级模型路由（能力 agentOptions 不可用）', 'SUBAGENT_CREATE_UNSUPPORTED')
+    throw fail('子代理后端 spawn 不支持子级模型路由（能力 agentOptions 不可用）', 'SESSION_SPAWN_UNSUPPORTED')
   }
   let llm: unknown
   try {
     llm = host.get('llm')
   } catch {
-    throw fail('模型目录不可用（llm 服务不可读）；无法校验显式模型路由', 'SUBAGENT_CREATE_MODEL_UNAVAILABLE')
+    throw fail('模型目录不可用（llm 服务不可读）；无法校验显式模型路由', 'SESSION_SPAWN_MODEL_UNAVAILABLE')
   }
   if (llm === undefined || llm === null) {
-    throw fail('模型目录不可用（llm 服务缺失）；无法校验显式模型路由', 'SUBAGENT_CREATE_MODEL_UNAVAILABLE')
+    throw fail('模型目录不可用（llm 服务缺失）；无法校验显式模型路由', 'SESSION_SPAWN_MODEL_UNAVAILABLE')
   }
 }
 
@@ -301,7 +301,7 @@ function depthLimitOf(service: SubagentsService, capabilities: SubagentCapabilit
   if (capabilities.depthLimit !== true) {
     throw fail(
       `子代理后端 spawn 不支持深度限制（能力 depthLimit 不可用），但当前最大深度为 ${String(resolved)}；请调低或移除深度设置`,
-      'SUBAGENT_CREATE_UNSUPPORTED',
+      'SESSION_SPAWN_UNSUPPORTED',
     )
   }
   return resolved
@@ -607,7 +607,7 @@ async function startSubagent(
         releaseNote = `；档位释放失败：${errorMessageOf(releaseError)}`
       }
     }
-    throw fail(`创建子代理失败：${startFailureMessage(error)}${releaseNote}`, 'SUBAGENT_CREATE_FAILED')
+    throw fail(`创建子代理失败：${startFailureMessage(error)}${releaseNote}`, 'SESSION_SPAWN_FAILED')
   }
 }
 
@@ -631,7 +631,7 @@ export async function executeSubagentCreate(
   const parentAgent = exec?.agent ?? undefined
   const parentSessionId = typeof parentAgent?.session?.id === 'string' ? parentAgent.session.id : undefined
   if (parentAgent === undefined || parentAgent === null || parentSessionId === undefined) {
-    throw fail('subagent_create 需要一个调用会话（exec.agent）', 'SUBAGENT_CREATE_MISSING_AGENT')
+    throw fail('session_spawn 需要一个调用会话（exec.agent）', 'SESSION_SPAWN_MISSING_AGENT')
   }
 
   const parsed = parseSubagentCreateArgs(rawArgs)
@@ -745,22 +745,22 @@ export async function executeSubagentCreate(
 }
 
 /**
- * 构造 `subagent_create` 工具定义。
+ * 构造 `session_spawn` 工具定义。
  * @param host - 宿主面；服务与配置在执行期现取。
  * @returns 宿主 `tools.register` 接受的工具定义。
  */
 export function createSubagentCreateTool(host: SubagentCreateHost): ToolDefinition<SubagentCreateReceipt> {
   return {
     name: TOOL_NAME,
-    description: SUBAGENT_CREATE_DESCRIPTION,
+    description: SESSION_SPAWN_DESCRIPTION,
     parameters: {
       type: 'object',
       additionalProperties: false,
-      properties: SUBAGENT_CREATE_PROPERTIES,
+      properties: SESSION_SPAWN_PROPERTIES,
       required: ['prompt'],
     },
     output: {
-      schema: SUBAGENT_CREATE_OUTPUT_SCHEMA,
+      schema: SESSION_SPAWN_OUTPUT_SCHEMA,
       // 回执含生效值表与 ignored，按 JSON 原样交给模型，不另造摘要。
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },

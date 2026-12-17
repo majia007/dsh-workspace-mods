@@ -233,7 +233,7 @@ export function SubagentsPanel({ active, draft, options, dirty, saving, saveBloc
       </Card>
       <Card
         title="具名子代理"
-        description="这里保存的是具名配置，不会创建子代理；subagent_create 的 config 参数按名称引用它们。"
+        description="这里保存的是具名配置，不会创建子代理；session_spawn 的 config 参数按名称引用它们。"
       >
         {draft.items.length === 0 && (
           <p className={css.configPageEmpty}>还没有具名子代理。点「添加子代理」新建一个。</p>

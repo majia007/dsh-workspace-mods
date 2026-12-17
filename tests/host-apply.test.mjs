@@ -256,7 +256,7 @@ test('注册七个会话工具，卸载时一并注销', async () => {
   try {
     apply(ctx)
     assert.deepEqual([...registered.keys()].sort(), [
-      'session_create', 'session_list', 'session_read', 'session_recall', 'session_send', 'session_worktree', 'subagent_create',
+      'session_create', 'session_list', 'session_read', 'session_recall', 'session_send', 'session_spawn', 'session_worktree',
     ])
     for (const dispose of ctx.effects) {
       try {

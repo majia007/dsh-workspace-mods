@@ -1,12 +1,12 @@
 # 子代理配置、创建、读取与档位联动
 
 本插件（`dsh-workspace-mods`）在侧栏 fork、工作组与会话工具之外，另提供一套**子代理编排**能力：
-具名子代理配置、创建本地子代理的 `subagent_create`、读取任意会话的 `session_read`、子代理运行时
+具名子代理配置、创建本地子代理的 `session_spawn`、读取任意会话的 `session_read`、子代理运行时
 上下文（初始身份说明与使用说明）、按登记关闭工作区指令（AGENTS.md 闸门），以及在
 `dsh-session-context-config`（下称 scc）可用时通过 Host 服务 `sessionContextProfiles` 联动档位。
 
 本文是这块知识的模块文档；配置页四页签的整体版式、状态文件与路由见 [display-config.md](display-config.md)，
-工具的参数与错误码总表见 [session-tools.md](session-tools.md)（`session_read` 与 `subagent_create`
+工具的参数与错误码总表见 [session-tools.md](session-tools.md)（`session_read` 与 `session_spawn`
 两节的完整契约以该文档为准，本文不重复抄参数表）。
 
 ## 文件锚点
@@ -14,7 +14,7 @@
 | 文件 | 职责 |
 |---|---|
 | `src/subagent-config.ts` | Host/Client 共用纯函数：具名配置与身份类型、读入归一化 `normalizeSubagentsConfig`、保存严格校验 `validateSubagentsForSave`、身份模板 `renderAutoIdentity` / `renderSubagentIdentity`、会话登记 `normalizeSubagentSessions` / `upsertSubagentSession` / `removeSubagentSession`、选项归一化 `normalizeSubagentOptions` 与 `EMPTY_SUBAGENT_OPTIONS` |
-| `src/host/subagent-create.ts` | `subagent_create` 工具：参数校验、配置解析与覆盖、能力预检、档位指派、登记与启动、失败回滚、回执与 `ignored` |
+| `src/host/subagent-create.ts` | `session_spawn` 工具：参数校验、配置解析与覆盖、能力预检、档位指派、登记与启动、失败回滚、回执与 `ignored` |
 | `src/host/session-read.ts` / `src/host/session-read-model.ts` | `session_read` 工具：参数/等待/状态/读取；消息派生纯函数（body/full、配对、截断） |
 | `src/host/subagent-context.ts` | 两个运行时上下文的名字与文本渲染、`filterAgentsMdMessages` 闸门过滤 |
 | `src/host/subagent-options.ts` | 快照 `subagentOptions` 的三类目录采集与逐类降级 |
@@ -29,7 +29,7 @@
 
 ### 具名子代理与默认身份说明
 
-状态里 `subagents` 是一段纯配置（保存它**不会创建子代理**，只是给 `subagent_create` 的 `config`
+状态里 `subagents` 是一段纯配置（保存它**不会创建子代理**，只是给 `session_spawn` 的 `config`
 参数提供模板）：
 
 ```ts
@@ -52,7 +52,7 @@ interface SubagentsConfig {
 }
 ```
 
-- **字段缺省表示「未配置」**：由 `subagent_create` 的工具参数或默认值补。字段名叫 `contextProfile`
+- **字段缺省表示「未配置」**：由 `session_spawn` 的工具参数或默认值补。字段名叫 `contextProfile`
   而不是 `profile`，与工作组配置里的 `profile` 区分（工作组的 `profile` 是宿主已占词，也是工作组记录）。
 - **模型路由沿用宿主语义**：`provider` 与 `model` 必须成对；`reasoningEffort` 可选，省略即该模型默认档；
   显式给了路由但没给思考等级时，创建工具会向子级传 `reasoningEffort: undefined` 清掉继承（详见下文）。
@@ -68,7 +68,7 @@ interface SubagentsConfig {
 - **与宿主 `subagentModelSelection` 的关系**：配置页的模型目录**不强制**宿主
   `subagentModelSelection` 白名单——那个设置只约束宿主官方委派工具的参数，本插件的具名配置是用户
   显式配置；创建时的模型/预设由宿主 `subagents` 服务与能力预检把关。因此配置页可能列出官方委派工具
-  当前不允许选的模型，选后由 `subagent_create` 的预检或宿主 `startActivation` 给出明确失败。
+  当前不允许选的模型，选后由 `session_spawn` 的预检或宿主 `startActivation` 给出明确失败。
 
 ### 读入归一化与保存严格校验（两道）
 
@@ -82,16 +82,16 @@ interface SubagentsConfig {
   `POST action: 'subagents'` 校验失败返回 **400 + 错误原文，且不写状态**（其余配置段不受影响）。
 - 保存成功后返回完整快照（含 `subagents` 与 `subagentOptions`）；配置页的子代理页签据此更新基线。
 
-## `subagent_create` 工具
+## `session_spawn` 工具
 
-完整参数表、输出 schema 与错误码清单在 [session-tools.md](session-tools.md) 的「`subagent_create`」节；
-这里记机制与优先级。工具名 `subagent_create`，`isConcurrencySafe: () => false`（写操作，不与其他调用并行）。
+完整参数表、输出 schema 与错误码清单在 [session-tools.md](session-tools.md) 的「`session_spawn`」节；
+这里记机制与优先级。工具名 `session_spawn`，`isConcurrencySafe: () => false`（写操作，不与其他调用并行）。
 
 ### 生效优先级与 `ignored`
 
 字段级优先级：**具名配置里已设置的字段 → 工具参数 → 默认值**。「已设置」以字段存在（非 `undefined`）
 为准，不做值相等判断；配置已设置时对应工具参数一律忽略并逐项进 `ignored`。没有 `config` 或 `config`
-空白时按未指定处理；指定了不存在的配置名报 `SUBAGENT_CREATE_UNKNOWN_CONFIG`（消息列出现有配置名或
+空白时按未指定处理；指定了不存在的配置名报 `SESSION_SPAWN_UNKNOWN_CONFIG`（消息列出现有配置名或
 「（无）」）。
 
 | 字段 | 具名配置已设置 | 具名配置未设置 / 未用配置 |
@@ -117,21 +117,21 @@ interface SubagentsConfig {
 ### 执行顺序与预检
 
 1. 取调用方：必须有 `exec.agent` 且 `exec.agent.session.id` 是非空字符串，否则
-   `SUBAGENT_CREATE_MISSING_AGENT`（完整的 `exec.agent` 原样作为 `parent` 传入）。
+   `SESSION_SPAWN_MISSING_AGENT`（完整的 `exec.agent` 原样作为 `parent` 传入）。
 2. 参数校验（未知字段、类型、必填、`identity` 与 `identity_mode` 互斥、路由成对、`name` 规则等）：
-   任何错误都在触达宿主前报 `SUBAGENT_CREATE_INVALID_ARGS`。
+   任何错误都在触达宿主前报 `SESSION_SPAWN_INVALID_ARGS`。
 3. 解析具名配置与字段（含身份说明）。
 4. **能力预检，全部在生成 `childId` 与写登记之前完成，失败零副作用**：
    - `subagents` 服务存在且 `startActivation` / `getProvider` / `resolveMaxDepth` 都是函数，否则
-     `SUBAGENT_CREATE_UNAVAILABLE`；
-   - `getProvider('spawn')` 可用，否则 `SUBAGENT_CREATE_PROVIDER_UNAVAILABLE`；工具固定使用本地
+     `SESSION_SPAWN_UNAVAILABLE`；
+   - `getProvider('spawn')` 可用，否则 `SESSION_SPAWN_PROVIDER_UNAVAILABLE`；工具固定使用本地
      `spawn` 后端，外部后端不在范围内；
-   - 显式预设：spawn 后端要有 `agentPreset` 能力（否则 `SUBAGENT_CREATE_UNSUPPORTED`）且 `agentPresets`
-     服务在位（否则 `SUBAGENT_CREATE_PRESET_UNAVAILABLE`）；
-   - 显式路由：后端要有 `agentOptions` 能力（否则 `SUBAGENT_CREATE_UNSUPPORTED`）且 `llm` 服务可读
-     （否则 `SUBAGENT_CREATE_MODEL_UNAVAILABLE`）；
+   - 显式预设：spawn 后端要有 `agentPreset` 能力（否则 `SESSION_SPAWN_UNSUPPORTED`）且 `agentPresets`
+     服务在位（否则 `SESSION_SPAWN_PRESET_UNAVAILABLE`）；
+   - 显式路由：后端要有 `agentOptions` 能力（否则 `SESSION_SPAWN_UNSUPPORTED`）且 `llm` 服务可读
+     （否则 `SESSION_SPAWN_MODEL_UNAVAILABLE`）；
    - 深度：`resolveMaxDepth(undefined)` 返回数字时必须传 `maxDepth` 且后端要有 `depthLimit` 能力，否则
-     `SUBAGENT_CREATE_UNSUPPORTED`。
+     `SESSION_SPAWN_UNSUPPORTED`。
 5. 解析档位候选（见下节），生成 `childId = randomUUID()`，`assign(childId, profileId)`。
 6. 计算生效 AGENTS 开关（见下节）。
 7. 写登记（`rememberSubagentSession`，同步落盘）**先于** `startActivation`：闸门与运行时上下文要在
@@ -141,7 +141,7 @@ interface SubagentsConfig {
    **不 await `result`**：完成通知由宿主在 `delivery: 'parent'` 下自动送回父会话，工具立即返回。
 9. 用 `startActivation` 返回的实际名称回填登记并写进回执；回填失败只记诊断，不把创建变失败。
 10. 失败回滚：`startActivation` 抛错时，先 `forgetSession(childId)` 删登记，再 `release(childId)` 释放
-    已指派的档位；返回 `SUBAGENT_CREATE_FAILED`，保留宿主错误原文与错误码（释放也失败时在消息末尾
+    已指派的档位；返回 `SESSION_SPAWN_FAILED`，保留宿主错误原文与错误码（释放也失败时在消息末尾
     追加「档位释放失败：…」，原错误与错误码仍是主因）。写登记失败（落盘失败）不启动子代理，已指派
     的档位同样释放。
 
@@ -149,7 +149,7 @@ interface SubagentsConfig {
 `name`：可选，必须匹配 `^[a-z][a-z0-9-]{0,31}$` 且不能是 `lead`（根代理保留名）；省略时由宿主分配
 `agent-N`。回执的 `name` 取实际激活名，其次请求名，都没有时回退 `session_id`（与回执文案一致）。
 文本类参数按配置同口径限长（名称 64、预设 120、路由字段 200、身份说明 2000），超长在触达宿主前报
-`SUBAGENT_CREATE_INVALID_ARGS`。
+`SESSION_SPAWN_INVALID_ARGS`。
 
 ### 生效 AGENTS 开关
 
@@ -187,7 +187,7 @@ interface SubagentSessionRecord {
   `workspaceGroups` 通知。
 - 登记**只在创建时写一次**：之后改配置、改档位不会改已创建子代理的登记。恢复旧会话（resume，同 id
   重新 `agent/created`）时按登记重新注册闸门，上下文按登记求值。
-- 会话列表 `session_list` 不列子代理；子代理 id 由 `subagent_create` 回执给出，或用
+- 会话列表 `session_list` 不列子代理；子代理 id 由 `session_spawn` 回执给出，或用
   `session_read` 读取。
 
 ## 运行时上下文
@@ -409,20 +409,20 @@ interface SubagentOptions {
 - **`injectAgentsMd: false` 的闸门局限**：后注册的 `prepend: true` 注入器仍可能在本闸门外层（见
   「AGENTS.md 闸门」）；登记被 500 淘汰后恢复的旧会话失去闸门、身份与使用说明。
 - **配置只在创建时取值**：改具名配置不影响已创建子代理的登记、身份说明与闸门开关。
-- **`subagent_create` 固定本地 spawn 后端**，不接外部后端；不 await 子代理结果，完成通知自动回父会话。
+- **`session_spawn` 固定本地 spawn 后端**，不接外部后端；不 await 子代理结果，完成通知自动回父会话。
 - **档位服务降级**：scc 未安装、版本不匹配、档位被删或指派失败时创建仍成功，档位项进 `ignored`；
   档位 `workspaceInstructionsOff` 只在指派成功时影响 `injectAgentsMd`。
 - **`session_read` 读到的 `user` 条目是会话记录里的原始准入消息**：可能包含运行时上下文、技能目录、
   工作区指令、时间采样、`session_send` 的来源头等注入消息，不区分「人类输入」与「注入」；正文模式
   工具结果并入助手工具调用行、不单独成条，完整模式单独成条；两者都受单条 8000 字与总量 50000 字上限
   截断（超限置 `truncated: true`）。
-- **子代理不在 `session_list` 里**：子代理 id 由 `subagent_create` 回执给出；`session_list` 只列主会话、
+- **子代理不在 `session_list` 里**：子代理 id 由 `session_spawn` 回执给出；`session_list` 只列主会话、
   默认不含子代理与已归档会话。
 - **模型/预设目录不可用时的降级**：配置页对应下拉禁用并显示原因，已有配置值仍保留（合成「（当前值）」），
   保存不因选项不可用而失败；创建时由能力预检/宿主 `startActivation` 验证实际值。
 - **`name` 规则**：`1–32` 位小写字母、数字或连字符，以字母开头，不能是 `lead`；省略时宿主分配 `agent-N`。
 - **`identity` 文本**：去空白后 1–2000 字符；与 `identity_mode` 互斥。`identity` 传空白文本直接报
-  `SUBAGENT_CREATE_INVALID_ARGS`，不静默当省略。
+  `SESSION_SPAWN_INVALID_ARGS`，不静默当省略。
 - **scc 侧仍是根专属的行为**：工作区默认档位、fork 认亲、根面板 `live` 列表、自动续轮、面板直接切
   live 子代理档位（被拒绝）。
 - **单测与真机**：单测与离线接线只证明模块求值、注册与调用面；真机渲染/拦截/档位套用以实测为准。
@@ -441,7 +441,7 @@ interface SubagentOptions {
 | 身份说明 | 上下文文本 `你的身份说明：`；`子代理运行信息（由 workspace-mods 在创建时登记）：` | 登记子代理的请求里出现身份说明与使用说明；非登记会话没有 |
 | 档位联动 | 快照 `subagentOptions.profiles`、`protocolVersion: 1`；回执 `effective.context_profile`、`ignored[].field === 'context_profile'` | 配置页档位下拉列出 scc 档位；创建时显式档位被指派；scc 卸载后下拉禁用并显示原因、创建仍成功 |
 | 状态文件 | `$DSH_HOME/workspace-mods.json` 的 `version: 4`、`subagents`、`subagentSessions`；旧文件改名 `workspace-sidebar.json.migrated` | 旧配置首次启动自动迁移；新配置写新文件 |
-| 工具 | `subagent_create`、`session_read`；`subagents` 快照段与 `POST action: "subagents"` | 工具出现在工具表；配置保存 400/200 行为与单测一致 |
+| 工具 | `session_spawn`、`session_read`；`subagents` 快照段与 `POST action: "subagents"` | 工具出现在工具表；配置保存 400/200 行为与单测一致 |
 
 真机操作步骤（由用户执行）：先 `pnpm build`，Host 改动按 `plugin_manager` 的 `set_plugin` 对
 `include:workspace-mods`（与 `include:session-context-config`）关→开，`application: applied` 为准，
@@ -451,7 +451,7 @@ interface SubagentOptions {
    制造两个页签的脏草稿后点「重新读取」，确认都被丢弃。
 2. 在「子代理」页签建一条具名配置（如 `reviewer`，`injectAgentsMd` 设「不注入」，`identity` 设自定义），
    保存；再建一条不设 `injectAgentsMd` 的配置。
-3. 在某个会话里让模型调用 `subagent_create`（`config: "reviewer"`，`prompt` 给它一个只读任务），
+3. 在某个会话里让模型调用 `session_spawn`（`config: "reviewer"`，`prompt` 给它一个只读任务），
    确认回执含 `session_id`、`effective`、`ignored`；用回执的 `session_id` 调 `session_read` 查看进展；
    子代理完成后父会话应自动收到完成通知。
 4. 验证闸门：子代理的请求/会话记录里不含 `agent-instructions` 与 `workspace-sidebar-instructions` 两类

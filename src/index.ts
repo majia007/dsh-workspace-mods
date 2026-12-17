@@ -245,7 +245,7 @@ export function apply(ctx: Context): void {
       }
     }, 'workspace-mods: session tools')
   } else {
-    note('tools', new Error('服务缺失，session_recall / session_list / session_send / session_worktree / session_create / subagent_create / session_read 不注册'))
+    note('tools', new Error('服务缺失，session_recall / session_list / session_send / session_worktree / session_create / session_spawn / session_read 不注册'))
   }
 
   // `@` 补全：宿主的 fileReferences 只索引会话工作目录，组里其余目录由本插件并入它的

@@ -1,5 +1,5 @@
 /**
- * `subagent_create` 的工具描述、参数 schema 与输出 schema。
+ * `session_spawn` 的工具描述、参数 schema 与输出 schema。
  *
  * 描述只留 schema 表达不了的东西（规范见 docs/session-tools.md「工具定义描述规范」）：
  * 首句即延迟占位摘要，必须独立成句写清用途；字段优先级、互斥与取值归参数说明与 ignored。
@@ -8,13 +8,13 @@
  */
 
 /** 工具描述（首句即延迟占位摘要）。 */
-export const SUBAGENT_CREATE_DESCRIPTION = [
+export const SESSION_SPAWN_DESCRIPTION = [
   '按具名配置或默认值创建一个本地子代理并向它发出任务，立即返回会话 id 与生效值。',
   '子代理在后台运行，完成通知会自动回到本会话；可用 session_read 查询进度，session_list 不列子代理。',
 ].join('')
 
 /** 工具参数 schema（也是唯一参数名清单：解析器据此拒绝未知字段）。 */
-export const SUBAGENT_CREATE_PROPERTIES = {
+export const SESSION_SPAWN_PROPERTIES = {
   config: {
     type: 'string',
     description: '具名子代理配置名；配置里已设置的字段优先于对应工具参数，未设置的字段才用工具参数或默认值。',
@@ -63,7 +63,7 @@ export const SUBAGENT_CREATE_PROPERTIES = {
 } as const
 
 /** 输出 schema（宿主工具注册方言）。 */
-export const SUBAGENT_CREATE_OUTPUT_SCHEMA = {
+export const SESSION_SPAWN_OUTPUT_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   properties: {
