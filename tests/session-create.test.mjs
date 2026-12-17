@@ -1,6 +1,6 @@
 /**
  * session_create 的单测：目标解析（工作组/已注册工作区）、绑定、首轮投递、
- * prompt 必填与失败回执。
+ * prompt 必填、显式模型路由的预检与写入、失败回执。
  *
  * 假 ctx 只证明「在期望时机调了期望服务」；真实 sessionController / workspaceRegistry
  * 的形状以宿主 checkout 为准，真机行为以安装后实测为准。
@@ -30,7 +30,10 @@ function exec(agent = { session: CALLER }, signal = undefined) {
  * @param options.withController - false 时模拟精简组合（无 sessionController）。
  */
 function makeHost(options = {}) {
-  const calls = { resolves: [], create: [], prompts: [], binds: [], renames: [], order: [] }
+  const calls = {
+    resolves: [], create: [], prompts: [], binds: [], renames: [], order: [],
+    catalog: [], resolveConfig: [], modelSelects: [],
+  }
   const created = options.created ?? 's-new'
   const profiles = options.profiles ?? []
   const resolve = options.resolve === undefined ? () => ({ id: 'w1' }) : options.resolve
@@ -47,6 +50,33 @@ function makeHost(options = {}) {
       return { accepted: true }
     },
   }
+  const defaultAgents = {
+    get(id) {
+      return {
+        session: { id },
+        model: {
+          select(selection) {
+            calls.order.push('model.select')
+            calls.modelSelects.push({ sessionId: id, selection })
+            if (options.modelSelectError) throw options.modelSelectError
+          },
+        },
+      }
+    },
+  }
+  const defaultLlm = {
+    async isModelInCatalog(provider, model) {
+      calls.catalog.push({ provider, model })
+      if (options.catalogError) throw options.catalogError
+      if (typeof options.listed === 'function') return options.listed(provider, model)
+      return options.listed ?? true
+    },
+    async resolveCallConfig(config, signal) {
+      calls.resolveConfig.push({ config, signal })
+      if (options.resolveError) throw options.resolveError
+      return config
+    },
+  }
   const services = {
     sessionController: controller,
     workspaceRegistry: {
@@ -56,7 +86,8 @@ function makeHost(options = {}) {
         return resolve(path)
       },
     },
-    agents: { get: () => ({ session: { id: created } }) },
+    agents: options.agents === undefined ? defaultAgents : options.agents,
+    llm: options.llm === undefined ? defaultLlm : options.llm,
     sessionTitle: {
       rename(session, title) {
         calls.renames.push({ session, title })
@@ -135,6 +166,10 @@ test('按工作组创建：attach 工作区、写绑定、投递首轮、命名�
     assert.equal(result.prompted, true)
     assert.match(result.message, /已创建会话 s-new/)
     assert.match(result.message, /首轮提示已作为用户消息投递/)
+    assert.deepEqual(calls.catalog, [])
+    assert.deepEqual(calls.resolveConfig, [])
+    assert.deepEqual(calls.modelSelects, [])
+    assert.equal(result.model, undefined)
   })
 })
 
@@ -399,5 +434,149 @@ test('目标是文件而不是目录时拒绝', async () => {
       error => error.code === 'SESSION_CREATE_BAD_TARGET',
     )
     assert.deepEqual(calls.create, [])
+  })
+})
+
+test('显式模型与思考等级：创建前校验，创建后写入本会话选择，再投递首轮', async () => {
+  await withWorkspace(async ({ workspace }) => {
+    const { tool, calls } = makeHost()
+    const result = await tool.execute(
+      { workspace, prompt: '做一下', provider: 'p1', model: 'm1', reasoning_effort: 'high' },
+      exec(),
+    )
+    assert.deepEqual(calls.create, [{ workspaceId: 'w1' }])
+    assert.deepEqual(calls.catalog, [{ provider: 'p1', model: 'm1' }])
+    assert.deepEqual(calls.resolveConfig.map(call => call.config), [{ provider: 'p1', model: 'm1', reasoningEffort: 'high' }])
+    assert.deepEqual(calls.modelSelects, [{ sessionId: 's-new', selection: { provider: 'p1', model: 'm1', reasoningEffort: 'high' } }])
+    assert.deepEqual(calls.order, ['create', 'model.select', 'prompt'])
+    assert.deepEqual(result.model, { provider: 'p1', model: 'm1', reasoning_effort: 'high' })
+    assert.equal(result.prompted, true)
+    assert.match(result.message, /p1\/m1/)
+    assert.match(result.message, /思考等级 high/)
+  })
+})
+
+test('只给 provider/model：思考等级不传，按所选模型默认档', async () => {
+  await withWorkspace(async ({ workspace }) => {
+    const { tool, calls } = makeHost()
+    const result = await tool.execute({ workspace, prompt: '做一下', provider: 'p1', model: 'm1' }, exec())
+    assert.deepEqual(calls.resolveConfig.map(call => call.config), [{ provider: 'p1', model: 'm1' }])
+    assert.deepEqual(calls.modelSelects, [{ sessionId: 's-new', selection: { provider: 'p1', model: 'm1' } }])
+    assert.deepEqual(result.model, { provider: 'p1', model: 'm1', reasoning_effort: null })
+    assert.match(result.message, /思考等级用模型默认档/)
+  })
+})
+
+test('模型字段空白视为省略；成对、互斥、类型与长度错误在创建前拒绝', async () => {
+  await withWorkspace(async ({ workspace }) => {
+    const blank = makeHost()
+    const plain = await blank.tool.execute({ workspace, prompt: '做一下', provider: '  ', model: '  ', reasoning_effort: ' ' }, exec())
+    assert.equal(plain.model, undefined)
+    assert.deepEqual(blank.calls.catalog, [])
+    assert.deepEqual(blank.calls.modelSelects, [])
+
+    const cases = [
+      { provider: 'p1' },
+      { model: 'm1' },
+      { reasoning_effort: 'high' },
+      { provider: 'p1', reasoning_effort: 'high' },
+      { model: 'm1', reasoning_effort: 'high' },
+      { provider: ' ', model: 'm1' },
+      { provider: 42, model: 'm1' },
+      { provider: 'p1', model: ['m1'] },
+      { provider: 'p1', model: 'm1', reasoning_effort: false },
+      { provider: 'p'.repeat(201), model: 'm1' },
+      { provider: 'p1', model: 'm'.repeat(201) },
+      { provider: 'p1', model: 'm1', reasoning_effort: 'e'.repeat(201) },
+      { provider: 'p1', model: 'm1', reasoningEffort: 'high' },
+    ]
+    for (const args of cases) {
+      const { tool, calls } = makeHost()
+      await assert.rejects(
+        tool.execute({ workspace, prompt: '做一下', ...args }, exec()),
+        error => error.code === 'SESSION_CREATE_INVALID_ARGS',
+        JSON.stringify(args),
+      )
+      assert.deepEqual(calls.order, [], JSON.stringify(args))
+      assert.deepEqual(calls.catalog, [], JSON.stringify(args))
+    }
+  })
+})
+
+test('模型不在目录或目录读取失败：创建前拒绝，不产生任何副作用', async () => {
+  await withWorkspace(async ({ workspace }) => {
+    for (const failure of [{ listed: false }, { catalogError: new Error('catalog down') }]) {
+      const { tool, calls } = makeHost(failure)
+      await assert.rejects(
+        tool.execute({ workspace, prompt: '做一下', provider: 'ghost', model: 'none' }, exec()),
+        error => error.code === 'SESSION_CREATE_MODEL_UNAVAILABLE',
+      )
+      assert.deepEqual(calls.order, [])
+      assert.deepEqual(calls.modelSelects, [])
+    }
+  })
+})
+
+test('思考等级不被模型支持：resolveCallConfig 拒绝后不创建会话', async () => {
+  await withWorkspace(async ({ workspace }) => {
+    const { tool, calls } = makeHost({
+      resolveError: new Error('provider "p1" model "m1" does not support reasoning effort "ultra"'),
+    })
+    await assert.rejects(
+      tool.execute({ workspace, prompt: '做一下', provider: 'p1', model: 'm1', reasoning_effort: 'ultra' }, exec()),
+      error => error.code === 'SESSION_CREATE_MODEL_UNAVAILABLE' && /does not support reasoning effort/.test(error.message),
+    )
+    assert.deepEqual(calls.order, [])
+    assert.deepEqual(calls.create, [])
+  })
+})
+
+test('llm 或 agents 服务缺失：显式路由在创建前明确报错', async () => {
+  await withWorkspace(async ({ workspace }) => {
+    for (const failure of [{ llm: null }, { agents: null }, { llm: {} }]) {
+      const { tool, calls } = makeHost(failure)
+      await assert.rejects(
+        tool.execute({ workspace, prompt: '做一下', provider: 'p1', model: 'm1' }, exec()),
+        error => error.code === 'SESSION_CREATE_MODEL_UNAVAILABLE',
+      )
+      assert.deepEqual(calls.order, [])
+    }
+  })
+})
+
+test('会话已创建但模型写入失败：报错带会话 id，不绑定、不投递首轮', async () => {
+  await withWorkspace(async ({ workspace }) => {
+    const cases = [
+      { failure: { modelSelectError: new Error('disk full') }, order: ['create', 'model.select'] },
+      { failure: { agents: { get: () => ({ session: { id: 's-new' } }) } }, order: ['create'] },
+    ]
+    for (const { failure, order } of cases) {
+      const { tool, calls } = makeHost({
+        profiles: [{ id: 'g1', name: '组一', root: workspace }],
+        ...failure,
+      })
+      await assert.rejects(
+        tool.execute({ workgroup: '组一', prompt: '做一下', provider: 'p1', model: 'm1' }, exec()),
+        error => error.code === 'SESSION_CREATE_MODEL_FAILED'
+          && /s-new/.test(error.message)
+          && /首轮提示未投递/.test(error.message),
+      )
+      assert.deepEqual(calls.order, order)
+      assert.deepEqual(calls.binds, [])
+      assert.deepEqual(calls.prompts, [])
+    }
+  })
+})
+
+test('agent_preset 与模型路由同传：两者都生效', async () => {
+  await withWorkspace(async ({ workspace }) => {
+    const { tool, calls } = makeHost()
+    const result = await tool.execute(
+      { workspace, prompt: '做一下', agent_preset: 'lean', provider: 'p1', model: 'm1', reasoning_effort: 'low' },
+      exec(),
+    )
+    assert.deepEqual(calls.create, [{ workspaceId: 'w1', agentPreset: 'lean' }])
+    assert.deepEqual(calls.modelSelects, [{ sessionId: 's-new', selection: { provider: 'p1', model: 'm1', reasoningEffort: 'low' } }])
+    assert.equal(result.prompted, true)
   })
 })

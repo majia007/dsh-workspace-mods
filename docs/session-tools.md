@@ -22,6 +22,7 @@
 - `session_recall` / `session_list` / `session_read` 只读、可与其他只读调用并行
   （`session_read` 等待期间也不写事件）；`session_send`、`session_create`、
   `session_worktree` 与 `session_spawn` 是写操作，`isConcurrencySafe()` 为 false。
+  `session_create` 显式指定模型路由时还会在新会话里追加 `model/selection`（只改该会话）。
 - 工具描述与参数说明按「工具定义描述规范」写；`session_spawn` 的详细机制（具名配置的
   数据模型、配置页「子代理」页签、运行时上下文与闸门）在 `subagent-profiles.md`，本文只写
   工具的契约与副作用边界。
@@ -336,6 +337,8 @@ DSH）。七个工具的 `description` 与参数说明都按它写；改任何�
 | `worktree` | object，可选 | `{ name }`：首轮前为每个目标仓库检出同名的已有分支，子仓库自动跟随；只有会话主目录的检出切换工作目录 |
 | `prompt` | string，**必填** | 首轮提示，作为 user 消息投递给新会话 |
 | `agent_preset` | string，可选 | agent 预设名；省略用宿主默认 |
+| `provider` / `model` | string，成对出现 | 新会话模型路由的 LLM 提供方与模型 id；省略时用新会话默认模型 |
+| `reasoning_effort` | string，可选，只能随 `provider` + `model` 一起用 | 新会话的思考等级 id；省略时用所选模型的默认档 |
 | `title` | string，可选 | 会话标题（`sessionTitle.rename`，失败只忽略） |
 
 **目标选择**：任务跨多个工作区、或用户明确指定了某个工作组时用 `workgroup`（传工作组名，见
@@ -363,16 +366,26 @@ DSH）。七个工具的 `description` 与参数说明都按它写；改任何�
 5. 建会话：`sessionController.create({ workspaceId | cwd, agentPreset? })` 与客户端共用宿主入口。
    工作组目标随后按落地目录写绑定。若创建期间工作组或所选目录被移除，绑定时拒绝，不改派到组默认
    目录。绑定被拒或抛错都带已建会话 id，停止检出和首轮投递，不删除已创建的会话。
-6. worktree（可选）：绑定后按工作组的全部 Git 仓库或单工作区做批量预检；同一仓库只留一条，
+6. 模型路由（可选）：`provider` / `model` 必须成对、`reasoning_effort` 只能随二者出现（去空白后
+   空串视为省略）；类型错误、超长或组合不合法报 `SESSION_CREATE_INVALID_ARGS`。参数不塞进
+   宿主 `create`（宿主 `SessionCreateRequest` 没有模型字段）：创建前用宿主 `llm.isModelInCatalog`
+   确认模型在当前目录中列出、用 `llm.resolveCallConfig` 确认 provider/model/思考等级组合可用，
+   失败报 `SESSION_CREATE_MODEL_UNAVAILABLE`，不创建会话；`llm` 或 `agents` 服务缺失同样在创建前报
+   这个错误码。创建成功后、绑定/检出/投递之前，经 `agents.get(sessionId).model.select({ provider,
+   model, reasoningEffort? })` 只追加该会话的 `model/selection`（不改宿主全局默认模型——不走会
+   `agentDefaultModel.saveSelection` 的 `sessionController.selectModel`）；写入失败报
+   `SESSION_CREATE_MODEL_FAILED`（带已建会话 id），不绑定工作组、不进 worktree、不投递首轮。
+7. worktree（可选）：绑定后按工作组的全部 Git 仓库或单工作区做批量预检；同一仓库只留一条，
    优先保留会话主目录。与 `session_worktree` 共用检出逻辑，但后者是单源操作。整批失败或宿主
    没有入口时不撤销会话，只记 `warning`，仍尝试投递首轮。部分失败时保留成功的检出，明细进
    `warning`；只有附加检出时工作目录不动。
-7. 首轮投递：`sessionController.prompt({ requestId, sessionId, mode: 'queue', content: [
+8. 首轮投递：`sessionController.prompt({ requestId, sessionId, mode: 'queue', content: [
    { type: 'text', text }] }, signal)`；宿主会把 source 记成 user（`rpcId` 是本次
    requestId）。投递失败不撤销会话，返回 `prompted: false` + `warning`。
-8. 返回 `{ session_id, workspace, workgroup?, prompted, worktree?, warning?, message }`。`workspace`
-   始终是建会话的落地目录，`worktree` 只在有主检出时给出其路径和分支；`prompted` 单独反映
-   首轮是否已投递，检出成功不代表任务开始执行。
+9. 返回 `{ session_id, workspace, workgroup?, prompted, worktree?, model?, warning?, message }`。
+   `workspace` 始终是建会话的落地目录，`worktree` 只在有主检出时给出其路径和分支；`model` 只在
+   显式指定路由时给出 `{ provider, model, reasoning_effort }`（省略思考等级记 `null`，表示模型
+   默认档）；`prompted` 单独反映首轮是否已投递，检出成功不代表任务开始执行。
 
 边界：
 
@@ -385,7 +398,9 @@ DSH）。七个工具的 `description` 与参数说明都按它写；改任何�
   `SESSION_CREATE_UNKNOWN_WORKGROUP` / `SESSION_CREATE_AMBIGUOUS_WORKGROUP` /
   `SESSION_CREATE_UNKNOWN_WORKSPACE` / `SESSION_CREATE_BAD_TARGET`；无
   `sessionController` → `SESSION_CREATE_UNAVAILABLE`；无调用会话 →
-  `SESSION_CREATE_MISSING_AGENT`。
+  `SESSION_CREATE_MISSING_AGENT`；模型目录不可用、模型不在目录或思考等级不被支持 →
+  `SESSION_CREATE_MODEL_UNAVAILABLE`（均在创建前）；会话已建但写入模型选择失败 →
+  `SESSION_CREATE_MODEL_FAILED`（带已建会话 id，未绑定、未检出、未投递首轮）。
 
 > **显式的目录选择不能退化成省略，也不能把调用方的路径拼写直接写进绑定。**
 > 症状：参数拼错或留空时首轮投到了组默认目录；同一目录换种写法后，回执和绑定带上了大小写变体或点段。
@@ -769,6 +784,10 @@ session_read 查询进度，session_list 不列子代理」，与描述一致。
   - `session_create` 的 `main_directory`：让模型指定组里一条非默认目录 → 新会话落在该目录、
     绑定记录的主目录同值、顶部主目录 chip 显示它的别名；省略时落在组默认主目录。传组外路径、
     相对路径、空白或与 `workspace` 同用应被拒（`SESSION_CREATE_INVALID_ARGS`），不创建会话；
+  - `session_create` 的模型路由：传 `provider` + `model`（及可选的 `reasoning_effort`）→ 新会话
+    首个请求的 `request/header` 使用该模型与思考等级，会话记录里有一条 `model/selection`，而宿主
+    默认模型没有被改掉；只传 `provider` + `model` 时思考等级按模型默认档；传不在目录里的模型或
+    不被支持的等级 → 报 `SESSION_CREATE_MODEL_UNAVAILABLE` 且不出现新会话；省略三者时行为不变；
   - 在子代理会话里调 `session_create` / `session_send` / `session_worktree` 各一次，确认都能
     成功（不再按
     `origin` 拒绝）；

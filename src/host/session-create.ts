@@ -32,6 +32,9 @@ import { fail } from './tool-errors.ts'
 import type { ToolDefinition, ToolExecution } from './recall/types.ts'
 import type { WorktreeIntoRequest, WorktreeManyResult } from './worktree.ts'
 
+/** 显式模型路由字段的长度上限，与子代理路由同一口径。 */
+const ROUTE_FIELD_MAX = 200
+
 /** 主目录匹配需要完整目录集合，直接复用工作组的只读类型。 */
 export type WorkgroupView = WorkspaceProfile
 
@@ -72,26 +75,39 @@ interface SessionControllerLike {
   }, signal: AbortSignal): Promise<{ accepted: true }>
 }
 
+/** 宿主 `llm` 服务的最小面：目录校验与调用配置校验。 */
+interface LlmLike {
+  isModelInCatalog?(provider: string, model: string): Promise<unknown>
+  resolveCallConfig?(config: { provider: string; model: string; reasoningEffort?: string }, signal?: AbortSignal): Promise<unknown>
+}
+
+/** Agent 自带的模型选择面：只追加本会话的 `model/selection`，不改全局默认。 */
+interface AgentModelLike {
+  select(selection: { provider: string; model: string; reasoningEffort?: string }): unknown
+}
+
 /** 宿主 `workspaceRegistry` 的最小面；只用于把已注册工作区换成 workspaceId。 */
 interface WorkspaceRegistryLike {
   resolveByPath?(path: string): Promise<{ id: string } | undefined>
 }
 
 interface AgentsLike {
-  get?(id: string): { session?: unknown } | undefined
+  get?(id: string): { session?: unknown; model?: AgentModelLike } | undefined
 }
 
 interface SessionTitleLike {
   rename?(session: unknown, title: string): unknown
 }
 
-/** 工具返回：id / 落点 / 是否投递首轮 / worktree（指定时）/ 给模型看的一句话。 */
+/** 工具返回：id / 落点 / 是否投递首轮 / worktree（指定时）/ 模型路由（指定时）/ 给模型看的一句话。 */
 export interface SessionCreateResult {
   session_id: string
   workspace: string
   workgroup?: string
   prompted: boolean
   worktree?: { path: string; branch: string }
+  /** 显式指定的模型路由；`reasoning_effort` 为 null 表示用所选模型的默认档。 */
+  model?: { provider: string; model: string; reasoning_effort: string | null }
   warning?: string
   message: string
 }
@@ -103,16 +119,46 @@ interface Target {
   readonly requireWorkspace: boolean
 }
 
+/** 参数里显式给出的模型路由；省略 `reasoningEffort` 表示用所选模型的默认档。 */
+interface RequestedRoute {
+  readonly provider: string
+  readonly model: string
+  readonly reasoningEffort?: string
+}
+
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
 /** 读取可选文本参数：空白串视为省略（避免模型传空占位）。 */
-function readText(value: unknown, field: string): string | undefined {
+function readText(value: unknown, field: string, max?: number): string | undefined {
   if (value === undefined || value === null) return undefined
   if (typeof value !== 'string') throw fail(`${field} 必须是字符串`, 'SESSION_CREATE_INVALID_ARGS')
   const text = value.trim()
-  return text.length === 0 ? undefined : text
+  if (text.length === 0) return undefined
+  if (max !== undefined && text.length > max) {
+    throw fail(`${field} 不能超过 ${max} 个字符`, 'SESSION_CREATE_INVALID_ARGS')
+  }
+  return text
+}
+
+/** 读取显式模型路由：provider/model 成对；reasoning_effort 只能随二者出现。 */
+function readRoute(args: Record<string, unknown>): RequestedRoute | undefined {
+  const provider = readText(args['provider'], 'provider', ROUTE_FIELD_MAX)
+  const model = readText(args['model'], 'model', ROUTE_FIELD_MAX)
+  const reasoningEffort = readText(args['reasoning_effort'], 'reasoning_effort', ROUTE_FIELD_MAX)
+  if ((provider === undefined) !== (model === undefined)) {
+    throw fail('provider 与 model 必须成对给出', 'SESSION_CREATE_INVALID_ARGS')
+  }
+  if (reasoningEffort !== undefined && provider === undefined) {
+    throw fail('reasoning_effort 只能与 provider、model 一起使用', 'SESSION_CREATE_INVALID_ARGS')
+  }
+  if (provider === undefined || model === undefined) return undefined
+  return {
+    provider,
+    model,
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+  }
 }
 
 /** 裸 tools.register 不替 execute 校验参数；拼错或嵌错 main_directory 不能静默建到默认目录。 */
@@ -199,9 +245,73 @@ async function assertDirectory(path: string): Promise<void> {
 }
 
 /**
+ * 显式路由预检：模型目录可读、当前列出该模型、provider/model/思考等级组合可用。
+ * 与宿主 `sessionController.selectModel` 同一套校验；全部在创建会话之前完成，失败零副作用。
+ */
+async function preflightRoute(
+  host: SessionCreateHost,
+  route: RequestedRoute | undefined,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  if (route === undefined) return
+  const llm = host.get('llm') as LlmLike | undefined
+  if (llm === undefined || llm === null
+    || typeof llm.isModelInCatalog !== 'function'
+    || typeof llm.resolveCallConfig !== 'function') {
+    throw fail('模型目录不可用（llm 服务缺失）；无法校验显式模型路由', 'SESSION_CREATE_MODEL_UNAVAILABLE')
+  }
+  const agents = host.get('agents') as AgentsLike | undefined
+  if (typeof agents?.get !== 'function') {
+    throw fail('这个 Host 不能为会话选择模型（agents 服务缺失）', 'SESSION_CREATE_MODEL_UNAVAILABLE')
+  }
+  let listed: unknown
+  try {
+    listed = await llm.isModelInCatalog(route.provider, route.model)
+  } catch (error) {
+    throw fail(`模型目录读取失败：${messageOf(error)}`, 'SESSION_CREATE_MODEL_UNAVAILABLE')
+  }
+  if (listed !== true) {
+    throw fail(`模型目录里没有 ${route.provider}/${route.model}；请确认 provider 与 model 可用`, 'SESSION_CREATE_MODEL_UNAVAILABLE')
+  }
+  try {
+    await llm.resolveCallConfig({
+      provider: route.provider,
+      model: route.model,
+      ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
+    }, signal)
+  } catch (error) {
+    signal?.throwIfAborted()
+    throw fail(`模型路由不可用：${messageOf(error)}`, 'SESSION_CREATE_MODEL_UNAVAILABLE')
+  }
+}
+
+/** 把显式路由记到新会话的模型选择上；只追加本会话的 `model/selection`，不改全局默认。 */
+async function applyRoute(host: SessionCreateHost, sessionId: string, route: RequestedRoute): Promise<void> {
+  try {
+    const agent = (host.get('agents') as AgentsLike | undefined)?.get?.(sessionId)
+    const model = agent?.model
+    const select = model?.select
+    if (agent === undefined || agent === null || model === undefined || typeof select !== 'function') {
+      throw new Error('这个 Host 不能为会话选择模型（agent.model.select 不可用）')
+    }
+    await select.call(model, {
+      provider: route.provider,
+      model: route.model,
+      ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
+    })
+  } catch (error) {
+    throw fail(
+      `会话 ${sessionId} 已创建，但模型选择失败，首轮提示未投递：${messageOf(error)}`,
+      'SESSION_CREATE_MODEL_FAILED',
+    )
+  }
+}
+
+/**
  * 执行一次会话创建。
  * @param host - 工具宿主面（sessionController / workspaceRegistry / 工作组运行时）。
- * @param args - 工具参数：workgroup（可指定 main_directory）或 workspace 二选一；prompt 必填。
+ * @param args - 工具参数：workgroup（可指定 main_directory）或 workspace 二选一；prompt 必填；
+ *   可同时指定 provider + model（及随行的 reasoning_effort）。
  * @param exec - 工具执行上下文（调用方会话与取消信号）。
  * @returns 新会话 id、落点与投递结果。
  */
@@ -224,6 +334,7 @@ export async function executeSessionCreate(
   const agentPreset = readText(args?.['agent_preset'], 'agent_preset')
   const title = readText(args?.['title'], 'title')
   const worktreeRequest = readWorktreeRequest(args?.['worktree'])
+  const route = readRoute(args ?? {})
   await assertDirectory(target.path)
 
   const controller = host.get('sessionController') as SessionControllerLike | undefined
@@ -248,6 +359,8 @@ export async function executeSessionCreate(
     )
   }
 
+  await preflightRoute(host, route, exec?.signal)
+
   let sessionId: string
   try {
     const created = await controller.create.call(controller, {
@@ -258,6 +371,8 @@ export async function executeSessionCreate(
   } catch (error) {
     throw fail(`创建会话失败：${messageOf(error)}`, 'SESSION_CREATE_FAILED')
   }
+
+  if (route !== undefined) await applyRoute(host, sessionId, route)
 
   if (target.profile !== undefined) {
     try {
@@ -327,6 +442,9 @@ export async function executeSessionCreate(
   const warning = notes.length === 0 ? undefined : notes.join('')
   const message = [
     `已创建会话 ${sessionId}（${where}）。`,
+    ...(route === undefined
+      ? []
+      : [`已指定模型 ${route.provider}/${route.model}${route.reasoningEffort === undefined ? '（思考等级用模型默认档）' : `（思考等级 ${route.reasoningEffort}）`}。`]),
     prompted ? '首轮提示已作为用户消息投递。' : '首轮提示未投递。',
     ...(primary !== null
       ? [`已在 worktree ${primary.path}（分支 ${primary.branch}）。`]
@@ -342,6 +460,9 @@ export async function executeSessionCreate(
     ...(target.profile === undefined ? {} : { workgroup: target.profile.name }),
     prompted,
     ...(primary === null ? {} : { worktree: { path: primary.path, branch: primary.branch } }),
+    ...(route === undefined ? {} : {
+      model: { provider: route.provider, model: route.model, reasoning_effort: route.reasoningEffort ?? null },
+    }),
     ...(warning === undefined ? {} : { warning }),
     message,
   }
@@ -384,6 +505,18 @@ const CREATE_PROPERTIES = {
     type: 'string',
     description: 'agent 预设名；省略用默认预设。',
   },
+  provider: {
+    type: 'string',
+    description: '新会话使用的 LLM 提供方 id；与 model 成对，省略时用新会话默认模型。',
+  },
+  model: {
+    type: 'string',
+    description: '新会话使用的模型 id；要求同时给出 provider。',
+  },
+  reasoning_effort: {
+    type: 'string',
+    description: '新会话的思考等级 id；只能随 provider、model 一起用，省略时用所选模型的默认档。',
+  },
   title: {
     type: 'string',
     description: '会话标题。',
@@ -424,6 +557,16 @@ export function createSessionCreateTool(host: SessionCreateHost): ToolDefinition
             required: ['path', 'branch'],
           },
           warning: { type: 'string' },
+          model: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              provider: { type: 'string' },
+              model: { type: 'string' },
+              reasoning_effort: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+            },
+            required: ['provider', 'model', 'reasoning_effort'],
+          },
           message: { type: 'string' },
         },
         required: ['session_id', 'workspace', 'prompted', 'message'],
