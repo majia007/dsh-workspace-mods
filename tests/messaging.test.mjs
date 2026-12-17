@@ -10,21 +10,35 @@ import { createSendLimiter } from '../src/host/send-limiter.ts'
 test('归一化：缺省用默认值，越界夹紧，小数取整，坏值回落', () => {
   assert.deepEqual(normalizeMessaging(undefined), DEFAULT_MESSAGING)
   assert.deepEqual(normalizeMessaging({}), DEFAULT_MESSAGING)
-  assert.deepEqual(normalizeMessaging({ windowSeconds: 0, maxMessages: 0 }), { windowSeconds: 1, maxMessages: 1 })
+  assert.deepEqual(normalizeMessaging({ windowSeconds: 0, maxMessages: 0 }), {
+    windowSeconds: 1, maxMessages: 1, readMode: 'body', readLimit: 20,
+  })
   assert.deepEqual(normalizeMessaging({ windowSeconds: 99999, maxMessages: 99999 }), {
     windowSeconds: MESSAGING_WINDOW_MAX,
     maxMessages: MESSAGING_MAX_MAX,
+    readMode: 'body',
+    readLimit: 20,
   })
-  assert.deepEqual(normalizeMessaging({ windowSeconds: 9.8, maxMessages: 12.3 }), { windowSeconds: 9, maxMessages: 12 })
+  assert.deepEqual(normalizeMessaging({ windowSeconds: 9.8, maxMessages: 12.3 }), {
+    windowSeconds: 9, maxMessages: 12, readMode: 'body', readLimit: 20,
+  })
   assert.deepEqual(normalizeMessaging({ windowSeconds: 'x', maxMessages: Number.NaN }), DEFAULT_MESSAGING)
+  assert.deepEqual(normalizeMessaging({ readMode: 'full', readLimit: 999 }), {
+    windowSeconds: 60, maxMessages: 30, readMode: 'full', readLimit: 100,
+  })
+  assert.deepEqual(normalizeMessaging({ readMode: 'bogus', readLimit: 0 }), {
+    windowSeconds: 60, maxMessages: 30, readMode: 'body', readLimit: 1,
+  })
 })
 
 test('表单脏检查：只有草稿与已保存值不同才算改动', () => {
-  const saved = { windowSeconds: 60, maxMessages: 30 }
+  const saved = { windowSeconds: 60, maxMessages: 30, readMode: 'body', readLimit: 20 }
   assert.equal(messagingDraftDiffers({ windowSeconds: '60', maxMessages: '30' }, saved), false)
   assert.equal(messagingDraftDiffers({ windowSeconds: ' 60 ', maxMessages: ' 30 ' }, saved), false)
   assert.equal(messagingDraftDiffers({ windowSeconds: '61', maxMessages: '30' }, saved), true)
   assert.equal(messagingDraftDiffers({ windowSeconds: '60', maxMessages: '31' }, saved), true)
+  assert.equal(messagingDraftDiffers({ windowSeconds: '60', maxMessages: '30', readMode: 'full', readLimit: '20' }, saved), true)
+  assert.equal(messagingDraftDiffers({ windowSeconds: '60', maxMessages: '30', readMode: 'body', readLimit: '21' }, saved), true)
 })
 
 test('限流：窗口内达到上限后拒绝，最早一条滑出窗口后补位', () => {

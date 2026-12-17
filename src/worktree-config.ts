@@ -2,7 +2,7 @@
  * Git 工作树的配置：检出池目录与子仓库递归深度。
  *
  * 与 `display.ts` / `messaging.ts` 同一套做法：Host 侧归一化后写进
- * `$DSH_HOME/workspace-sidebar.json`，客户端表单先做一次校验、Host 再兜一次。
+ * `$DSH_HOME/workspace-mods.json`，配置页客户端表单先校验并拒绝非法值、Host 再归一化兜底。
  * 目录是相对源仓库根的路径，默认 `.worktrees`（复数：它是一个池，里面每条分支一个检出）；
  * 深度是向下查找独立仓库的层数，
  * 默认 3 层（父仓库下 `pkg-a` 是第 1 层，`pkg-a/vendor/lib-b` 是第 3 层）。

@@ -1,9 +1,11 @@
 /**
  * 工作组配置的磁盘存取（Host 侧）。
  *
- * 状态落在 `$DSH_HOME/workspace-sidebar.json`（`DSH_HOME` 未设置时用 `~/.dsh`），
+ * 状态落在 `$DSH_HOME/workspace-mods.json`（`DSH_HOME` 未设置时用 `~/.dsh`），
  * 与侧栏的浏览器存储键无关：后者只存视图状态，配置必须让 Host 在装配时读到。
- * 同步写入走「临时文件 + rename」。另有防抖入口，卸载时冲刷。
+ * 首次启动若新文件不存在而旧 `workspace-sidebar.json` 存在，读入归一化后写新文件并把
+ * 旧文件改名 `.migrated`（保留原文件内容作回滚备份）。同步写入走「临时文件 + rename」。
+ * 另有防抖入口，卸载时冲刷。
  * @module host/state-store
  */
 import { randomUUID } from 'node:crypto'
@@ -17,8 +19,13 @@ function dshHome(): string {
   return process.env['DSH_HOME'] || join(homedir(), '.dsh')
 }
 
-/** 配置文件绝对路径。 */
+/** 配置文件绝对路径（v4 起改名到插件名）。 */
 export function profileStatePath(): string {
+  return join(dshHome(), 'workspace-mods.json')
+}
+
+/** 改名前的旧状态文件，只在迁移时读一次。 */
+export function legacyProfileStatePath(): string {
   return join(dshHome(), 'workspace-sidebar.json')
 }
 
@@ -46,6 +53,16 @@ export type NoteFn = (source: string, error: unknown) => void
 
 /** 两次 mtime 检查的最小间隔：装配期会高频读 state，别每次字段读都 stat 一次。 */
 const SYNC_INTERVAL_MS = 50
+/** 当前状态文件版本（与 profiles.ts 的 normalizeProfileState 输出的 version 同步）。 */
+const CURRENT_STATE_VERSION = 4
+
+/** 读到更高版本的状态文件时留诊断：未知字段会被归一化丢掉，不能静默降级。 */
+function warnFutureStateVersion(parsed: unknown, note: NoteFn, source: string): void {
+  const version = (parsed as { version?: unknown } | null | undefined)?.version
+  if (typeof version === 'number' && Number.isFinite(version) && version > CURRENT_STATE_VERSION) {
+    note(source, new Error(`状态文件版本 ${version} 高于当前支持的 ${CURRENT_STATE_VERSION}，未知字段将被忽略`))
+  }
+}
 
 /**
  * 创建状态存取器。
@@ -80,11 +97,15 @@ export function createProfileStore(note: NoteFn): ProfileStore {
     },
     load() {
       try {
-        state = normalizeProfileState(JSON.parse(readFileSync(profileStatePath(), 'utf8')))
+        const parsed: unknown = JSON.parse(readFileSync(profileStatePath(), 'utf8'))
+        warnFutureStateVersion(parsed, note, 'load')
+        state = normalizeProfileState(parsed)
       } catch (error) {
         if ((error as { code?: unknown })?.code !== 'ENOENT') {
           note('load', error)
           state = defaultProfileState()
+        } else {
+          state = migrateLegacyState()
         }
       }
       lastStamp = fileStamp()
@@ -107,7 +128,9 @@ export function createProfileStore(note: NoteFn): ProfileStore {
         // 跟盘与启动首次 load 不同：Windows 并发 rename 瞬间可能出现 EBUSY/EPERM 或
         // 瞬态内容，失败时只记诊断并保留现有内存态，不把合法配置清回默认值，也不
         // 推进 lastStamp（下一次读会再试）。
-        state = normalizeProfileState(JSON.parse(readFileSync(profileStatePath(), 'utf8')))
+        const parsed: unknown = JSON.parse(readFileSync(profileStatePath(), 'utf8'))
+        warnFutureStateVersion(parsed, note, 'sync')
+        state = normalizeProfileState(parsed)
         lastStamp = stamp
       } catch (error) {
         if ((error as { code?: unknown })?.code !== 'ENOENT') {
@@ -151,4 +174,35 @@ export function createProfileStore(note: NoteFn): ProfileStore {
     },
   }
   return store
+
+  /**
+   * 旧文件迁移：读入、归一化为 v4、写新文件，再把旧文件改名 `.migrated`。
+   * 顺序保证中途失败最坏只是留下旧文件，既有配置不丢；旧文件损坏时记诊断后回落默认。
+   */
+  function migrateLegacyState(): WorkspaceProfileState {
+    const legacy = legacyProfileStatePath()
+    let migrated: WorkspaceProfileState
+    try {
+      migrated = normalizeProfileState(JSON.parse(readFileSync(legacy, 'utf8')))
+    } catch (error) {
+      if ((error as { code?: unknown })?.code !== 'ENOENT') note('load legacy', error)
+      return defaultProfileState()
+    }
+    try {
+      const path = profileStatePath()
+      mkdirSync(dirname(path), { recursive: true })
+      const temp = `${path}.${process.pid}.${randomUUID()}.tmp`
+      writeFileSync(temp, JSON.stringify(migrated, null, 2), 'utf8')
+      renameSync(temp, path)
+    } catch (error) {
+      note('migrate persist', error)
+      return migrated
+    }
+    try {
+      renameSync(legacy, `${legacy}.migrated`)
+    } catch (error) {
+      note('migrate rename', error)
+    }
+    return migrated
+  }
 }

@@ -131,7 +131,7 @@ test('归一化：丢弃坏配置、去重 id、剪掉悬空绑定', () => {
     s2: { profileId: 'b' },
     s4: { profileId: 'a', mainDir: 'D:\\work\\alpha' },
   })
-  assert.equal(normalized.version, 3)
+  assert.equal(normalized.version, 4)
   // 旧文件没有 display：读入时补默认值，不把坏字段带进运行时。
   assert.deepEqual(normalized.display, { visibleLimit: 5, collapseHours: 0 })
 })
@@ -239,7 +239,7 @@ test('归一化：会话间消息配置坏值被夹紧，缺省补默认值', ()
     sessions: {},
     messaging: { windowSeconds: 0, maxMessages: 99999 },
   }, WIN)
-  assert.deepEqual(normalized.messaging, { windowSeconds: 1, maxMessages: 1000 })
+  assert.deepEqual(normalized.messaging, { windowSeconds: 1, maxMessages: 1000, readMode: 'body', readLimit: 20 })
 
   const kept = normalizeProfileState({
     version: 2,
@@ -247,18 +247,20 @@ test('归一化：会话间消息配置坏值被夹紧，缺省补默认值', ()
     sessions: {},
     messaging: { windowSeconds: 120, maxMessages: 50 },
   }, WIN)
-  assert.deepEqual(kept.messaging, { windowSeconds: 120, maxMessages: 50 })
+  assert.deepEqual(kept.messaging, { windowSeconds: 120, maxMessages: 50, readMode: 'body', readLimit: 20 })
 })
 
-test('空状态是有效的 v3 状态，并带默认显示与会话间消息配置', () => {
+test('空状态是有效的 v4 状态，并带默认显示、会话间消息、子代理配置与会话登记', () => {
   assert.deepEqual(defaultProfileState(), {
-    version: 3,
+    version: 4,
     profiles: [],
     sessions: {},
     worktrees: {},
     display: { visibleLimit: 5, collapseHours: 0 },
-    messaging: { windowSeconds: 60, maxMessages: 30 },
+    messaging: { windowSeconds: 60, maxMessages: 30, readMode: 'body', readLimit: 20 },
     worktree: { directory: '.worktrees', depth: 3 },
+    subagents: { identityFallback: 'auto', items: [] },
+    subagentSessions: {},
   })
 })
 

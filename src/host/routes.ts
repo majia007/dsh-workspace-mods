@@ -13,12 +13,16 @@ import { fenceRequest, prepareFence } from './connection-fence.ts'
 import { DEFAULT_DISPLAY } from '../display.ts'
 import { DEFAULT_MESSAGING } from '../messaging.ts'
 import { DEFAULT_WORKTREE } from '../worktree-config.ts'
+import { DEFAULT_SUBAGENTS_CONFIG } from '../subagent-config.ts'
+import { collectSubagentOptions } from './subagent-options.ts'
 import type { ProfileRuntime } from './runtime.ts'
 import type { NoteFn } from './state-store.ts'
 import type { WorktreeInfo, WorktreeManyRequest, WorktreeManyResult } from './worktree.ts'
 
 /** 路由路径；客户端只认这一条。 */
-export const PROFILE_ROUTE = '/workspace-sidebar/api/profiles'
+export const PROFILE_ROUTE = '/workspace-mods/api/profiles'
+/** 改名前的旧路径：保留一个过渡周期，客户端热更与旧 Host 交错的窗口与外部旧脚本仍可用。 */
+export const LEGACY_PROFILE_ROUTE = '/workspace-sidebar/api/profiles'
 
 /** worktree 动作的宿主面（由装配层注入，路由不直接依赖 worktree 模块的宿主细节）。 */
 export interface WorktreeRouteActions {
@@ -88,12 +92,17 @@ function sendJson(response: HttpResponse, status: number, value: unknown): void 
  * 绑定以 `会话 id → profileId` 表给客户端（侧栏行位置只认归属）；主目录另给一份解析结果
  * （`mainDirs`，已按配置目录集合校验、缺失回落默认主目录），顶部 chip 与工作树默认源共用。
  */
-function snapshot(runtime: ProfileRuntime, worktree: WorktreeRouteActions): Record<string, unknown> {
+async function snapshot(
+  ctx: Context,
+  runtime: ProfileRuntime,
+  worktree: WorktreeRouteActions,
+): Promise<Record<string, unknown>> {
   const state = runtime.state()
   // 两张表都只认这次解析出的有效绑定；否则主目录缺失会被客户端误当作旧记录而继承已失效的组。
   const mainDirs = runtime.mainDirsForSnapshot(state)
   return {
     ok: true,
+    version: state.version,
     profiles: state.profiles,
     sessions: Object.fromEntries(
       Object.entries(state.sessions)
@@ -105,6 +114,8 @@ function snapshot(runtime: ProfileRuntime, worktree: WorktreeRouteActions): Reco
     display: state.display ?? DEFAULT_DISPLAY,
     messaging: state.messaging ?? DEFAULT_MESSAGING,
     worktree: state.worktree ?? DEFAULT_WORKTREE,
+    subagents: state.subagents ?? DEFAULT_SUBAGENTS_CONFIG,
+    subagentOptions: await collectSubagentOptions(ctx),
     resolved: runtime.resolvedSessions(state, mainDirs),
   }
 }
@@ -134,10 +145,20 @@ export function createRoutes(
     return !fenceRequest(ctx, request, response, note)
   }
 
+  /** 快照组装失败时回 500 JSON（GET 与写动作回包共用，不让异常冒泡到 web 框架）。 */
+  async function sendSnapshot(response: HttpResponse): Promise<void> {
+    try {
+      sendJson(response, 200, await snapshot(ctx, runtime, worktree))
+    } catch (error) {
+      note('snapshot', error)
+      sendJson(response, 500, { ok: false, error: (error as Error).message || 'internal error' })
+    }
+  }
+
   const handleProfiles: RouteHandler = async (request, response) => {
     if (!guard(request, response)) return
     if (request.method === 'GET') {
-      sendJson(response, 200, snapshot(runtime, worktree))
+      await sendSnapshot(response)
       return
     }
     if (request.method !== 'POST') {
@@ -223,6 +244,16 @@ export function createRoutes(
           runtime.saveWorktree(payload)
           break
         }
+        case 'subagents': {
+          // 子代理配置整段保存：客户端已校验一次，这里严格校验后再落盘；
+          // 非法值不写状态（返回 400 原文），其余配置段不受影响。
+          const result = runtime.saveSubagents(payload['subagents'])
+          if (!result.ok) {
+            sendJson(response, 400, { ok: false, error: result.error })
+            return
+          }
+          break
+        }
         case 'archive': {
           // 归档的会话 id 由客户端按「最后活动时间」挑出来（与行上显示的时间同一口径），
           // Host 只执行；逐条失败随 200 一起回，不让一个会话挡住其余会话。
@@ -274,7 +305,7 @@ export function createRoutes(
               const result = await worktree.create(sessionId, request)
               // 部分成功也回 200：失败明细随快照一起带回，客户端提示「N 个仓库没建成」。
               sendJson(response, 200, {
-                ...snapshot(runtime, worktree),
+                ...await snapshot(ctx, runtime, worktree),
                 worktreeResult: { extras: result.extras, failures: result.failures },
               })
               return
@@ -306,7 +337,7 @@ export function createRoutes(
       sendJson(response, 500, { ok: false, error: (error as Error).message || 'internal error' })
       return
     }
-    sendJson(response, 200, snapshot(runtime, worktree))
+    await sendSnapshot(response)
   }
 
   return { handleProfiles }

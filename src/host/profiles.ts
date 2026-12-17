@@ -18,6 +18,13 @@ import { posix, win32 } from 'node:path'
 import { DEFAULT_DISPLAY, normalizeDisplay, type DisplayConfig } from '../display.ts'
 import { DEFAULT_MESSAGING, normalizeMessaging, type MessagingConfig } from '../messaging.ts'
 import { DEFAULT_WORKTREE, normalizeWorktree, type WorktreeConfig } from '../worktree-config.ts'
+import {
+  DEFAULT_SUBAGENTS_CONFIG,
+  normalizeSubagentSessions,
+  normalizeSubagentsConfig,
+  type SubagentSessionRegistry,
+  type SubagentsConfig,
+} from '../subagent-config.ts'
 
 /** 一个目录：模型看到的别名与真实绝对路径。 */
 export interface WorkspaceExtra {
@@ -83,7 +90,7 @@ export interface WorkspaceWorktreeRecord {
 
 /** 持久化状态；`sessions` 是会话 → 显式绑定（工作组 + 会话主目录）。 */
 export interface WorkspaceProfileState {
-  readonly version: 3
+  readonly version: 4
   readonly profiles: readonly WorkspaceProfile[]
   readonly sessions: Readonly<Record<string, SessionBinding>>
   /**
@@ -97,18 +104,24 @@ export interface WorkspaceProfileState {
   readonly messaging: MessagingConfig
   /** Git 工作树配置（池目录 / 子仓库递归深度）；同一份文件、同一份快照。 */
   readonly worktree: WorktreeConfig
+  /** 子代理配置（具名子代理列表与身份说明默认行为）。 */
+  readonly subagents: SubagentsConfig
+  /** 子代理会话登记（sessionId → 创建时生效的快照）；有界。 */
+  readonly subagentSessions: SubagentSessionRegistry
 }
 
 /** 空状态。 */
 export function defaultProfileState(): WorkspaceProfileState {
   return {
-    version: 3,
+    version: 4,
     profiles: [],
     sessions: {},
     worktrees: {},
     display: DEFAULT_DISPLAY,
     messaging: DEFAULT_MESSAGING,
     worktree: DEFAULT_WORKTREE,
+    subagents: DEFAULT_SUBAGENTS_CONFIG,
+    subagentSessions: {},
   }
 }
 
@@ -267,8 +280,9 @@ function uniqueAlias(base: string, taken: ReadonlySet<string>): string {
 
 /**
  * 从磁盘内容还原状态：坏字段静默丢弃，坏配置整份丢弃（不让一条坏数据毁掉面板）。
- * 也读得懂 v1 文件（没有 `rootAlias`、多一个 `default` 字段）：别名按目录尾段补，
- * `default` 直接忽略——同默认主目录的优先权已经不存在了。
+ * 读入接受 v1–v4（不按 `version` 分支，缺字段补默认、未知字段丢弃）：v1 没有
+ * `rootAlias`、多一个 `default` 字段，别名按目录尾段补；v2 绑定是字符串；v3 加了配置段；
+ * v4 新增子代理配置与会话登记，旧文件缺这两段时补空段、不改任何既有值。输出恒为 v4。
  * @param raw - `JSON.parse` 后的值。
  * @param platform - 可注入平台。
  * @returns 归一化状态。
@@ -303,13 +317,15 @@ export function normalizeProfileState(raw: unknown, platform: NodeJS.Platform = 
       : { profileId }
   }
   return {
-    version: 3,
+    version: 4,
     profiles,
     sessions,
     worktrees: normalizeWorktrees(record['worktrees'], platform),
     display: normalizeDisplay(record['display']),
     messaging: normalizeMessaging(record['messaging']),
     worktree: normalizeWorktree(record['worktree']),
+    subagents: normalizeSubagentsConfig(record['subagents']),
+    subagentSessions: normalizeSubagentSessions(record['subagentSessions']),
   }
 }
 

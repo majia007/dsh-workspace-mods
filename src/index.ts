@@ -45,14 +45,19 @@ import {
   type ReferenceCompletion,
   type ReferenceSessionLike,
 } from './host/reference-completion.ts'
-import { createRoutes, PROFILE_ROUTE } from './host/routes.ts'
+import { createRoutes, LEGACY_PROFILE_ROUTE, PROFILE_ROUTE } from './host/routes.ts'
 import { createProfileRuntime, type AgentLike, type SessionLike } from './host/runtime.ts'
 import { createRecallTool } from './host/recall/tools.ts'
 import { createSendLimiter } from './host/send-limiter.ts'
 import { createSessionCreateTool } from './host/session-create.ts'
 import { createSessionListTool } from './host/session-list.ts'
+import { createSessionReadTool } from './host/session-read.ts'
 import { createSessionSendTool } from './host/session-send.ts'
 import { createSessionWorktreeTool } from './host/session-worktree.ts'
+import { createSubagentCreateTool } from './host/subagent-create.ts'
+import {
+  installSubagentRuntime,
+} from './host/subagent-context.ts'
 import { createProfileStore } from './host/state-store.ts'
 import { renderWorktreeContext, worktreeInfo, worktreeIntoMany, worktreeReclaim, worktreeRestore, type WorktreeHost } from './host/worktree.ts'
 
@@ -81,6 +86,9 @@ export function apply(ctx: Context): void {
   const store = createProfileStore(note)
   store.load()
   const runtime = createProfileRuntime(ctx, store, note)
+  // 两个子代理运行时上下文与 AGENTS.md 闸门：注册与生命周期接线收在 subagent-context.ts，
+  // 这里只在 agent 生命周期事件里转发。
+  const subagentRuntime = installSubagentRuntime(ctx, runtime, note)
 
   // 附加目录的工作区指令：宿主的项目指令链以会话工作目录为界，工作组里与工作目录无包含
   // 关系的目录不在界内，由这里在首次触碰时补充（规则与预算口径见 host/instructions.ts）。
@@ -208,6 +216,24 @@ export function apply(ctx: Context): void {
           name: request.name,
         }, { signal }),
       })),
+      tools.register(createSubagentCreateTool({
+        get: (name) => ctx.get(name),
+        subagents: () => runtime.state().subagents,
+        rememberSession: (sessionId, record) => { runtime.rememberSubagentSession(sessionId, record) },
+        forgetSession: (sessionId) => { runtime.forgetSubagentSession(sessionId) },
+        setSessionName: (sessionId, name) => { runtime.setSubagentSessionName(sessionId, name) },
+      })),
+      tools.register(createSessionReadTool({
+        get: (name) => ctx.get(name),
+        onSessionEvent: listener => ctx.on('session/event', ((...args: never[]) => {
+          listener(args[0] as { id?: unknown } | null | undefined, args[1] as { type?: unknown; data?: unknown } | null | undefined)
+        }) as never) as unknown as () => void,
+        onAgentDisposed: listener => ctx.on('agent/disposed', ((...args: never[]) => {
+          const agent = (args[0] as { agent?: { session?: { id?: unknown } | null } | null } | undefined)?.agent
+          listener(agent ?? null)
+        }) as never) as unknown as () => void,
+        defaults: () => runtime.state().messaging,
+      })),
     ]
     ctx.effect(() => () => {
       for (const dispose of disposers) {
@@ -219,7 +245,7 @@ export function apply(ctx: Context): void {
       }
     }, 'workspace-mods: session tools')
   } else {
-    note('tools', new Error('服务缺失，session_recall / session_list / session_send / session_worktree / session_create 不注册'))
+    note('tools', new Error('服务缺失，session_recall / session_list / session_send / session_worktree / session_create / subagent_create / session_read 不注册'))
   }
 
   // `@` 补全：宿主的 fileReferences 只索引会话工作目录，组里其余目录由本插件并入它的
@@ -262,7 +288,7 @@ export function apply(ctx: Context): void {
     name: PROFILE_CONTEXT_NAME,
     order: PROFILE_CONTEXT_ORDER,
     interpolate: false,
-    text: (context: { agent?: unknown }) => {
+    text: (context) => {
       const session = (context.agent as AgentLike | undefined)?.session
       if (session === undefined || session === null) return ''
       const target = session as SessionLike
@@ -295,6 +321,8 @@ export function apply(ctx: Context): void {
     // 恢复的会话可能带着很久以前结算的索引（Host 进程内缓存）：先标陈旧，下一次查询
     // 旧值先答、后台重建。
     completion?.invalidate(payload.agent.session as ReferenceSessionLike | null | undefined)
+    // 登记为「不注入 AGENTS.md」的子代理：在自身作用域注册闸门（resume 时重新注册）。
+    subagentRuntime.onAgentCreated(payload.agent)
   })
   ctx.on('agent/disposed', (...args: never[]) => {
     const payload = args[0] as { agent?: AgentLike } | undefined
@@ -304,6 +332,7 @@ export function apply(ctx: Context): void {
     if (typeof sessionId === 'string') {
       missingNotices.delete(sessionId)
     }
+    subagentRuntime.onAgentDisposed(payload.agent)
     runtime.release(payload.agent)
     completion?.invalidate(payload.agent.session as ReferenceSessionLike | null | undefined)
   })
@@ -360,12 +389,15 @@ export function apply(ctx: Context): void {
         create: (sessionId, request) => worktreeIntoMany(worktreeHost, sessionId, request),
         restore: sessionId => worktreeRestore(worktreeHost, sessionId),
       })
-      const dispose = web.register({ kind: 'exact', path: PROFILE_ROUTE, handler: routes.handleProfiles })
+      const disposeNew = web.register({ kind: 'exact', path: PROFILE_ROUTE, handler: routes.handleProfiles })
+      const disposeLegacy = web.register({ kind: 'exact', path: LEGACY_PROFILE_ROUTE, handler: routes.handleProfiles })
       sctx.effect(() => () => {
-        try {
-          ;(dispose as () => void)()
-        } catch (error) {
-          note('route dispose', error)
+        for (const dispose of [disposeNew, disposeLegacy]) {
+          try {
+            ;(dispose as () => void)()
+          } catch (error) {
+            note('route dispose', error)
+          }
         }
       }, 'workspace-sidebar: profile routes')
     } catch (error) {

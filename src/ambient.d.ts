@@ -183,6 +183,13 @@ declare module '@deepseek-ai/cordis' {
 
   /** 插件两半用到的 ctx 成员面;服务成员在宿主里由各服务包 declare-merge 注入,
    * 此处内联为必选成员(client apply 经 fiber inject 运行期必在)。 */
+  export interface HostAssembleContext {
+    agent?: {
+      session?: { id?: unknown; header?: Record<string, unknown> | null } | null
+      options?: { provider?: unknown; model?: unknown; reasoningEffort?: unknown } | null
+    } | null
+    modelSelection?: { provider?: unknown; model?: unknown; reasoningEffort?: unknown } | null
+  }
   export interface Context {
     root: this
     effect(execute: () => Disposable | Iterable<Disposable> | void, label?: string): Disposable
@@ -212,10 +219,12 @@ declare module '@deepseek-ai/cordis' {
       context(entry: {
         name: string
         order: number
-        text: string | ((context: { agent?: unknown }) => string)
+        text: string | ((context: HostAssembleContext) => string)
         interpolate?: boolean
         required?: boolean
       }): Disposable
+      /** 上下文排序组名 → 数值顺序(宿主 `getContextOrder` 消费面)。 */
+      getContextOrder?(name: string): number
     }
     /** Host 半边的沙箱策略面:按会话登记额外可写根(workspace-write 生效)。 */
     sandboxPolicy: {

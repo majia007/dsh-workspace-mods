@@ -59,7 +59,7 @@ test('injects the twelve stylesheets through the CSS-modules injector', () => {
     'profiles/WorktreeChip.module.css',
     'profiles/ProfilesDialog.module.css',
     'profiles/WorktreeDialog.module.css',
-    'config/ConfigSection.module.css',
+    'config/ConfigPage.module.css',
   ]) {
     assert.ok(bundle.includes(`"${sheet}"`), `the ${sheet} sheet must be in the registry order`)
   }
@@ -101,8 +101,39 @@ test('class names keep the dsws- prefix of the pre-migration compiler', () => {
   assert.match(bundle, /"mainDirChip": "dsws-mainDirChip"/)
   assert.match(bundle, /"mainDirChipIcon": "dsws-mainDirChipIcon"/)
   assert.match(bundle, /"mainDirChipLabel": "dsws-mainDirChipLabel"/)
-  // 组合包详情页的显示配置分区。
-  assert.match(bundle, /"configSection": "dsws-configSection"/)
+  // 「工作台配置」独立配置页（类名带 configPage 前缀，与旧 ConfigSection 表单不同表）。
+  assert.match(bundle, /"configPage": "dsws-configPage"/)
+  assert.match(bundle, /"configPageHead": "dsws-configPageHead"/)
+  assert.match(bundle, /"configPageTabs": "dsws-configPageTabs"/)
+  assert.match(bundle, /"configPageTabActive": "dsws-configPageTabActive"/)
+  assert.match(bundle, /"configPageScroll": "dsws-configPageScroll"/)
+  assert.match(bundle, /"configPageCard": "dsws-configPageCard"/)
+  assert.match(bundle, /"configPageSubagentItem": "dsws-configPageSubagentItem"/)
+  // 旧配置表单的类名不应再出现在产物里。
+  assert.doesNotMatch(bundle, /"configSection"\s*:/)
+  assert.equal(bundle.includes('dsws-configSection'), false)
+})
+
+test('standalone config page ships its route, tab hooks and field anchors', () => {
+  // 数据面两处路由常量都迁到新路径（旧路径只留 Host 别名，不再由客户端请求）。
+  assert.ok(bundle.includes('/workspace-mods/api/profiles'), 'client must call the renamed profiles route')
+  assert.equal(bundle.includes('/workspace-sidebar/api/profiles'), false, 'client must not keep the legacy route')
+  // 真机/冒烟锚点：页面根、四页签按钮、未保存标记与稳定 data-field。
+  assert.ok(bundle.includes('data-config-page'), 'page root must carry data-config-page')
+  assert.ok(bundle.includes('"data-tab"') || bundle.includes('data-tab'), 'tab buttons must carry data-tab')
+  assert.ok(bundle.includes('data-dirty'), 'tab buttons must carry data-dirty when dirty')
+  assert.ok(bundle.includes('data-field'), 'form controls must carry stable data-field')
+  // 四个页签的字段锚点与页面结构标记都随产物发出。
+  for (const marker of [
+    'display.visibleLimit', 'messaging.readMode', 'worktree.directory',
+    'subagents.item.', '四个页签',
+  ]) {
+    assert.ok(bundle.includes(marker), `config page marker ${marker} must ship`)
+  }
+  // 新动作形状：subagents 保存带整段配置；旧配置槽注册与表单文案不再出现。
+  assert.ok(bundle.includes('"subagents"'), 'subagents action/snapshot field must ship')
+  assert.equal(bundle.includes('plugins.bundle.config'), false, 'old bundle config slot must be gone')
+  assert.equal(bundle.includes('plugins.row.config'), false, 'old row config slot must be gone')
 })
 
 test('archive candidates skip Sessions the list has not pulled yet', () => {

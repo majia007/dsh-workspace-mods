@@ -17,7 +17,7 @@ export interface ArchiveOutcome {
 }
 
 /** 唯一路由；与 Host `host/routes.ts` 的 `PROFILE_ROUTE` 同步。 */
-const ROUTE = '/workspace-sidebar/api/profiles'
+const ROUTE = '/workspace-mods/api/profiles'
 
 /**
  * 归档一批会话。

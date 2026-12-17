@@ -98,7 +98,7 @@
  *    the same row timestamp as the per-row entry (no batch cap: the route
  *    executes every submitted id; membership is not row-visibility filtered).
  * 15. Each group's base row count and an optional age cutoff are configurable on
- *    the bundle detail page (`plugins.bundle.config`, keyed by package name):
+ *    the standalone "工作台配置" config page (`sidebar.panellist` entry + `main` keyed page):
  *    Sessions older than the configured hours (by the row timestamp) and rows
  *    beyond the count fold into the same "show remaining N" row. Expanding a
  *    group restores them; rows with live work, an owed answer, a draft, the
@@ -141,7 +141,7 @@ import { WorktreeMenuEntry } from './profiles/WorktreeMenuEntry.tsx'
 import { WorktreeHeaderChip, WorktreeHeroButton } from './profiles/WorktreeChip.tsx'
 import { HeroWorkgroupChip } from './profiles/HeroWorkgroupChip.tsx'
 import { MainDirChip } from './profiles/MainDirChip.tsx'
-import { ConfigSection } from './config/ConfigSection.tsx'
+import { ConfigPage, ConfigSidebarGlyph, CONFIG_PAGE_ID, CONFIG_PAGE_LABEL } from './config/ConfigPage.tsx'
 import { openArchive } from './archive/ui.ts'
 import { claimProfileSession, currentProfileClaims, releaseProfileSession } from './profiles/claims.ts'
 import { createForkInheritance, installForkInheritance } from './profiles/fork-inherit.ts'
@@ -170,8 +170,6 @@ import type { OpenWorkspace } from './contract/slots.ts'
 const SLOT = 'sidebar.workspaces'
 /** This plugin's own copy (the filter controls, the draft mark), kept apart from the upstream namespace. */
 const FILTER_NS = 'workspace-sidebar'
-/** 组合包详情页配置的 key：宿主按账本里的包名决定画不画这个分区。 */
-const PACKAGE_NAME = '@jia-tools/dsh-workspace-mods'
 /** 本插件在宿主菜单里的图标键：宿主的 `contextMenu.icon` 是按 key 找的具名槽。 */
 const ARCHIVE_ICON_KEY = 'workspace-sidebar:archive'
 /** 工作组「编辑」菜单项的图标键。 */
@@ -277,6 +275,31 @@ function createShadow(
  * @param ctx - client root context.
  */
 export function apply(ctx: Context): void {
+  // 页头关闭按钮：动态捕获可选服务 layout（静态 inject 名单不动），关闭时 selectPanel(null)
+  // 回到会话；服务缺失就不给 main 的 inject face 传 closePanel，页头不渲染关闭按钮。
+  let layoutService: unknown = null
+  try {
+    ctx.inject(['layout'], (scoped: Context) => {
+      layoutService = (scoped as unknown as { layout?: unknown }).layout
+      return () => { layoutService = null }
+    })
+  } catch {
+    /* 无 layout 时页头不渲染关闭按钮，侧栏入口仍可正常切换 */
+  }
+  const layout = (): { selectPanel?: (id: unknown) => void } | undefined => {
+    try {
+      return (layoutService ?? ctx.get('layout')) as { selectPanel?: (id: unknown) => void } | undefined
+    } catch {
+      return undefined
+    }
+  }
+  const closeConfigPanel = (): void => {
+    try {
+      layout()?.selectPanel?.(null)
+    } catch {
+      /* 控制器缺失 */
+    }
+  }
   // 样式不走 apply：factory 求值期按清单注入，已存在的标签只更新变化的正文。
   ctx.effect(() => ctx.locale.register(FILTER_NS, {
     zh: FILTER_ZH, en: FILTER_EN,
@@ -446,22 +469,28 @@ export function apply(ctx: Context): void {
     },
     WorktreeHeroButton as never,
   ))
-  // 组合包详情页的「侧栏与协作」分区（侧栏显示 + 会话间消息 + Git 工作树）。key 是包名本身，
-  // 不是行 id：宿主按账本里的包名决定详情页画不画这一块；表单自己读写插件配置
-  // （见 config/ConfigSection）。
-  ctx.slots.inject('plugins.bundle.config' as never, () => ctx.slots.register(
-    { name: 'plugins.bundle.config', key: PACKAGE_NAME } as never,
-    ConfigSection as never,
-  ))
-  // 行配置页（插件页里组件行的「配置」控件）：与组合包详情页共用同一张表单，只是不加卡片
-  // （宿主页面自带版式）。key 是 `<包名>#<行 id>`，与 package.json / cordis.patch.yml 对齐。
-  ctx.slots.inject('plugins.row.config' as never, () => ctx.slots.register(
+  // 「工作台配置」独立配置页：侧栏「全局面板」列表的图标入口（点击由布局层 selectPanel 完成），
+  // 与 main keyed 页面同 id 配对。
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register(
     {
-      name: 'plugins.row.config',
-      key: `${PACKAGE_NAME}#workspace-mods`,
-      inject: () => ({ variant: 'row' }),
+      name: 'sidebar.panellist',
+      id: CONFIG_PAGE_ID,
+      order: 50,
+      label: () => CONFIG_PAGE_LABEL,
+    },
+    ConfigSidebarGlyph as never,
+  ))
+  ctx.slots.inject('main', () => ctx.slots.register(
+    {
+      name: 'main',
+      key: CONFIG_PAGE_ID,
+      // 无 layout 服务时不传 closePanel，页头因此不渲染关闭按钮；有服务时关闭调 selectPanel(null)。
+      inject: () => ({
+        presentation: 'panel',
+        ...(layout() === undefined ? {} : { closePanel: closeConfigPanel }),
+      }),
     } as never,
-    ConfigSection as never,
+    ConfigPage as never,
   ))
   ctx.effect(() => persistSidebarWidth(ctx), 'workspace-sidebar: sidebar width')
   // 菜单图标：宿主的 contextMenu 覆盖层按 action 的 icon.key 找具名槽（找不到只是没图标），

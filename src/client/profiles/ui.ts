@@ -80,8 +80,15 @@ export function useProfilesUi(): ProfilesUiState {
 /** 在途的后台读取（见 {@link refreshProfilesQuietly}）；没有时为 null。 */
 let quietRefresh: Promise<void> | null = null
 
-/** 重新读一次快照（保留对话框开关状态）。 */
-export async function reloadProfiles(): Promise<void> {
+/**
+ * 重新读一次快照（保留对话框开关状态）。
+ * @returns 本次读取的结果：成功带新快照；失败带错误原文（同时写进面板的 error 席位）。
+ *   「重新读取」按钮据此决定是丢弃草稿还是保留草稿并提示。
+ */
+export async function reloadProfiles(): Promise<{
+  readonly snapshot: ProfilesSnapshot | null
+  readonly error: string | null
+}> {
   const appliedAtStart = appliedMutations
   setState({ loading: true, error: null })
   try {
@@ -92,11 +99,15 @@ export async function reloadProfiles(): Promise<void> {
     // 否则刚写下的绑定会被旧快照冲掉（行先进入工作组、又被挪回工作区）。
     if (appliedAtStart !== appliedMutations) {
       setState({ loading: false })
-      return
+      // 读在途时有写落盘：这份快照可能早于那次写；用刚写回的快照回给调用方（不是失败）。
+      return { snapshot: state.snapshot, error: null }
     }
     setState({ snapshot, loading: false })
+    return { snapshot, error: null }
   } catch (error) {
-    setState({ loading: false, error: (error as Error).message || String(error) })
+    const message = (error as Error).message || String(error)
+    setState({ loading: false, error: message })
+    return { snapshot: null, error: message }
   }
 }
 
@@ -237,6 +248,22 @@ function mergeBinding(current: ProfilesSnapshot, incoming: ProfilesSnapshot, id:
 }
 
 /**
+ * 配置页写回包晚于另一次写落地时，只合入本次动作对应的配置段。
+ *
+ * 四个配置动作各写各的段；若整份用旧回包覆盖，会把先前已落在 state.snapshot 的
+ * 另一页签新值回滚。只取本次段（且以返回快照为准），其余字段保留当前快照。
+ */
+function mergeConfigAction(current: ProfilesSnapshot, incoming: ProfilesSnapshot, action: string): ProfilesSnapshot {
+  switch (action) {
+    case 'display': return { ...current, display: incoming.display }
+    case 'messaging': return { ...current, messaging: incoming.messaging }
+    case 'worktree-config': return { ...current, worktree: incoming.worktree }
+    case 'subagents': return { ...current, subagents: incoming.subagents }
+    default: return incoming
+  }
+}
+
+/**
  * 跑一次写操作，成功则用 Host 返回的快照覆盖本地。
  * @param body - 透传给 Host 的动作。
  * @param options - `quiet`：不占面板的 loading/error 席位（绑定这类后台写入自己处理错误
@@ -249,24 +276,30 @@ export async function runProfileMutation(
 ): Promise<{
   readonly error: string | null
   readonly conflicts: readonly string[]
+  /** 成功时 Host 返回的最新快照（写完即刻的整份快照）；失败为 null。 */
+  readonly snapshot: ProfilesSnapshot | null
 }> {
   if (options.quiet !== true) setState({ loading: true, error: null })
   const appliedAtStart = appliedMutations
   try {
     const incoming = await mutateProfiles(body)
-    const snapshot = appliedAtStart !== appliedMutations && state.snapshot !== null
-      && body.action === 'bind' && typeof body.sessionId === 'string'
-      ? mergeBinding(state.snapshot, incoming, body.sessionId)
-      : incoming
+    const current = state.snapshot
+    const stale = appliedAtStart !== appliedMutations && current !== null
+    const action = typeof body.action === 'string' ? body.action : ''
+    const snapshot = stale && action === 'bind' && typeof body.sessionId === 'string'
+      ? mergeBinding(current, incoming, body.sessionId)
+      : stale && (action === 'display' || action === 'messaging' || action === 'worktree-config' || action === 'subagents')
+        ? mergeConfigAction(current, incoming, action)
+        : incoming
     appliedMutations += 1
     setState(options.quiet === true ? { snapshot } : { snapshot, loading: false })
-    return { error: null, conflicts: [] }
+    return { error: null, conflicts: [], snapshot }
   } catch (error) {
     const message = (error as Error).message || String(error)
     const conflicts = error instanceof ProfilesRequestError ? error.conflicts : []
     // 冲突不是失败：对话框要用它弹二次确认，顶部不再同时显示一条红色错误。
     if (options.quiet !== true) setState({ loading: false, error: conflicts.length > 0 ? null : message })
-    return { error: message, conflicts }
+    return { error: message, conflicts, snapshot: null }
   }
 }
 

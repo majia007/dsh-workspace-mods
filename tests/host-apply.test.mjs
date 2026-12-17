@@ -15,11 +15,13 @@ function makeContext(service, overrides = {}) {
   const events = new Map()
   const provided = new Map()
   const contexts = []
+  const routes = []
   const ctx = {
     effects,
     events,
     provided,
     contexts,
+    routes,
     service,
     sessionProjections: { register: async () => ({ dispose: async () => {} }) },
     systemPrompt: { context: (definition) => { contexts.push(definition); return () => {} } },
@@ -38,7 +40,14 @@ function makeContext(service, overrides = {}) {
     get(name) {
       if (name in overrides) return overrides[name]
       if (name === 'fileReferences') return service
-      if (name === 'webServer') return { register: () => () => {} }
+      if (name === 'webServer') {
+        return {
+          register: (route) => {
+            routes.push(route)
+            return () => {}
+          },
+        }
+      }
       return undefined
     },
     inject(_names, callback) {
@@ -56,8 +65,8 @@ async function makeHome() {
   await mkdir(join(api, 'src'), { recursive: true })
   await mkdir(app, { recursive: true })
   await writeFile(join(api, 'src', 'useAuth.ts'), 'auth')
-  await writeFile(join(home, 'workspace-sidebar.json'), JSON.stringify({
-    version: 3,
+  await writeFile(join(home, 'workspace-mods.json'), JSON.stringify({
+    version: 4,
     profiles: [{ id: 'p1', name: '一号', root: app, rootAlias: 'app', extras: [{ alias: 'api', path: api }] }],
     sessions: { s1: { profileId: 'p1' } },
   }))
@@ -209,6 +218,24 @@ test('没有 fileReferences 服务时 apply 不抛（精简组合）', async () 
   }
 })
 
+test('apply 同时注册新旧配置路由：/workspace-mods 为准，旧路径保留过渡别名', async () => {
+  const { home } = await makeHome()
+  const previous = process.env['DSH_HOME']
+  process.env['DSH_HOME'] = home
+  const ctx = makeContext(undefined)
+  try {
+    apply(ctx)
+    const paths = ctx.routes.map(route => route.path).sort()
+    assert.deepEqual(paths, ['/workspace-mods/api/profiles', '/workspace-sidebar/api/profiles'])
+    assert.equal(ctx.routes[0].handler, ctx.routes[1].handler)
+  } finally {
+    for (const dispose of ctx.effects) dispose?.()
+    if (previous === undefined) delete process.env['DSH_HOME']
+    else process.env['DSH_HOME'] = previous
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
 /** 所有装配用例都走和宿主一致的 output schema 门禁。 */
 function toolRegistry(registered) {
   return {
@@ -220,7 +247,7 @@ function toolRegistry(registered) {
   }
 }
 
-test('注册五个会话工具，卸载时一并注销', async () => {
+test('注册七个会话工具，卸载时一并注销', async () => {
   const { home } = await makeHome()
   const previous = process.env['DSH_HOME']
   process.env['DSH_HOME'] = home
@@ -228,13 +255,15 @@ test('注册五个会话工具，卸载时一并注销', async () => {
   const ctx = makeContext(undefined, { tools: toolRegistry(registered) })
   try {
     apply(ctx)
-    assert.deepEqual([...registered.keys()].sort(), ['session_create', 'session_list', 'session_recall', 'session_send', 'session_worktree'])
+    assert.deepEqual([...registered.keys()].sort(), [
+      'session_create', 'session_list', 'session_read', 'session_recall', 'session_send', 'session_worktree', 'subagent_create',
+    ])
     for (const dispose of ctx.effects) {
       try {
         if (typeof dispose === 'function') dispose()
       } catch (_error) { /* 卸载期的失败不影响断言 */ }
     }
-    assert.equal(registered.size, 0, '卸载后五个工具都应注销')
+    assert.equal(registered.size, 0, '卸载后七个工具都应注销')
   } finally {
     if (previous === undefined) delete process.env['DSH_HOME']
     else process.env['DSH_HOME'] = previous
@@ -254,8 +283,8 @@ test('session_create 接线：建会话期间别的实例移除了落地目录�
     sessionController: {
       async create({ cwd }) {
         calls.push(cwd)
-        await writeFile(join(home, 'workspace-sidebar.json'), JSON.stringify({
-          version: 3, profiles: [{ id: 'p1', name: '一号', root: app, rootAlias: 'app', extras: [] }], sessions: {},
+        await writeFile(join(home, 'workspace-mods.json'), JSON.stringify({
+          version: 4, profiles: [{ id: 'p1', name: '一号', root: app, rootAlias: 'app', extras: [] }], sessions: {},
         }))
         return { sessionId: 's-new' }
       },
@@ -270,7 +299,7 @@ test('session_create 接线：建会话期间别的实例移除了落地目录�
     )
     assert.deepEqual(calls, [api])
     assert.equal(ctx.provided.get('workspaceGroups').directoriesFor('s-new'), undefined)
-    assert.deepEqual(JSON.parse(await readFile(join(home, 'workspace-sidebar.json'), 'utf8')).sessions, {})
+    assert.deepEqual(JSON.parse(await readFile(join(home, 'workspace-mods.json'), 'utf8')).sessions, {})
   } finally {
     for (const dispose of ctx.effects) dispose?.()
     if (previous === undefined) delete process.env['DSH_HOME']
@@ -290,8 +319,8 @@ test('工作树装配：默认源依次取有效会话主目录、所属工作�
     workingDirectory: { get: () => join(home, 'projection') },
   })
   try {
-    await writeFile(join(home, 'workspace-sidebar.json'), JSON.stringify({
-      version: 3, profiles: [{ id: 'p1', name: '一号', root: app, rootAlias: 'app', extras: [{ alias: 'api', path: api }] }],
+    await writeFile(join(home, 'workspace-mods.json'), JSON.stringify({
+      version: 4, profiles: [{ id: 'p1', name: '一号', root: app, rootAlias: 'app', extras: [{ alias: 'api', path: api }] }],
       sessions: { fork: { profileId: 'p1', mainDir: api }, old: { profileId: 'p1' } },
     }))
     apply(ctx)
@@ -322,8 +351,8 @@ test('worktree 接线：主检出消失时退出模式并留提示，附加检�
   const aliveExtra = join(home, 'alive-extra')
   await mkdir(aliveExtra, { recursive: true })
   const record = (path, extras = []) => ({ primary: { path, branch: 'dev', source: app }, createdAt: '', extras })
-  await writeFile(join(home, 'workspace-sidebar.json'), JSON.stringify({
-    version: 3,
+  await writeFile(join(home, 'workspace-mods.json'), JSON.stringify({
+    version: 4,
     profiles: [{ id: 'p1', name: '一号', root: app, rootAlias: 'app' }],
     sessions: {},
     worktrees: {
@@ -377,7 +406,7 @@ test('worktree 接线：主检出消失时退出模式并留提示，附加检�
     }
     let saved = null
     for (let attempt = 0; attempt < 100; attempt += 1) {
-      saved = JSON.parse(await readFile(join(home, 'workspace-sidebar.json'), 'utf8'))
+      saved = JSON.parse(await readFile(join(home, 'workspace-mods.json'), 'utf8'))
       if (saved.worktrees?.['s-gone'] === undefined && saved.worktrees?.['s-archived'] === undefined) break
       await new Promise(resolve => { setTimeout(resolve, 10) })
     }

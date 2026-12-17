@@ -28,7 +28,7 @@ const CSS_SHEET_ORDER = [
   'profiles/WorktreeChip.module.css',
   'profiles/ProfilesDialog.module.css',
   'profiles/WorktreeDialog.module.css',
-  'config/ConfigSection.module.css',
+  'config/ConfigPage.module.css',
 ]
 
 export function makeConfigs() {

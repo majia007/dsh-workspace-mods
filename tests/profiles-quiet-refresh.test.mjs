@@ -4,7 +4,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  profilesError, profilesLoading, refreshProfilesQuietly, reloadProfiles, sessionProfileOf,
+  profilesError, profilesLoading, refreshProfilesQuietly, reloadProfiles, runProfileMutation, sessionProfileOf,
 } from '../src/client/profiles/ui.ts'
 
 /** 按给定绑定表应答的 fetch 桩。 */
@@ -122,6 +122,52 @@ test('后台读取失败静默：不写面板错误，也不卡死下一次重�
     globalThis.fetch = respond({ 's-retry': 'ws_a' })
     await refreshProfilesQuietly()
     assert.equal(sessionProfileOf('s-retry'), 'ws_a', '失败后在途标记已清，下一次照常读取')
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('并发配置保存的回包乱序：晚到的 display 回包只合入自己的段，不回滚先落地的 messaging 新值', async () => {
+  const original = globalThis.fetch
+  try {
+    const pending = []
+    globalThis.fetch = (_url, init) => new Promise((resolve) => {
+      const body = JSON.parse(init.body)
+      pending.push({
+        action: body.action,
+        resolve: () => resolve({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            ok: true,
+            version: 4,
+            profiles: [],
+            sessions: {},
+            resolved: [],
+            display: { visibleLimit: body.action === 'display' ? 9 : 5, collapseHours: body.action === 'display' ? 3 : 0 },
+            messaging: {
+              windowSeconds: 60,
+              maxMessages: 30,
+              readMode: 'full',
+              readLimit: body.action === 'messaging' ? 42 : 20,
+            },
+          }),
+        }),
+      })
+    })
+    const first = runProfileMutation({ action: 'display', visibleLimit: 9, collapseHours: 3 })
+    const second = runProfileMutation({ action: 'messaging', windowSeconds: 60, maxMessages: 30, readMode: 'full', readLimit: 42 })
+    assert.deepEqual(pending.map(entry => entry.action), ['display', 'messaging'])
+    // 后发的 messaging 先回来落地，先发的 display 晚到。
+    pending[1].resolve()
+    const secondResult = await second
+    assert.equal(secondResult.snapshot.messaging.readLimit, 42)
+    pending[0].resolve()
+    const firstResult = await first
+    assert.deepEqual(firstResult.snapshot.display, { visibleLimit: 9, collapseHours: 3 })
+    assert.deepEqual(firstResult.snapshot.messaging, { windowSeconds: 60, maxMessages: 30, readMode: 'full', readLimit: 42 },
+      '晚到的旧回包不能把已落地的另一页签新值覆盖回默认')
+    assert.equal(firstResult.snapshot.version, 4)
   } finally {
     globalThis.fetch = original
   }

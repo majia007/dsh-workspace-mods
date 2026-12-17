@@ -28,6 +28,12 @@ import { renderProfileContext } from './prompt.ts'
 import { normalizeDisplay } from '../display.ts'
 import { normalizeMessaging } from '../messaging.ts'
 import { normalizeWorktree } from '../worktree-config.ts'
+import {
+  removeSubagentSession,
+  upsertSubagentSession,
+  validateSubagentsForSave,
+  type SubagentSessionRecord,
+} from '../subagent-config.ts'
 import type { NoteFn, ProfileStore } from './state-store.ts'
 
 /** 会话的最小面：id 与 recorded cwd。 */
@@ -146,6 +152,16 @@ export interface ProfileRuntime {
   saveMessaging(input: unknown): { ok: true; state: WorkspaceProfileState }
   /** 保存 Git 工作树配置（池目录 / 子仓库递归深度）。 */
   saveWorktree(input: unknown): { ok: true; state: WorkspaceProfileState }
+  /** 保存子代理配置（具名子代理列表 + 身份说明默认行为）；严格校验，非法不落盘。 */
+  saveSubagents(input: unknown): { ok: true; state: WorkspaceProfileState } | { ok: false; error: string }
+  /** 登记一条子代理会话快照（创建前写盘；落盘失败抛出，调用方据此不启动）。 */
+  rememberSubagentSession(sessionId: string, record: SubagentSessionRecord): void
+  /** 启动失败回滚一条子代理会话登记（尽力而为，失败只记诊断）。 */
+  forgetSubagentSession(sessionId: string): void
+  /** 回填激活返回的实际子代理名（尽力而为，失败只记诊断）。 */
+  setSubagentSessionName(sessionId: string, name: string): void
+  /** 读取一条子代理会话登记（无则 undefined）。 */
+  subagentSessionOf(sessionId: string): SubagentSessionRecord | undefined
   /** 存活会话当前的解析结果（配置面板据此显示「此会话正在用哪份」）。 */
   resolvedSessions(
     state?: WorkspaceProfileState,
@@ -422,7 +438,11 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
     },
   }
 
-  const commit = (next: WorkspaceProfileState, previous?: WorkspaceProfileState): { ok: true; state: WorkspaceProfileState } => {
+  const commit = (
+    next: WorkspaceProfileState,
+    previous?: WorkspaceProfileState,
+    effects: 'groups' | 'none' = 'groups',
+  ): { ok: true; state: WorkspaceProfileState } => {
     // 工作组与绑定是用户可重试的整笔修改，落盘失败须保留原归属，不能先更新可写根或
     // 返回成功快照。工作树登记发生在宿主切 cwd 之后，不在此处回退那类运行时记录。
     store.state = next
@@ -432,8 +452,10 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
       if (previous !== undefined) store.state = previous
       throw error
     }
-    refreshAll()
-    notifyGroupsChanged()
+    if (effects === 'groups') {
+      refreshAll()
+      notifyGroupsChanged()
+    }
     return { ok: true, state: next }
   }
 
@@ -507,6 +529,48 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
     },
     saveWorktree(input) {
       return commit({ ...currentForWrite(), worktree: normalizeWorktree(input) })
+    },
+    saveSubagents(input) {
+      const validated = validateSubagentsForSave(input)
+      if (!validated.ok) return { ok: false, error: validated.error }
+      const current = currentForWrite()
+      return commit({ ...current, subagents: validated.value }, current, 'none')
+    },
+    rememberSubagentSession(sessionId, record) {
+      if (typeof sessionId !== 'string' || sessionId.trim() === '') return
+      const current = currentForWrite()
+      const subagentSessions = upsertSubagentSession(current.subagentSessions ?? {}, sessionId, record)
+      commit({ ...current, subagentSessions }, current, 'none')
+    },
+    forgetSubagentSession(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId.trim() === '') return
+      try {
+        const current = currentForWrite()
+        const existing = current.subagentSessions ?? {}
+        const subagentSessions = removeSubagentSession(existing, sessionId)
+        if (subagentSessions === existing) return
+        commit({ ...current, subagentSessions }, current, 'none')
+      } catch (error) {
+        note('forget subagent session', error)
+      }
+    },
+    setSubagentSessionName(sessionId, name) {
+      if (typeof sessionId !== 'string' || sessionId.trim() === '' || typeof name !== 'string' || name.trim() === '') return
+      try {
+        const current = currentForWrite()
+        const existing = current.subagentSessions?.[sessionId]
+        if (existing === undefined) return
+        const subagentSessions = {
+          ...current.subagentSessions,
+          [sessionId]: { ...existing, name: name.trim() },
+        }
+        commit({ ...current, subagentSessions }, current, 'none')
+      } catch (error) {
+        note('subagent session name', error)
+      }
+    },
+    subagentSessionOf(sessionId) {
+      return typeof sessionId === 'string' ? store.state.subagentSessions?.[sessionId] : undefined
     },
     bind(sessionId, profileId, mainDir, options = {}) {
       if (sessionId.trim() === '') return { ok: false, error: '会话 id 不能为空' }

@@ -1,0 +1,507 @@
+/*
+ * 「工作台配置」独立配置页（`ConfigPage.tsx` 配套样式表）。
+ *
+ * 版式按 `_docs/dsh-web-ui.md` §8：页头（34×34 图标 + 16/24 标题 + 12/18 说明 + 0.5px
+ * 底部分隔线）→ 固定页签行（宿主 SegmentedTabs sm 档几何）→ 可滚动卡片流 → 固定页脚
+ * 操作行；页面级左右边距统一 22px。
+ *
+ * 局部类名全部带 `configPage` 前缀：类名映射是 `dsws-[local]`，裸名会与其它样式表
+ * 同名类坍缩成同一个全局选择器（跨表同名由 client-artifact 断言守护）。
+ */
+
+/* ---------- 页面骨架 ---------- */
+
+.configPage {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--dsw-alias-bg-base, Canvas);
+  color: var(--dsw-alias-label-primary, CanvasText);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
+}
+
+/* 页头：14/12 内距 + 34px 图标，合计约 70px；底部分隔线归页头。 */
+.configPageHead {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 22px 12px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l4, color-mix(in srgb, CanvasText 12%, transparent));
+}
+
+.configPageHeadIcon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-2, color-mix(in srgb, CanvasText 6%, transparent));
+  color: var(--dsw-alias-label-secondary, GrayText);
+}
+
+.configPageHeadText {
+  flex: 1;
+  min-width: 0;
+}
+
+.configPageTitle {
+  margin: 0;
+  color: var(--dsw-alias-label-primary, CanvasText);
+  font-size: calc(16px + var(--dsws-font-boost, 0px));
+  font-weight: 600;
+  line-height: calc(24px + var(--dsws-font-boost, 0px));
+}
+
+.configPageSubtitle {
+  margin: 2px 0 0;
+  color: var(--dsw-alias-label-secondary, GrayText);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+}
+
+/* 关闭钮：30×30、radius-sm、贴右；无 layout 服务时组件不渲染它。 */
+.configPageClose {
+  appearance: none;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, GrayText);
+  font-family: inherit;
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.configPageClose:hover {
+  background: var(--dsw-alias-bg-layer-2, color-mix(in srgb, CanvasText 8%, transparent));
+  color: var(--dsw-alias-label-primary, CanvasText);
+}
+
+.configPageClose:focus-visible,
+.configPageTab:focus-visible,
+.configPageTabActive:focus-visible,
+.configPageRemoveItem:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, AccentColor));
+  outline-offset: 1px;
+}
+
+/* ---------- 固定页签行（页头分隔线之下、滚动区之上） ---------- */
+
+.configPageTabBar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 12px 22px 10px;
+}
+
+/* 轨道几何抄宿主 SegmentedTabs sm 档：2px 内距、md+2 圆角；4 个页签可横向滚动兜底。 */
+.configPageTabs {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  border-radius: calc(var(--dsw-radius-md, 12px) + 2px);
+  background: var(--dsw-alias-bg-module-platform, color-mix(in srgb, CanvasText 6%, transparent));
+}
+
+.configPageTab,
+.configPageTabActive {
+  appearance: none;
+  box-sizing: border-box;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 16px;
+  border: 0.5px solid transparent;
+  border-radius: var(--dsw-radius-md, 12px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, GrayText);
+  font-family: inherit;
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.configPageTab:hover {
+  color: var(--dsw-alias-label-primary, CanvasText);
+}
+
+.configPageTabActive {
+  border-color: var(--dsw-alias-border-l3, color-mix(in srgb, CanvasText 18%, transparent));
+  background: var(--dsw-alias-bg-layer-3, Canvas);
+  color: var(--dsw-alias-label-primary, CanvasText);
+  font-weight: 600;
+}
+
+/* 未保存圆点：全圆必须配 corner-shape: round 退出宿主的 superellipse。 */
+.configPageDirtyDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--dsw-alias-brand-primary, AccentColor);
+}
+
+/* ---------- 可滚动正文（卡片流） ---------- */
+
+.configPageScroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 12px 22px 26px;
+}
+
+/* 四个面板都在 DOM 里，用 hidden 隐藏；作者样式里的 display 会盖过 UA 的 [hidden]，
+   所以必须显式关掉，否则切页签后四个面板会一起摊开。 */
+.configPagePanel {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.configPagePanel[hidden] {
+  display: none;
+}
+
+/* ---------- 卡片（卡头 + 分隔线 + 正文；卡本体不设内距） ---------- */
+
+.configPageCard {
+  flex: none;
+  border: 0.5px solid var(--dsw-alias-border-l4, color-mix(in srgb, CanvasText 12%, transparent));
+  border-radius: var(--dsw-radius-lg, 16px);
+  background: var(--dsw-alias-bg-layer-1, Canvas);
+  padding: 0;
+  overflow: hidden;
+}
+
+.configPageCardHead {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 12px 16px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l4, color-mix(in srgb, CanvasText 12%, transparent));
+}
+
+.configPageCardTitle {
+  margin: 0;
+  color: var(--dsw-alias-label-primary, CanvasText);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
+  font-weight: 600;
+}
+
+.configPageCardDesc {
+  margin: 0;
+  color: var(--dsw-alias-label-tertiary, GrayText);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+  white-space: normal;
+}
+
+.configPageCardBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px 16px 14px;
+}
+
+/* ---------- 字段与控件 ---------- */
+
+.configPageField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.configPageFieldLabel {
+  color: var(--dsw-alias-label-secondary, GrayText);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
+}
+
+.configPageFieldReason {
+  color: var(--dsw-alias-state-warning-primary, var(--dsw-alias-label-secondary, GrayText));
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+  white-space: normal;
+}
+
+.configPageControl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.configPageInput,
+.configPageSelect,
+.configPageTextarea {
+  box-sizing: border-box;
+  border: 0.5px solid var(--dsw-alias-border-l4, color-mix(in srgb, CanvasText 12%, transparent));
+  border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-layer-1, Canvas);
+  color: var(--dsw-alias-label-primary, CanvasText);
+  font-family: inherit;
+  font-size: var(--dsws-fs-14, 14px);
+  line-height: calc(22px + var(--dsws-font-boost, 0px));
+  outline: none;
+}
+
+.configPageInput {
+  width: 104px;
+  height: 32px;
+  padding: 0 10px;
+}
+
+/* 目录类字段比数字字段长：单独给一档宽度，别撑破卡片。 */
+.configPageInputWide {
+  width: min(320px, 100%);
+}
+
+.configPageSelect {
+  width: 100%;
+  max-width: 360px;
+  height: 32px;
+  padding: 0 8px;
+}
+
+.configPageTextarea {
+  width: 100%;
+  max-width: 560px;
+  min-height: 96px;
+  padding: 8px 10px;
+  resize: vertical;
+}
+
+.configPageInput:focus,
+.configPageSelect:focus,
+.configPageTextarea:focus {
+  border-color: var(--dsw-alias-state-business-primary, AccentColor);
+  box-shadow: 0 0 0 var(--dsw-focus-ring-width, 2px) color-mix(in srgb, var(--dsw-alias-state-business-primary, AccentColor) 30%, transparent);
+}
+
+.configPageInput:focus-visible,
+.configPageSelect:focus-visible,
+.configPageTextarea:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, AccentColor));
+  outline-offset: 1px;
+}
+
+.configPageInput:disabled,
+.configPageSelect:disabled,
+.configPageTextarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.configPageUnit {
+  flex: none;
+  color: var(--dsw-alias-label-secondary, GrayText);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+}
+
+.configPageHint {
+  margin: 0;
+  color: var(--dsw-alias-label-tertiary, GrayText);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+  white-space: normal;
+}
+
+.configPageEmpty {
+  margin: 0;
+  padding: 8px 2px;
+  color: var(--dsw-alias-label-secondary, GrayText);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+}
+
+/* ---------- 子代理条目 ---------- */
+
+.configPageFieldGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px 12px;
+}
+
+.configPageRouteRow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.configPageRouteField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.configPageRouteLabel {
+  color: var(--dsw-alias-label-tertiary, GrayText);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+}
+
+.configPageSubagentItem {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 0.5px solid var(--dsw-alias-border-l4, color-mix(in srgb, CanvasText 12%, transparent));
+  border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-layer-2, color-mix(in srgb, CanvasText 4%, transparent));
+}
+
+.configPageSubagentHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.configPageSubagentTitle {
+  min-width: 0;
+  color: var(--dsw-alias-label-primary, CanvasText);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.configPageRemoveItem {
+  appearance: none;
+  flex: none;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: transparent;
+  color: var(--dsw-alias-state-error-primary, CanvasText);
+  font-family: inherit;
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+  cursor: pointer;
+}
+
+.configPageRemoveItem:hover {
+  background: var(--dsw-alias-interactive-bg-hover-danger, color-mix(in srgb, CanvasText 8%, transparent));
+}
+
+.configPageListActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ---------- 页签动作行与状态行 ---------- */
+
+.configPagePanelActions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 0 2px 2px;
+}
+
+.configPageActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.configPageStatusText {
+  flex: 1;
+  min-width: 160px;
+  margin: 0;
+  color: var(--dsw-alias-label-secondary, GrayText);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.configPageStatusText[data-kind='error'] {
+  color: var(--dsw-alias-state-error-primary, CanvasText);
+}
+
+.configPageErrorText {
+  margin: 0;
+  color: var(--dsw-alias-state-error-primary, CanvasText);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* 子代理页签底部的「工作组管理…」入口：说明在左、按钮在右，不另起卡片。 */
+.configPageWorkgroupRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 0 2px;
+}
+
+/* ---------- 固定页脚 ---------- */
+
+.configPageFoot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 22px;
+  border-top: 0.5px solid var(--dsw-alias-border-l4, color-mix(in srgb, CanvasText 12%, transparent));
+  background: var(--dsw-alias-bg-layer-1, Canvas);
+}
+
+.configPageFootNote {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--dsw-alias-label-secondary, GrayText);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.configPageFootNote[data-kind='error'] {
+  color: var(--dsw-alias-state-error-primary, CanvasText);
+}
+
+/* ---------- 加载态 ---------- */
+
+.configPageLoading {
+  padding: 16px 2px;
+  color: var(--dsw-alias-label-tertiary, GrayText);
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+}

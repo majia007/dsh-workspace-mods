@@ -484,6 +484,8 @@ test('saveMessaging 归一化窗口与条数，并保留工作组与绑定', () 
   assert.deepEqual(store.state.messaging, {
     windowSeconds: MESSAGING_WINDOW_MIN,
     maxMessages: MESSAGING_MAX_MAX,
+    readMode: 'body',
+    readLimit: 20,
   })
   assert.deepEqual(store.state.sessions, { s1: { profileId: 'p1' } })
   assert.equal(store.state.profiles.length, 1)

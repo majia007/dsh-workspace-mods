@@ -1,7 +1,7 @@
 /**
  * 工作组配置的浏览器端数据面。
  *
- * 配置的真源在 Host（`$DSH_HOME/workspace-sidebar.json`），这里只做 HTTP 调用的封装：
+ * 配置的真源在 Host（`$DSH_HOME/workspace-mods.json`），这里只做 HTTP 调用的封装：
  * GET 读快照、POST 写一次变更并拿回最新快照。错误统一抛 `Error(message)`，由对话框
  * 显示原文——Host 的校验信息是用户唯一能看到的解释。
  * @module client/profiles/api
@@ -10,6 +10,9 @@
 import { normalizeDisplay, type DisplayConfig } from '../../display.ts'
 import { normalizeMessaging, type MessagingConfig } from '../../messaging.ts'
 import { normalizeWorktree, type WorktreeConfig } from '../../worktree-config.ts'
+import {
+  normalizeSubagentsConfig, normalizeSubagentOptions, type SubagentOptions, type SubagentsConfig,
+} from '../../subagent-config.ts'
 import { insideDirectory, samePath } from './paths.ts'
 
 /** 一个附加目录（与 Host 侧同形）。 */
@@ -98,6 +101,8 @@ export interface WorktreeInfoView {
 
 /** GET/POST 共用的快照。 */
 export interface ProfilesSnapshot {
+  /** 状态文件版本（Host 回包带 `version`；旧 Host 缺字段时为 undefined）。 */
+  readonly version?: number
   readonly profiles: readonly WorkspaceProfileView[]
   /** 会话 id → 有效绑定的配置 id；与 mainDirs 同一批会话。 */
   readonly sessions: Readonly<Record<string, string>>
@@ -115,10 +120,14 @@ export interface ProfilesSnapshot {
   readonly messaging: MessagingConfig
   /** Git 工作树配置（池目录 / 子仓库递归深度）。 */
   readonly worktree: WorktreeConfig
+  /** 子代理配置段（旧 Host 缺字段时回落空配置）。 */
+  readonly subagents: SubagentsConfig
+  /** 子代理页签的选项目录（旧 Host 缺字段时回落不可用选项）。 */
+  readonly subagentOptions: SubagentOptions
 }
 
 /** 唯一路由；与 Host `host/routes.ts` 的 `PROFILE_ROUTE` 同步。 */
-const ROUTE = '/workspace-sidebar/api/profiles'
+const ROUTE = '/workspace-mods/api/profiles'
 
 /**
  * Host 拒绝一次写入时的错误：`conflicts` 是「保存会解除哪些会话的绑定」的会话 id，
@@ -192,7 +201,9 @@ function toSnapshot(record: Record<string, unknown> | null, status: number): Pro
       conflicts,
     )
   }
+  const rawVersion = record.version
   return {
+    ...(typeof rawVersion === 'number' && Number.isFinite(rawVersion) ? { version: rawVersion } : {}),
     profiles: record.profiles as WorkspaceProfileView[],
     sessions: (record.sessions ?? {}) as Readonly<Record<string, string>>,
     mainDirs: Object.fromEntries(
@@ -204,6 +215,9 @@ function toSnapshot(record: Record<string, unknown> | null, status: number): Pro
     display: normalizeDisplay(record.display),
     messaging: normalizeMessaging(record.messaging),
     worktree: normalizeWorktree(record.worktree),
+    // 旧 Host（HMR 错位窗口）缺这两段时回落默认值与「不可用」选项，页面显示原因而不是崩掉。
+    subagents: normalizeSubagentsConfig(record.subagents),
+    subagentOptions: normalizeSubagentOptions(record.subagentOptions),
   }
 }
 

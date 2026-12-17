@@ -74,7 +74,7 @@ const sheets = [
   ['WorktreeChip', '.dsws-worktreeChip'],
   ['ProfilesDialog', '.dsws-profilesDirAlias'],
   ['WorktreeDialog', '.dsws-worktreeRow'],
-  ['ConfigSection', '.dsws-configSection'],
+  ['ConfigPage', '.dsws-configPage'],
 ]
 assert.equal(appended.length, sheets.length, '十二张样式表各注入一次')
 for (const [index, [name, marker]] of sheets.entries()) {
@@ -98,9 +98,18 @@ const injectedServices = []
 const originalFork = async (request) => `child-of-${request.sessionId}`
 const sessionsService = { fork: originalFork }
 const menuContributions = []
+// 页头关闭动作:main 的 inject face 调 layout.selectPanel(null),这里记下调用参数。
+const closedPanels = []
+const layoutService = { selectPanel: (id) => { closedPanels.push(id) } }
 const ctx = {
   effect: (fn) => { fn(); return () => {} },
-  get: (name) => (name === 'sessions' ? sessionsService : undefined),
+  get: (name) => {
+    if (name === 'sessions') return sessionsService
+    if (name === 'layout') return layoutService
+    return undefined
+  },
+  // ctx.inject(['layout']) 回调拿到的 scoped.layout;与真实 Cordis 一样由 scoped 暴露。
+  layout: layoutService,
   // 宿主菜单注册表:apply 时往它上面挂两个贡献(工作区行 / 工作组行),桩只记账。
   contextMenus: { register: (contribution) => { menuContributions.push(contribution); return () => {} } },
   // 服务注入(ctx.inject)与槽位注入(ctx.slots.inject)是两套 API:桩里分别记账。
@@ -138,11 +147,11 @@ assert.deepEqual(injectedSlots, [
   'conversation.session.header.utilities',
   'conversation.session.header.utilities',
   'conversation.hero.options',
-  'plugins.bundle.config',
-  'plugins.row.config',
+  'sidebar.panellist',
+  'main',
   'contextMenu.icon',
   'conversation.hero.options',
-], '会话行菜单（归属 + worktree）、会话顶部主目录标记与 worktree 标记、组合包详情页/行配置页、菜单图标与 hero 入口必须挂到宿主槽位')
+], '会话行菜单（归属 + worktree）、会话顶部主目录标记与 worktree 标记、侧栏全局面板入口与 main 配置页、菜单图标与 hero 入口必须挂到宿主槽位')
 // 两个槽各有两条：只数 inject 次数会漏掉注册错组件、顺序反了、会话 id 丢失等问题。
 for (const [name, id, order, component] of [
   ['conversation.session.header.utilities', 'workspace-sidebar:main-dir', 39, 'MainDirChip'],
@@ -164,14 +173,63 @@ for (const [name, id, order, component] of [
 assert.deepEqual(slotRegistrations.filter(item => item.options.name === 'contextMenu.icon').map(item => item.options.key), [
   'workspace-sidebar:archive', 'workspace-sidebar:edit-workgroup',
 ], '菜单图标必须实际注册两个键')
-const configRegistration = slotRegistrations.find(item => item.options?.name === 'plugins.bundle.config' && item.options?.key !== undefined)
-assert.ok(configRegistration, '详情页配置分区必须按包名注册')
-assert.equal(configRegistration.options.key, '@jia-tools/dsh-workspace-mods', '详情页配置的 key 是包名，不是行 id')
-assert.equal(typeof configRegistration.component, 'function', '详情页配置分区必须有组件')
-const rowConfigRegistration = slotRegistrations.find(item => item.options?.name === 'plugins.row.config')
-assert.ok(rowConfigRegistration, '行配置页必须按 <包名>#<行 id> 注册')
-assert.equal(rowConfigRegistration.options.key, '@jia-tools/dsh-workspace-mods#workspace-mods', '行配置页 key 是包名加行 id')
-assert.deepEqual(injectedServices, ['sessions', 'uiWorkspace,workspaces,sessions'], '分叉继承独立等待，两个新会话入口共用本页会话与工作区服务')
+// 「工作台配置」独立配置页：侧栏全局面板入口（sidebar.panellist）与 main keyed 页面同 id 配对。
+const panelEntry = slotRegistrations.find(item => item.options?.name === 'sidebar.panellist' && item.options?.id === 'workspace-mods')
+assert.ok(panelEntry, '侧栏全局面板入口必须按 id=workspace-mods 注册')
+assert.equal(panelEntry.options.order, 50, '侧栏入口排在同区已有全局面板之后')
+assert.equal(panelEntry.options.label(), '工作台配置', '侧栏入口名必须与页面标题同字')
+assert.equal(typeof panelEntry.component, 'function', '侧栏入口图标必须是组件')
+const glyph = panelEntry.component({ size: 16, active: true })
+assert.equal(glyph?.type, 'svg', '侧栏入口图标必须接受 {size, active} 并渲染 SVG')
+const mainEntry = slotRegistrations.find(item => item.options?.name === 'main' && item.options?.key === 'workspace-mods')
+assert.ok(mainEntry, 'main 配置页必须按 key=workspace-mods 注册')
+assert.equal(typeof mainEntry.component, 'function', 'main 配置页必须有组件')
+const mainFace = mainEntry.options.inject()
+assert.equal(mainFace.presentation, 'panel', 'main 的 inject face 要带 presentation=panel')
+assert.equal(typeof mainFace.closePanel, 'function', '有 layout 服务时 closePanel 必须可调用')
+mainFace.closePanel()
+assert.deepEqual(closedPanels, [null], '关闭面板必须调 layout.selectPanel(null)')
+assert.equal(
+  slotRegistrations.some(item => item.options?.name === 'plugins.bundle.config' || item.options?.name === 'plugins.row.config'),
+  false,
+  '旧配置槽（plugins.bundle.config / plugins.row.config）注册必须已删除',
+)
+assert.deepEqual(injectedServices, ['layout', 'sessions', 'uiWorkspace,workspaces,sessions'], '关闭动作动态等待可选 layout；分叉继承独立等待，两个新会话入口共用本页会话与工作区服务')
+
+// 无 layout 服务时：inject(['layout']) 不炸，main 的 inject face 不传 closePanel（页头不渲染关闭按钮）。
+const noLayoutRegistrations = []
+const noLayoutCtx = {
+  effect: (fn) => { fn(); return () => {} },
+  get: () => undefined,
+  inject: (names, callback) => {
+    // 真实 Cordis 里可选服务缺失时回调不会执行;这里同样跳过 layout。
+    if (!names.includes('layout')) callback(noLayoutCtx)
+  },
+  contextMenus: { register: () => () => {} },
+  locale: ctx.locale,
+  slots: {
+    entries: () => [],
+    subscribe: () => () => {},
+    register: (options, component) => {
+      noLayoutRegistrations.push({ options, component })
+      return () => {}
+    },
+    inject: (key, callback) => {
+      const start = noLayoutRegistrations.length
+      const result = callback()
+      const disposers = typeof result === 'function' ? [result] : [...result]
+      assert.ok(noLayoutRegistrations.length > start, `${key} 注入回调没有注册组件`)
+      for (const { options } of noLayoutRegistrations.slice(start)) assert.equal(options.name, key)
+      return () => { for (const dispose of disposers) dispose() }
+    },
+  },
+}
+face.apply(noLayoutCtx)
+const noLayoutMain = noLayoutRegistrations.find(item => item.options?.name === 'main')
+assert.ok(noLayoutMain, '无 layout 服务时 main 配置页仍要注册')
+const noLayoutFace = noLayoutMain.options.inject()
+assert.equal(noLayoutFace.presentation, 'panel')
+assert.equal('closePanel' in noLayoutFace, false, '无 layout 服务时不传 closePanel，页头因此不渲染关闭按钮')
 assert.deepEqual(menuContributions.map(item => [item.id, item.target, item.order]), [
   ['workspace-sidebar:archive-workspace', 'workspace', 200],
   ['workspace-sidebar:workgroup', 'workgroup', 100],
