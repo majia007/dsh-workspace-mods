@@ -250,7 +250,7 @@
   - `tests/subagent-routes.test.mjs`：快照 `version` / `subagents` / `subagentOptions` 与 `subagents`
     动作（400/200）；
   - `tests/runtime-subagents.test.mjs`：`saveSubagents` 落盘与非法值拒绝、登记有界、v4 归一化。
-- 产物与离线激活：`pnpm build && pnpm test`；`tests/client-artifact.test.mjs` 断言 12 张样式表含
+- 产物与离线激活：`pnpm build && pnpm test`（默认门禁层；本模块测试跑 `pnpm run test:config`）；`tests/client-artifact.test.mjs` 断言 12 张样式表含
   `config/ConfigPage.module.css`、`configPage*` 类名、旧 `ConfigSection` 类名不再出现、页面锚点
   （`data-config-page`、`data-tab`、`data-dirty`、`data-field`、`display.visibleLimit`、
   `messaging.readMode`、`worktree.directory`、`subagents.item.`）与旧配置槽/旧路由字符串不出现；

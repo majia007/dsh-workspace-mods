@@ -215,7 +215,8 @@ dsh plugin --profile <profile> add @jia-tools/dsh-workspace-mods
 pnpm install
 pnpm build        # tsc → tsdown，输出 lib/
 pnpm run typecheck
-pnpm test         # 先跑 scripts/harness.mjs，再跑 tests/**
+pnpm test         # 默认门禁层：scripts/harness.mjs + 产物/装配/vendored 三道门禁（先 pnpm build）
+pnpm run test:all # 全量测试；模块测试另有 test:sidebar / test:workgroups / test:archive / test:session-tools / test:subagent / test:config，改哪个模块跑哪个
 ```
 
 - 装进 profile 的是 `lib/` 产物，所以改过 `src/` 必须重新 `pnpm build`。

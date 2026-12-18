@@ -37,11 +37,16 @@
 pnpm build            # tsc（出 lib/types 的 js + d.ts）→ tsdown（出 lib/index.js + lib/client.js）
 pnpm run typecheck    # tsc --noEmit
 node --check lib/index.js && node --check lib/client.js
-pnpm test             # tests/**（client-artifact 读 lib/，其余直接 import src/*.ts；改 src 后仍先 build）
+pnpm test             # 默认门禁层：harness + client-artifact / host-apply / shared-vendored（读 lib/，先 build）
+pnpm run test:sidebar / test:workgroups / test:archive / test:session-tools / test:subagent / test:config
+                      # 模块层：直测 src/*.ts（不经 harness、不读 lib/，无需先 build），改哪个模块跑哪个
+pnpm run test:all     # 全量：harness + tests/**（发版前或整仓回归时跑）
 node scripts/harness.mjs   # 离线激活：物化 browser factory 并调用 apply（桩只证明模块求值与 apply 的同步部分）
 ```
 
-输出收敛：`pnpm build`（tsdown `--logLevel warn`，干净构建零输出、警告与错误照常）与 `pnpm test`（安静 reporter，只打失败明细 + 一行汇总）默认安静；完整日志用 `pnpm run build:verbose` / `pnpm run test:verbose`。
+输出收敛：`pnpm build`（tsdown `--logLevel warn`，干净构建零输出、警告与错误照常）与 `pnpm test`（安静 reporter，只打失败明细 + 一行汇总）默认安静；完整日志用 `pnpm run build:verbose` / `pnpm run test:verbose`（后者是默认门禁层的 verbose 版，全量 verbose 用 `test:all:verbose`）。
+
+**测试分层**：默认 `pnpm test` 只跑门禁层（产物形态、Host 装配、vendored 哈希三道门禁 + harness 离线激活），模块逻辑测试不进默认层——每次 build 全跑的主要成本是 `worktree.test.mjs` 的真实 git 用例（Windows 单次 git spawn ~70ms，单文件占全量九成以上），其余模块同理；改完模块在开发期跑对应模块脚本即为验证，发版前用 `test:all` 全量兜底。模块脚本与上文「模块文档」表的对应：侧栏浏览区→`test:sidebar`、工作组→`test:workgroups`、快速归档→`test:archive`、会话工具→`test:session-tools`、子代理→`test:subagent`、「工作台配置」→`test:config`；跨模块文件在各所属模块脚本中重复列出（`profiles`/`profile-runtime`/`state-store` 归工作组与配置页、`worktree-config` 归会话工具与配置页、`subagent-routes` 归子代理与配置页、`host-archive` 归快速归档与配置页）。门禁层三文件（`client-artifact`/`host-apply`/`shared-vendored`）不归任何模块脚本，只走默认层与 `test:all`；全仓文件并集须恒等于 `tests/**/*.test.mjs`，增删测试文件时同步改对应脚本。
 
 真机：`pnpm build` 后约 1s client HMR 自动重挂 entry（不要刷新页面），再看侧栏；渲染层行为按「真机核对」人工核对。
 

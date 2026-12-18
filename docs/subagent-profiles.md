@@ -471,7 +471,7 @@ interface SubagentOptions {
   （`saveSubagents`、登记落盘与有界、v4 归一化）、`tests/subagent-integration.test.mjs`（上下文与闸门
   接线、7 工具经 Host 注册并可执行）、`tests/session-read.test.mjs`（读取/等待/截断）、
   `tests/config-page-model.test.mjs`（子代理草稿/脏判定/保存输入/状态机）。
-- 构建与门禁：`pnpm build` → `pnpm run typecheck` → `pnpm test`（含 `scripts/harness.mjs`）；产物断言
+- 构建与门禁：`pnpm build` → `pnpm run typecheck` → `pnpm test`（默认门禁层，含 `scripts/harness.mjs`；本模块测试跑 `pnpm run test:subagent`，全量跑 `pnpm run test:all`）；产物断言
   在 `tests/client-artifact.test.mjs`（`ConfigPage.module.css` 在 `CSS_SHEET_ORDER`、`configPage*` 类名、
   `subagents.item.` 等字段锚点、旧配置槽与旧路由不再出现）。
 - scc 侧回归（提供方）：`tests/profiles-service.test.mjs`、`tests/routes.test.mjs`、
