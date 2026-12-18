@@ -64,7 +64,7 @@ const face = captured.factory((name) => {
 // 每个标签由包名和文件基名标识；既看注入顺序，也看样式正文是否和标签一一对应。
 const sheets = [
   ['tokens', 'body{'],
-  ['WorkspacePicker', '.dsws-modalAction'],
+  ['WorkspacePicker', '.dsws-modalError'],
   ['Rows', '.dsws-sessionRow'],
   ['WorkspaceBrowser', '.dsws-headerMenu'],
   ['ArchiveDialog', '.dsws-archiveDaysRow'],

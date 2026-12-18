@@ -64,7 +64,6 @@ const cls = {
   extrasLine: css.profilesExtrasLine,
   rowActions: css.profilesRowActions,
   danger: css.profilesDanger,
-  listFooter: css.profilesListFooter,
   form: css.profilesForm,
   field: css.profilesField,
   label: css.profilesLabel,
@@ -80,7 +79,6 @@ const cls = {
   confirm: css.profilesConfirm,
   confirmList: css.profilesConfirmList,
   confirmActions: css.profilesConfirmActions,
-  formFooter: css.profilesFormFooter,
 }
 
 export type { ProfilesDialogWorkspace }
@@ -276,6 +274,40 @@ function OpenProfilesDialog({ workspaces, onStartSession, sessionWorkspace, sess
   const shownError = localError ?? error
   const shownNotice = unbinding || binding === 'unbind' ? '正在解除绑定…' : binding === 'bind' ? '正在绑定工作组…' : notice
 
+  // 页脚只放当前模式的主动作（列表态「新建工作组」、编辑态「取消 / 保存」）；
+  // 关闭走右上角 × / Esc / 点遮罩，不再单设文字「关闭」按钮，避免与正文按钮叠两层。
+  const footer = draft === null ? (
+    <Button
+      variant="primary"
+      onClick={() => {
+        // 从会话进入时预填该会话的工作区，省得再从下拉里找一遍。
+        setDraft(newDraft(anchorPath))
+        setLocalError(null)
+        setNotice(null)
+        setPendingUnbind(null)
+      }}
+    >
+      新建工作组
+    </Button>
+  ) : (
+    <>
+      <Button
+        variant="outline"
+        disabled={loading}
+        onClick={() => { setDraft(null); setLocalError(null); setPendingUnbind(null) }}
+      >
+        取消
+      </Button>
+      <Button
+        variant="primary"
+        disabled={loading || pendingUnbind !== null}
+        onClick={() => { void save() }}
+      >
+        保存
+      </Button>
+    </>
+  )
+
   return (
     <Modal
       open={open}
@@ -283,7 +315,7 @@ function OpenProfilesDialog({ workspaces, onStartSession, sessionWorkspace, sess
       closeLabel="关闭"
       title="工作组管理"
       className={cls.modal}
-      footer={<Button variant="outline" disabled={loading} onClick={closeProfiles}>关闭</Button>}
+      footer={footer}
     >
       <div className={cls.root}>
         <div className={cls.hintGroup}>
@@ -401,21 +433,6 @@ function OpenProfilesDialog({ workspaces, onStartSession, sessionWorkspace, sess
                 </div>
               ))}
             </div>
-            <div className={cls.listFooter}>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => {
-                  // 从会话进入时预填该会话的工作区，省得再从下拉里找一遍。
-                  setDraft(newDraft(anchorPath))
-                  setLocalError(null)
-                  setNotice(null)
-                  setPendingUnbind(null)
-                }}
-              >
-                新建工作组
-              </Button>
-            </div>
           </>
         )}
 
@@ -493,22 +510,6 @@ function OpenProfilesDialog({ workspaces, onStartSession, sessionWorkspace, sess
               <p className={cls.hint}>
                 会话主目录在创建或绑定时确定，决定工作树的默认源目录。会话未记录主目录，或原目录已移出工作组时，使用组的默认主目录。
               </p>
-            </div>
-            <div className={cls.formFooter}>
-              <Button
-                variant="outline"
-                disabled={loading}
-                onClick={() => { setDraft(null); setLocalError(null); setPendingUnbind(null) }}
-              >
-                取消
-              </Button>
-              <Button
-                variant="primary"
-                disabled={loading || pendingUnbind !== null}
-                onClick={() => { void save() }}
-              >
-                保存
-              </Button>
             </div>
           </div>
         )}

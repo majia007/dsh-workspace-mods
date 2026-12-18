@@ -978,15 +978,21 @@ test('renderWorktreeContext：只有附加检出时说明工作目录未动', ()
   assert.match(text, /分支 fix、feature\/fix/)
 })
 
-test('renderWorktreeContext：不在检出里但工作区有池时只说目录与绕开（未绑定时按工作区找）', async () => {
+test('renderWorktreeContext：不在检出里但有池时，工作组只说通则、未绑定给绝对池路径', async () => {
   await withRoot('dshwm-wt-context-', async (root) => {
-    await mkdir(join(root, POOL), { recursive: true })
-    const bound = makeHost({ dirs: [root] })
-    const expected = `worktree 目录：${join(root, POOL)}（Git worktree 池，编辑、查询时绕开）`
-    assert.equal(renderWorktreeContext(bound.host, { id: SESSION_ID }), expected)
+    // 池只在第二条目录下（第一条没有池）：触发提示，但不能单列那一条的绝对路径。
+    const other = join(root, 'other')
+    await mkdir(join(other, POOL), { recursive: true })
+    const bound = makeHost({ dirs: [root, other] })
+    const boundText = renderWorktreeContext(bound.host, { id: SESSION_ID })
+    assert.equal(boundText, `worktree：检出池在每个目录各自的 ${POOL} 下（编辑、查询时绕开）`)
+    assert.equal(boundText.includes(other), false, '不单列某一条目录的绝对池路径')
 
-    const unbound = makeHost({ cwd: 'D:/elsewhere', registry: [{ path: root, sessionIds: [SESSION_ID] }] })
-    assert.equal(renderWorktreeContext(unbound.host, { id: SESSION_ID }), expected)
+    const unbound = makeHost({ cwd: 'D:/elsewhere', registry: [{ path: other, sessionIds: [SESSION_ID] }] })
+    assert.equal(
+      renderWorktreeContext(unbound.host, { id: SESSION_ID }),
+      `worktree 目录：${join(other, POOL)}（Git worktree 池，编辑、查询时绕开）`,
+    )
   })
 })
 

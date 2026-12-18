@@ -2,9 +2,9 @@
 
 范围：`src/client/index.ts`、`src/client/{rows,tree,stores,drafts,aborts,contract,vendor}/`、`src/client/width-preference.ts`、`src/client/WorkspacePicker.tsx`、`src/client/WorkspacePicker.module.css`、`src/client/path-suffix.ts`、`src/activity.ts`、`src/host/activity.ts`、`upstream.json`、`scripts/upstream-check.mjs`、`tests/{group-status,session-recency,drafts,aborts,sidebar-width}.test.mjs`。全局约定、构建、样式与模块表见 `../AGENTS.md`；工作组见 `workgroups.md`。
 
-把宿主 `sidebar.workspaces` 槽的注册项**就地替换**成上游 `ui-workspace` 浏览区的 fork，并补十七处行为改动。`rows/` 五文件必须与上游保持 1:1 结构（方便 diff 与跟进），不按域重拆、不重命名；任何新增行为改动要同步下面的清单。
+把宿主 `sidebar.workspaces` 槽的注册项**就地替换**成上游 `ui-workspace` 浏览区的 fork，并补十八处行为改动。`rows/` 五文件必须与上游保持 1:1 结构（方便 diff 与跟进），不按域重拆、不重命名；任何新增行为改动要同步下面的清单。
 
-## 行为相对上游的十七处改动
+## 行为相对上游的十八处改动
 
 （`src/client/index.ts` 头注释列明，同源清单）
 
@@ -25,6 +25,7 @@
 15. 每组默认画出的会话条数与「自动折叠早于 N 小时」改为可在「工作台配置」配置页的「侧栏显示」页签配置（独立配置页，入口在侧栏「全局面板」列表；配置读写同一份 `$DSH_HOME/workspace-mods.json` 快照，保存走 `action: 'display'`）：超出条数、或行时间早于阈值且没有注意力标记的行，都收进同一个「展开其余 N 个会话」；点开后按同一条水位放出，不是归档。默认 5 条、不按时间折叠，与上游一致；运行中/等用户/有草稿/当前/被要求露出/异常中止/未读完成的行不受时间阈值影响。机制、数据、状态文件与真机核对见 `display-config.md`。
 16. 组行（工作区/工作组/未分组）有未读完成或异常中止徽标时多一枚「已读」文本按钮（徽标同款空心胶囊：灰边灰字，悬停填底；排在行操作最前，随行悬停与「...」、新建会话一起出现），点一次清掉本组两类通知：异常中止进第 7 条的本机已读记录，已完成未读另有一份按行时间记的本机已读记录（同一会话下次跑完行时间推进后重新亮起）。待答不算通知，不在清除范围；不写宿主阅读状态，与第 7 条同为「只记本机浏览器」。机制见「组行一键已读」。
 17. 视图选项菜单的「筛选会话」段多一枚可勾选的「隐藏空项目」（插件自己的浏览器存储键）：勾上后画不出任何会话行的项目行（工作区/工作组）不再列出；名称筛选框一有词就绕过它，空项目仍要能按名字被搜到。判据、取舍与真机核对见「空项目过滤（隐藏空项目）」。
+18. 目录选择器错误对话框的页脚按钮不再带上游的 `modalAction` `min-width` 下限：Modal 页脚动作统一用 `Button` 默认尺寸（约定见 `../AGENTS.md`「样式约定」），宽度随文案与内距走。
 
 ## 换组件机制
 
@@ -164,12 +165,12 @@
 
 `src/client/` 是 `@deepseek-ai/dsh-client-ui-workspace` 在 0.2.2-rc.1 时期 master 段的 fork，`contract/slots.ts` 与 `vendor/*` 是同期副本。上游不是某个 tag 而是 master 上的一段，所以基线提交与日期、已复核到哪、文件映射、fork 独有文件与已记录缺口全部落在仓库根的 `upstream.json`——换机器或过几周再查，都从同一份清单继续，不靠记忆。
 
-- **为什么用清单而不是直接 `diff -r`**：fork 有十七处有意行为改动、六个 fork 独有路径（含 `src/client/profiles/` 与 `src/client/contract/workspace.ts`）与裁剪过的 vendor 副本，裸 diff 每条都是噪音。清单固定「fork 文件 ↔ 上游路径」与「哪些是 fork 独有」，检查只报**上游自基线改过**的文件。
+- **为什么用清单而不是直接 `diff -r`**：fork 有十八处有意行为改动、六个 fork 独有路径（含 `src/client/profiles/` 与 `src/client/contract/workspace.ts`）与裁剪过的 vendor 副本，裸 diff 每条都是噪音。清单固定「fork 文件 ↔ 上游路径」与「哪些是 fork 独有」，检查只报**上游自基线改过**的文件。
 - **命令**：`pnpm upstream:check`（= `node scripts/upstream-check.mjs`）。`--drift` 连纯本地差异一起列；`--json` 机读；`--fail-on-drift` 有未复核提交时退出 1（可挂定时任务/CI）；`--update` 复核完成后把 `reviewedThrough` 推进到 checkout HEAD。
 - **复核流程**：`pnpm upstream:check` 看新提交 → `git -C <checkout> show <sha> -- <watch 路径>` 读逐条 diff → 决定「补 / 不补 / 观察」写进 `upstream.json` 的 `backlog`（`decision`: `adopted` / `rejected` / `observe`，`note` 写取舍与依赖）→ 跑 `--update`。
 - **checkout 解析**：`--checkout` > `DSH_SRC` > 清单的 `defaultCheckout`，与 `build/preset.mjs` 的基线校验同一约定；基线提交不在 checkout 里时脚本直接报错并提示 `git fetch --tags` 或改 `baselineCommit`。
 - **backlog 是唯一缺口清单**：Host 阅读状态、模糊搜索、picker Factory、session-status 拆分都在 `upstream.json` 里；不要在文档或会话里另抄一份，避免两边漂移。
-- **升级 DSH 后**：确认 checkout 已更新再跑检查；「文件落后表」里上游有改动、`fork↔HEAD` 同时变大的文件就是要人工合并的文件。合并时保持 `src/client/rows/` 与上游 1:1 结构，fork 行为改动仍只允许那十七处。
+- **升级 DSH 后**：确认 checkout 已更新再跑检查；「文件落后表」里上游有改动、`fork↔HEAD` 同时变大的文件就是要人工合并的文件。合并时保持 `src/client/rows/` 与上游 1:1 结构，fork 行为改动仍只允许那十八处。
 - **不持有未接线的实现副本**：菜单、会话操作对话框、toast、快捷键命令都在宿主 `ui-workspace` 里运行，本 fork 只留 `contract/` 的类型面（`contract/workspace.ts` 是上游 `navigation.ts`/`shortcuts.ts` 的裁剪版；本地实现副本已删）。要自己接其中一块时，从 checkout 重新 vendor **当时**的版本（`git -C <checkout> show <sha>:packages/client/ui-workspace/src/client/session-actions/context-menus.tsx` 等），不要恢复历史副本——旧副本既落后于上游、又会被 grep 当成活代码；这些上游文件不参与对账，但它们的变动仍会出现在 `upstream:check` 的未复核提交列表里。界面文案同理：本 fork 的字典是 `src/client/index.ts` 里的 `FILTER_NS`（只做 zh/en，其余语言回退 en），上游 `workspace` namespace 的多语言字典不再持有。
 
 ## 组件锚点
@@ -208,7 +209,7 @@
 
 ## 改动流程
 
-1. 读本文件与本模块组件锚点；行为改动先确认是否属于那十七处（不属于就要同步 `src/client/index.ts` 头注释与本文清单）。
+1. 读本文件与本模块组件锚点；行为改动先确认是否属于那十八处（不属于就要同步 `src/client/index.ts` 头注释与本文清单）。
 2. 按 `../AGENTS.md`「构建与验证」跑 typecheck → build → test → harness；测试与 harness 读 `lib/`，不 build 测的是旧产物。
 3. 真机按本文件「真机核对」的锚点验行为；Host 侧改动先按 `../AGENTS.md`「装载、安装与热重载」用 `set_plugin` 关→开。
 4. 上游有更新时按「上游同步」复核，决策写 `upstream.json` 的 `backlog`，不另抄缺口清单。

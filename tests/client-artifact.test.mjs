@@ -73,7 +73,7 @@ test('class names keep the dsws- prefix of the pre-migration compiler', () => {
   // bundler swap. Identity mapping (model-efforts) is NOT applicable here:
   // this package's locals are bare names (sessionRow), not full namespaces.
   assert.match(bundle, /"sessionRow": "dsws-sessionRow"/)
-  assert.match(bundle, /"modalAction": "dsws-modalAction"/)
+  assert.match(bundle, /"modalError": "dsws-modalError"/)
   // The Workspace header's folded-group badges ride the same mapping.
   assert.match(bundle, /"pendingBadge": "dsws-pendingBadge"/)
   assert.match(bundle, /"completedBadge": "dsws-completedBadge"/)
@@ -118,12 +118,13 @@ test('standalone config page ships its route, tab hooks and field anchors', () =
   // 数据面两处路由常量都迁到新路径（旧路径只留 Host 别名，不再由客户端请求）。
   assert.ok(bundle.includes('/workspace-mods/api/profiles'), 'client must call the renamed profiles route')
   assert.equal(bundle.includes('/workspace-sidebar/api/profiles'), false, 'client must not keep the legacy route')
-  // 真机/冒烟锚点：页面根、四页签按钮、未保存标记与稳定 data-field。
+  // 真机/冒烟锚点：页面根、五页签按钮、未保存标记与稳定 data-field。
   assert.ok(bundle.includes('data-config-page'), 'page root must carry data-config-page')
   assert.ok(bundle.includes('"data-tab"') || bundle.includes('data-tab'), 'tab buttons must carry data-tab')
   assert.ok(bundle.includes('data-dirty'), 'tab buttons must carry data-dirty when dirty')
   assert.ok(bundle.includes('data-field'), 'form controls must carry stable data-field')
-  // 四个页签的字段锚点与页面结构标记都随产物发出。
+  // 五个页签的字段锚点（工作组页签无字段锚点）与页面结构标记都随产物发出；
+  // 「四个页签」字样指带草稿的四页签（页脚文案与重新读取回执仍按此口径）。
   for (const marker of [
     'display.visibleLimit', 'messaging.readMode', 'worktree.directory',
     'subagents.item.', '四个页签',

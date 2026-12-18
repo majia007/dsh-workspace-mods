@@ -124,6 +124,9 @@
  *    otherwise turning the switch on would make it unreachable. The choice is
  *    remembered in this browser (the view store belongs to the host
  *    registration, so the fork cannot add state to it).
+ * 18. The directory-picker error dialog's footer buttons drop upstream's
+ *    modalAction min-width floor: Modal footer actions use the Button
+ *    default size (see AGENTS.md「样式约定」), width following label+padding.
  *
  * Safety net: the swapped component renders inside an error boundary whose
  * fallback is the original upstream component, so a crash in the fork shows the

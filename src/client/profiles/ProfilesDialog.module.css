@@ -171,13 +171,6 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
-.profilesListFooter,
-.profilesFormFooter {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
 .profilesForm {
   display: flex;
   flex-direction: column;
