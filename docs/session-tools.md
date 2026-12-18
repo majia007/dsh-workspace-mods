@@ -12,11 +12,11 @@
 
 ## 设计要点
 
-- 七个工具都在 `src/index.ts` 里按**可选服务**注册：`const tools = ctx.get('tools')`，
+- 会话工具都在 `src/index.ts` 里按**可选服务**注册：`const tools = ctx.get('tools')`，
   缺失时跳过注册、其余功能照常（`tools` 不写进 `export const inject`，否则单装/精简组合
   启动即失败）；注册顺序是 `session_recall` → `session_list` → `session_send` →
   `session_worktree` → `session_create` → `session_spawn` → `session_read`，注册随插件
-  fiber 卸载（`tools` 缺失时只记一条列出七个工具名的诊断）。
+  fiber 卸载（`tools` 缺失时只记一条列出全部工具名的诊断）。
 - 工具执行期一律 `ctx.get(name)` 现取服务，缺失给明确错误码；假 ctx 只证明「在期望时机
   调了期望服务」，真实服务形状以 DSH checkout 为准，真机行为以安装后实测为准。
 - `session_recall` / `session_list` / `session_read` 只读、可与其他只读调用并行
@@ -29,10 +29,10 @@
 
 ## `src/index.ts` 接线
 
-`src/index.ts` 在 `tools` 服务可用时一次性注册七个工具，并装配子代理相关的上下文、闸门与
+`src/index.ts` 在 `tools` 服务可用时一次性注册全部会话工具，并装配子代理相关的上下文、闸门与
 登记接线：
 
-- **工具面**：七个定义分别来自 `src/host/recall/tools.ts`、`src/host/session-list.ts`、
+- **工具面**：各工具定义分别来自 `src/host/recall/tools.ts`、`src/host/session-list.ts`、
   `src/host/session-send.ts`、`src/host/session-worktree.ts`、`src/host/session-create.ts`、
   `src/host/subagent-create.ts`、`src/host/session-read.ts`；装配层只注入宿主面：
   `session_send` 的限流器在 `apply` 里创建、配置每次现取 `runtime.state().messaging`；
@@ -64,7 +64,7 @@
 
 同步自根 `_docs/host-client-pitfalls.md` §12（权威源是 DSH checkout 的
 `packages/preset/agent-preset/skills/dsh-doc/references/tool-design.md`，随 `dsh-doc` 技能装进每台
-DSH）。七个工具的 `description` 与参数说明都按它写；改任何模型可见文本，前后都按第 5 条量一次。
+DSH）。各会话工具的 `description` 与参数说明都按它写；改任何模型可见文本，前后都按第 5 条量一次。
 
 **五条规则**：
 
@@ -80,7 +80,7 @@ DSH）。七个工具的 `description` 与参数说明都按它写；改任何�
    参数 JSON（不含 output），用 `placeholderTokens` 量同一摘要规则下的延迟占位；均经它的
    `src/tokens.ts` 按汉字与拉丁字符分档估算，不是提供方账单。
 
-**首句即延迟摘要**（跨插件契约）：装了 `dsh-session-context-config` 时这七个工具可能被设成「延迟」，
+**首句即延迟摘要**（跨插件契约）：装了 `dsh-session-context-config` 时这些会话工具可能被设成「延迟」，
 占位描述是 `【延迟】<描述首句>（完整参数用 tool_search）`，首句在 `。．！？.!?` 处切；不超过该插件的
 摘要预算（`dsh-session-context-config` 的 `SUMMARY_TOKEN_BUDGET`，按估算 token 计，中英文同一额度）
 时整句保留，更长才在子句或词边界截断加 `…`。所以**首句应当独立成句、一句话说清「做什么」**；占位
@@ -767,7 +767,7 @@ session_read 查询进度，session_list 不列子代理」，与描述一致。
   有界上限与 v4 归一化；`tests/messaging.test.mjs` 钉住限流归一化、表单脏检查与滑动窗口，
   `tests/config-page-model.test.mjs` 钉住草稿派生（含 `readMode` / `readLimit` 与子代理段）、
   脏判定与各页签保存载荷（工作组页签无保存载荷）。
-- `tests/host-apply.test.mjs` 钉住 `apply` 注册七个工具（`session_create` / `session_list` /
+- `tests/host-apply.test.mjs` 钉住 `apply` 注册会话工具（`session_create` / `session_list` /
   `session_read` / `session_recall` / `session_send` / `session_worktree` /
   `session_spawn`）、卸载后一并注销、同时注册新路由 `/workspace-mods/api/profiles` 与
   旧路径过渡别名，以及检出消失时退出 worktree 模式（主检出没了降级为「只有附加检出」并留
