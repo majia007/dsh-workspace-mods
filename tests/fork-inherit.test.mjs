@@ -126,8 +126,12 @@ test('还原只撤自己的包装，不覆盖别人换上去的实现', () => {
 })
 
 test('服务缺失或没有 fork 时不包装（silent no-op）', () => {
-  assert.equal(typeof installForkInheritance(undefined, () => {}), 'function')
-  assert.equal(typeof installForkInheritance({}, () => {}), 'function')
+  const absentRestore = installForkInheritance(undefined, () => {})
+  assert.equal(typeof absentRestore, 'function')
+  absentRestore()
+  const bare = {}
+  installForkInheritance(bare, () => {})
+  assert.equal(bare.fork, undefined)
 })
 
 test('traceable proxy：真实实例经 Symbol.for("cordis.original") 取', () => {

@@ -268,8 +268,12 @@ test('还原后透传；别人换掉实现后还原不覆盖；卸载后旧包�
 })
 
 test('服务缺失或没有 startSession 时不包装（silent no-op）', () => {
-  assert.equal(typeof installStartInheritance(undefined, makeDeps([], [])), 'function')
-  assert.equal(typeof installStartInheritance({}, makeDeps([], [])), 'function')
+  const absentRestore = installStartInheritance(undefined, makeDeps([], []))
+  assert.equal(typeof absentRestore, 'function')
+  absentRestore()
+  const bare = {}
+  installStartInheritance(bare, makeDeps([], []))
+  assert.equal(bare.startSession, undefined)
 })
 
 test('traceable proxy：包装落在真实实例上', () => {

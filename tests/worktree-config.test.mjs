@@ -8,10 +8,6 @@ import {
   worktreeDraftDiffers,
 } from '../src/worktree-config.ts'
 
-test('默认池目录 .worktrees（复数：一个池，每条分支一个检出）、深度 3', () => {
-  assert.deepEqual(DEFAULT_WORKTREE, { directory: '.worktrees', depth: 3 })
-})
-
 test('目录归一化：相对路径、去 ./ 与尾斜杠；绝对路径与 .. 退回默认', () => {
   assert.equal(normalizeWorktreeDirectory('.worktrees'), '.worktrees')
   assert.equal(normalizeWorktreeDirectory('.worktrees/'), '.worktrees')

@@ -146,8 +146,13 @@ test('还原只撤自己的包装；卸载后旧包装只透传；服务缺失�
   restore2()
   assert.equal(service.openWorkspace, foreign, '别人换上去的实现不被还原覆盖')
 
-  assert.equal(typeof installWorkspaceAdoption(undefined, makeDeps([])), 'function')
-  assert.equal(typeof installWorkspaceAdoption({}, makeDeps([])), 'function')
+  // 服务缺失/没有 openWorkspace 时返回可安全调用的还原函数，且不包装任何东西。
+  const absentRestore = installWorkspaceAdoption(undefined, makeDeps([]))
+  assert.equal(typeof absentRestore, 'function')
+  absentRestore()
+  const bare = {}
+  installWorkspaceAdoption(bare, makeDeps([]))
+  assert.equal(bare.openWorkspace, undefined)
 })
 
 /** Cordis 的方法接收方保留使用者 Context；解包后才是所有代理共用的实例。 */

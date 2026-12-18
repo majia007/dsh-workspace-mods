@@ -107,11 +107,12 @@ test('脏判定：编辑后还原回原值不算脏（数字、下拉、子代�
   assert.equal(isSubagentsDirty({ ...saved.subagents, items: [{ ...item, identityMode: 'auto', identityText: '残留文本' }] }, base.subagents), true)
   // 路由只选一半：脏（即使还没填模型）。
   assert.equal(isSubagentsDirty({ ...saved.subagents, items: [{ ...item, model: '' }] }, base.subagents), true)
-  // 比较串与对象键顺序无关（稳定序列化）。
-  assert.equal(
-    comparableSubagentsDraft(saved.subagents) === comparableSubagentsDraft(saved.subagents),
-    true,
-  )
+  // 比较串与对象键顺序无关（稳定序列化）：键序打乱的同一草稿比较串不变。
+  const reordered = {
+    items: saved.subagents.items.map(item => Object.fromEntries(Object.entries(item).reverse())),
+    identityFallback: saved.subagents.identityFallback,
+  }
+  assert.equal(comparableSubagentsDraft(reordered), comparableSubagentsDraft(saved.subagents))
   assert.notEqual(comparableSubagentsDraft(saved.subagents), comparableSubagentsConfig({ identityFallback: 'none', items: base.subagents.items }))
 })
 

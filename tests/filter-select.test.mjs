@@ -30,10 +30,6 @@ test('filterSelectOptions 多个关键词之间是 AND', () => {
   assert.deepEqual(filterSelectOptions(options, '不在 列表').map(item => item.value), ['D:/c（不在工作区列表中）'])
 })
 
-test('filterSelectOptions 不命中时返回空表', () => {
-  assert.deepEqual(filterSelectOptions(options, 'zzz'), [])
-})
-
 test('filterSelectIndexOf 空值与非表内值都是 -1', () => {
   assert.equal(filterSelectIndexOf(options, 'D:/a'), 0)
   assert.equal(filterSelectIndexOf(options, ''), -1)

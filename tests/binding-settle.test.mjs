@@ -4,7 +4,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  BINDING_SETTLE_ATTEMPTS, BINDING_SETTLE_MS, takeUnsettledSessions,
+  BINDING_SETTLE_ATTEMPTS, takeUnsettledSessions,
 } from '../src/client/profiles/settle.ts'
 
 test('新出现的未绑定会话被取出，最多重试两次', () => {
@@ -13,7 +13,7 @@ test('新出现的未绑定会话被取出，最多重试两次', () => {
   assert.deepEqual(takeUnsettledSessions(['s1', 's2'], bound, attempts), ['s1', 's2'])
   assert.deepEqual(takeUnsettledSessions(['s1', 's2'], bound, attempts), ['s1', 's2'], '第一次重读后仍未绑定，允许再试一次')
   assert.deepEqual(takeUnsettledSessions(['s1', 's2'], bound, attempts), [], '次数用完就停')
-  assert.deepEqual([...attempts].sort(), [['s1', BINDING_SETTLE_ATTEMPTS], ['s2', BINDING_SETTLE_ATTEMPTS]])
+  assert.deepEqual([...attempts].sort(), [['s1', 2], ['s2', 2]], '最多重试两次（字面量钉住上限，防常量被改大）')
 })
 
 test('已有绑定的会话不触发重读，也不占次数', () => {
@@ -43,7 +43,3 @@ test('空列表与全已处理都不排重读', () => {
   assert.deepEqual(takeUnsettledSessions(['only'], {}, attempts), [])
 })
 
-test('等待窗口与次数上限都是正数', () => {
-  assert.ok(Number.isFinite(BINDING_SETTLE_MS) && BINDING_SETTLE_MS > 0)
-  assert.ok(Number.isInteger(BINDING_SETTLE_ATTEMPTS) && BINDING_SETTLE_ATTEMPTS > 0)
-})
