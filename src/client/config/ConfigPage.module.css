@@ -176,8 +176,8 @@
   padding: 12px 22px 26px;
 }
 
-/* 四个面板都在 DOM 里，用 hidden 隐藏；作者样式里的 display 会盖过 UA 的 [hidden]，
-   所以必须显式关掉，否则切页签后四个面板会一起摊开。 */
+/* 各页签面板都在 DOM 里，用 hidden 隐藏；作者样式里的 display 会盖过 UA 的 [hidden]，
+   所以必须显式关掉，否则切页签后所有面板会一起摊开。 */
 .configPagePanel {
   flex: none;
   display: flex;
@@ -348,7 +348,7 @@
 
 /* 多列网格：控件配满宽变体（.configPageSubagentFill）填满列宽，不用单列字段的限宽——
    限宽会让宽屏下每列右侧留大片空白；auto-fit 在窄面板里自动折行。 */
-/* 名称/身份说明行：标签在左、控件在右（标签列定宽、控件列占满剩余；
+/* 名称/描述信息/上下文提示行：标签在左、控件在右（标签列定宽、控件列占满剩余；
    自定义文本域落在第二行控件列）。 */
 .configPageSubagentInlineRow {
   display: grid;
@@ -366,7 +366,7 @@
   min-width: 0;
 }
 
-/* 名称输入框与身份类型下拉同宽（控件列内定宽，窄于整列）；自定义文本域仍用满宽变体占满控件列。 */
+/* 名称输入框与描述/上下文提示下拉同宽（控件列内定宽，窄于整列）；自定义文本域仍用满宽变体占满控件列。 */
 .configPageSubagentInlineFieldWidth {
   flex: none;
   width: min(320px, 100%);

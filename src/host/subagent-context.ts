@@ -2,8 +2,9 @@
  * 子代理运行时上下文、AGENTS.md 闸门与它们的 Host 接线。
  *
  * 两个独立运行时上下文（`systemPrompt.context`）：
- * - `workspace-mods:subagent-identity`：创建时登记的身份说明（custom 原文 / auto 确定性模板 /
- *   none 不注入）。宿主 `subagent:identity`、`subagent:delegation` 原样保留，本上下文只做补充；
+ * - `workspace-mods:subagent-identity`：创建时登记的注入身份（custom 原文；auto 带描述正文时
+ *   组装 `你是{name}：{正文}`，无正文的存量 auto 走确定性模板；none 不注入）。宿主
+ *   `subagent:identity`、`subagent:delegation` 原样保留，本上下文只做补充；
  * - `workspace-mods:subagent-profile`：使用说明，列出具名配置、实际生效预设/模型/思考等级、
  *   AGENTS.md 是否注入与当前档位。
  * 两者都按 `context.agent.session.id` 查会话登记，非登记会话返回空串；注册为 `required: true`

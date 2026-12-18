@@ -2,7 +2,7 @@
  * 「工作台配置」独立配置页的纯逻辑：草稿模型、与宿主快照的差异判定、客户端校验、
  * 提交载荷与草稿状态机。
  *
- * 带草稿的四个页签互相独立（工作组页签无草稿，只放打开工作组管理对话框的入口）：
+ * 带草稿的页签互相独立（工作组页签无草稿，只放打开工作组管理对话框的入口）：
  * 每个页签只比较自己那一段；保存只提交当前页签的动作；保存成功
  * 用 Host 返回的快照更新基线（已保存页签回到宿主值，干净页签跟随新基线，脏页签保留
  * 草稿）。与快照比较前先把草稿归一化成与 Host 同形的字段——子代理尤其需要：下拉选回
@@ -39,7 +39,7 @@ export const SUPPORTED_SNAPSHOT_VERSION = 4
 export const HOST_OUTDATED_HINT = '宿主版本与页面不匹配（需要快照版本 4）；请重新加载插件或重启桌面后再保存。'
 
 /**
- * 快照是否可安全提交这四个页签的动作：版本严格等于当前 v4。
+ * 快照是否可安全提交带草稿页签的动作：版本严格等于当前 v4。
  * 旧 Host 缺 `version` 或版本不符时，保存可能把新字段静默归一成默认值，页面必须先拦下。
  * @param snapshot - 当前基线快照。
  * @returns 版本匹配可保存为 true。
@@ -48,10 +48,10 @@ export function isHostSnapshotCompatible(snapshot: ProfilesSnapshot): boolean {
   return snapshot.version === SUPPORTED_SNAPSHOT_VERSION
 }
 
-/** 五个页签的 id（页签按钮的 `data-tab` 与面板锚点共用）。 */
+/** 各页签的 id（页签按钮的 `data-tab` 与面板锚点共用）。 */
 export type ConfigTab = 'display' | 'messaging' | 'worktree' | 'subagents' | 'workgroups'
 
-/** 页签顺序与显示名（页面固定五页签；前四页签有草稿，工作组页签无草稿）。 */
+/** 页签顺序与显示名（工作组页签无草稿，其余页签有草稿）。 */
 export const CONFIG_TABS: readonly { readonly id: ConfigTab; readonly label: string }[] = [
   { id: 'display', label: '侧栏显示' },
   { id: 'messaging', label: '会话与消息' },
@@ -125,7 +125,7 @@ export interface SubagentsDraft {
   readonly items: readonly SubagentItemDraft[]
 }
 
-/** 五个页签的草稿集合（工作组页签恒为空草稿，见 {@link WorkgroupsDraft}）。 */
+/** 所有页签的草稿集合（工作组页签恒为空草稿，见 {@link WorkgroupsDraft}）。 */
 export interface ConfigDrafts {
   readonly display: DisplayDraft
   readonly messaging: MessagingDraft
@@ -134,7 +134,7 @@ export interface ConfigDrafts {
   readonly workgroups: WorkgroupsDraft
 }
 
-/** 草稿状态：基线快照 + 五个页签的草稿（快照未到时为 null）。 */
+/** 草稿状态：基线快照 + 所有页签的草稿（快照未到时为 null）。 */
 export interface ConfigDraftState {
   readonly baseline: ProfilesSnapshot | null
   readonly drafts: ConfigDrafts | null
@@ -176,7 +176,7 @@ function replaceTabDraft(drafts: ConfigDrafts, tab: ConfigTab, value: ConfigDraf
   }
 }
 
-/** 从一份宿主快照派生五个页签的初始草稿（工作组页签恒为空草稿）。 */
+/** 从一份宿主快照派生所有页签的初始草稿（工作组页签恒为空草稿）。 */
 export function draftsFromSnapshot(snapshot: ProfilesSnapshot): ConfigDrafts {
   return {
     display: displayDraftFrom(snapshot.display),
@@ -214,7 +214,7 @@ export function restoreTabDraft(drafts: ConfigDrafts, baseline: ProfilesSnapshot
  * 草稿状态机。
  *
  * - `snapshot`：store 快照更新（外部写入、侧栏绑定变化等）。干净页签跟随，脏页签保留。
- * - `reset`：「重新读取」成功——明确丢弃全部草稿，五页签都回到新快照（工作组恒为空草稿）。
+ * - `reset`：「重新读取」成功——明确丢弃全部草稿，所有页签都回到新快照（工作组恒为空草稿）。
  * - `saved`：本页签保存成功——已保存页签回到宿主值；保存期间该页签又被改过时保留
  *   更新的草稿（不吞掉在途编辑）；其它页签按干净/脏各自跟随或保留。
  * - `restore`：单页签还原。

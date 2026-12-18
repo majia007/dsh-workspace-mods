@@ -1,7 +1,8 @@
 /**
  * 子代理配置与子代理会话登记的纯函数（Host 与 Client 共用）。
  *
- * 配置模型：具名子代理列表 + `identityFallback`（未配置身份说明时的默认行为）。
+ * 配置模型：具名子代理列表（描述信息给调用方看、上下文提示注入给子代理）+
+ * `identityFallback`（未配置描述信息时的默认行为，也决定「使用描述信息」时的渲染方式）。
  * 模型路由沿用宿主语义：`provider` 与 `model` 成对（可整体缺省），`reasoningEffort`
  * 可选（省略即该模型默认档）。档位字段叫 `contextProfile`，与工作组配置里的
  * `profile` 区分。
@@ -19,7 +20,7 @@ export const SUBAGENT_NAME_MAX = 64
 export const SUBAGENT_PRESET_MAX = 120
 /** 模型路由字段上限。 */
 export const SUBAGENT_ROUTE_FIELD_MAX = 200
-/** 身份说明文本上限（去空白后）。 */
+/** 描述信息、上下文提示与工具身份文本的上限（去空白后）。 */
 export const SUBAGENT_IDENTITY_TEXT_MAX = 2000
 /** 具名配置条数上限。 */
 export const SUBAGENT_CONFIG_LIMIT = 100
@@ -64,7 +65,7 @@ export interface SubagentsConfig {
   readonly items: readonly NamedSubagent[]
 }
 
-/** 创建时生效并登记的身份说明。 */
+/** 创建时生效并登记的注入身份（custom 原文 / auto 可带描述正文 / none 不注入）。 */
 export interface SubagentSessionIdentity {
   readonly mode: 'custom' | 'auto' | 'none'
   readonly source: 'config' | 'tool' | 'default'
@@ -336,7 +337,7 @@ export function validateSubagentsForSave(input: unknown): SubagentsSaveResult {
   return { ok: true, value: { identityFallback: fallback ?? 'auto', items } }
 }
 
-/** 身份说明文本模板：确定性生成、不调用模型。 */
+/** 存量 auto 登记（无描述正文）的身份文本模板：确定性生成、不调用模型。 */
 export function renderAutoIdentity(name: string, configName: string | undefined): string {
   const display = name.trim() === '' ? '未命名子代理' : name.trim()
   if (configName !== undefined && configName.trim() !== '') {

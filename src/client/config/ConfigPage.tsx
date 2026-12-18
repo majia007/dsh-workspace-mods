@@ -2,7 +2,7 @@
  * 「工作台配置」独立配置页（`sidebar.panellist` 入口 + `main` keyed 页面）。
  *
  * 页面骨架按 `_docs/dsh-web-ui.md` §8：页头（图标/标题/说明/关闭钮）→ 固定页签行 →
- * 可滚动卡片流 → 固定页脚操作行。带草稿的四个页签各自持有草稿、脏判定、
+ * 可滚动卡片流 → 固定页脚操作行。带草稿的页签各自持有草稿、脏判定、
  * 保存/还原按钮与状态行（工作组页签无草稿、只放打开工作组管理对话框的入口）；
  * 面板常挂载（`hidden` 隐藏），切页签不丢草稿；保存只提交当前页签的动作。
  *
@@ -40,7 +40,7 @@ export const CONFIG_PAGE_ID = 'workspace-mods'
 /** 页面标题与侧栏条目名（两处必须同字）。 */
 export const CONFIG_PAGE_LABEL = '工作台配置'
 
-/** 空消息表（每次重读成功后用来清空五个页签的状态行）。 */
+/** 空消息表（每次重读成功后用来清空所有页签的状态行）。 */
 const EMPTY_MESSAGES: Record<ConfigTab, TabMessage | null> = {
   display: null,
   messaging: null,
@@ -59,7 +59,7 @@ const EMPTY_SAVING: Record<ConfigTab, boolean> = {
 }
 
 /** 页脚的常驻全局提示（说明草稿与「重新读取」的口径）。 */
-const GLOBAL_HINT = '四个页签的草稿互相独立；保存只提交当前页签，「重新读取」会丢弃全部未保存草稿。'
+const GLOBAL_HINT = '各页签的草稿互相独立；保存只提交当前页签，「重新读取」会丢弃全部未保存草稿。'
 
 /** 页脚全局提示的形态。 */
 type GlobalNoteKind = 'info' | 'ok' | 'error'
@@ -448,7 +448,7 @@ export function ConfigPage({ closePanel }: { readonly closePanel?: () => void } 
       }
       if (result.snapshot !== null) dispatch({ type: 'reset', snapshot: result.snapshot })
       setMessages(EMPTY_MESSAGES)
-      setGlobalNote({ kind: 'ok', text: '已重新读取配置，四个页签的未保存草稿已丢弃' })
+      setGlobalNote({ kind: 'ok', text: '已重新读取配置，全部未保存草稿已丢弃' })
     } catch (error) {
       if (mountedRef.current) {
         setGlobalNote({ kind: 'error', text: `重新读取失败：${error instanceof Error ? error.message : String(error)}` })
@@ -487,7 +487,7 @@ export function ConfigPage({ closePanel }: { readonly closePanel?: () => void } 
         <div className={css.configPageHeadText}>
           <h1 className={css.configPageTitle}>{CONFIG_PAGE_LABEL}</h1>
           <p className={css.configPageSubtitle}>
-            配置侧栏默认显示与自动折叠、会话间消息与读取默认值、Git 工作树检出池，以及具名子代理的身份与模型路由。
+            配置侧栏默认显示与自动折叠、会话间消息与读取默认值、Git 工作树检出池，以及具名子代理的描述信息、上下文提示与模型路由。
           </p>
         </div>
         {closePanel !== undefined && (
@@ -594,7 +594,7 @@ export function ConfigPage({ closePanel }: { readonly closePanel?: () => void } 
           </section>
         ) : (
           <div className={css.configPageLoading} role="status" aria-live="polite">
-            正在读取配置快照（侧栏显示、会话与消息、Git 工作树、子代理）…
+            正在读取配置快照…
           </div>
         )}
       </div>
@@ -604,7 +604,7 @@ export function ConfigPage({ closePanel }: { readonly closePanel?: () => void } 
           size="sm"
           disabled={reloading || anySaving}
           onClick={() => { void reload() }}
-          title="重新读取配置：从宿主重新获取快照，并丢弃四个页签里所有未保存的草稿"
+          title="重新读取配置：从宿主重新获取快照，并丢弃所有未保存的草稿"
           aria-label="重新读取配置（丢弃所有未保存草稿）"
         >
           {reloading ? '读取中…' : '重新读取'}

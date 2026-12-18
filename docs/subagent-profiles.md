@@ -5,7 +5,7 @@
 上下文（初始身份说明与使用说明）、按登记关闭工作区指令（AGENTS.md 闸门），以及在
 `dsh-session-context-config`（下称 scc）可用时通过 Host 服务 `sessionContextProfiles` 联动档位。
 
-本文是这块知识的模块文档；配置页五页签的整体版式、状态文件与路由见 [display-config.md](display-config.md)，
+本文是这块知识的模块文档；配置页的整体版式、状态文件与路由见 [display-config.md](display-config.md)，
 工具的参数与错误码总表见 [session-tools.md](session-tools.md)（`session_read` 与 `session_spawn`
 两节的完整契约以该文档为准，本文不重复抄参数表）。
 
@@ -13,7 +13,7 @@
 
 | 文件 | 职责 |
 |---|---|
-| `src/subagent-config.ts` | Host/Client 共用纯函数：具名配置与身份类型、读入归一化 `normalizeSubagentsConfig`、保存严格校验 `validateSubagentsForSave`、身份模板 `renderAutoIdentity` / `renderSubagentIdentity`、会话登记 `normalizeSubagentSessions` / `upsertSubagentSession` / `removeSubagentSession`、选项归一化 `normalizeSubagentOptions` 与 `EMPTY_SUBAGENT_OPTIONS` |
+| `src/subagent-config.ts` | Host/Client 共用纯函数：具名配置与描述信息/上下文提示类型、读入归一化 `normalizeSubagentsConfig`、保存严格校验 `validateSubagentsForSave`、身份模板 `renderAutoIdentity` / `renderSubagentIdentity`、会话登记 `normalizeSubagentSessions` / `upsertSubagentSession` / `removeSubagentSession`、选项归一化 `normalizeSubagentOptions` 与 `EMPTY_SUBAGENT_OPTIONS` |
 | `src/host/subagent-create.ts` | `session_spawn` 工具：参数校验、配置解析与覆盖、能力预检、档位指派、登记与启动、失败回滚、回执与 `ignored` |
 | `src/host/session-read.ts` / `src/host/session-read-model.ts` | `session_read` 工具：参数/等待/状态/读取；消息派生纯函数（body/full、配对、截断） |
 | `src/host/subagent-context.ts` | 两个运行时上下文的名字与文本渲染、`filterAgentsMdMessages` 闸门过滤 |
@@ -22,12 +22,12 @@
 | `src/host/profiles.ts` / `src/host/state-store.ts` | 状态 `version: 4` 的 `subagents` / `subagentSessions` 段、读盘归一化、`workspace-mods.json` 读写与旧文件迁移 |
 | `src/host/routes.ts` | 快照 `version` / `subagents` / `subagentOptions` 与 `subagents` POST 动作 |
 | `src/index.ts` | 7 工具注册、两个上下文注册、`agent/created` 闸门、`agent/disposed` 撤销、子代理登记接入工具 |
-| `src/client/config/ConfigPage.tsx` + `page-model.ts` + `ConfigPage.module.css` | 「子代理」页签（以及另外三页签）的渲染、草稿/校验/保存与选项联动 |
+| `src/client/config/ConfigPage.tsx` + `page-model.ts` + `ConfigPage.module.css` | 配置页（含「子代理」页签及其余页签）的渲染、草稿/校验/保存与选项联动 |
 | `tests/subagent-config.test.mjs` / `subagent-options.test.mjs` / `subagent-context.test.mjs` / `subagent-create.test.mjs` / `subagent-routes.test.mjs` / `runtime-subagents.test.mjs` / `subagent-integration.test.mjs` / `session-read.test.mjs` / `config-page-model.test.mjs` | 本模块的单测与接线测试 |
 
 ## 配置模型
 
-### 具名子代理与默认身份说明
+### 具名子代理与默认描述信息
 
 状态里 `subagents` 是一段纯配置（保存它**不会创建子代理**，只是给 `session_spawn` 的 `config`
 参数提供模板）：
@@ -131,7 +131,7 @@ interface SubagentsConfig {
    `SESSION_SPAWN_MISSING_AGENT`（完整的 `exec.agent` 原样作为 `parent` 传入）。
 2. 参数校验（未知字段、类型、必填、`identity` 与 `identity_mode` 互斥、路由成对、`name` 规则等）：
    任何错误都在触达宿主前报 `SESSION_SPAWN_INVALID_ARGS`。
-3. 解析具名配置与字段（含身份说明）。
+3. 解析具名配置与字段（含描述信息与上下文提示）。
 4. **能力预检，全部在生成 `childId` 与写登记之前完成，失败零副作用**：
    - `subagents` 服务存在且 `startActivation` / `getProvider` / `resolveMaxDepth` 都是函数，否则
      `SESSION_SPAWN_UNAVAILABLE`；
@@ -159,7 +159,7 @@ interface SubagentsConfig {
 `label`：用配置时取配置名，否则取 `prompt` 首行去空白截 80 字符，空则「子代理任务」。
 `name`：可选，必须匹配 `^[a-z][a-z0-9-]{0,31}$` 且不能是 `lead`（根代理保留名）；省略时由宿主分配
 `agent-N`。回执的 `name` 取实际激活名，其次请求名，都没有时回退 `session_id`（与回执文案一致）。
-文本类参数按配置同口径限长（名称 64、预设 120、路由字段 200、身份说明 2000），超长在触达宿主前报
+文本类参数按配置同口径限长（名称 64、预设 120、路由字段 200、自定义描述/上下文提示与身份文本 2000），超长在触达宿主前报
 `SESSION_SPAWN_INVALID_ARGS`。
 
 ### 生效 AGENTS 开关
@@ -319,7 +319,7 @@ interface SessionContextProfilesApi {
 ## 配置页「子代理」页签
 
 「工作台配置」是独立全页配置页（`sidebar.panellist` 入口 + `main` keyed 页面，详见
-[display-config.md](display-config.md)）。五个页签之一的「子代理」页签内容：
+[display-config.md](display-config.md)）。「子代理」页签内容：
 
 - **默认描述信息**卡片：`未配置描述信息时的默认行为`（`data-field="subagents.identityFallback"`），
   选项「默认生成描述」= `auto`、「不生成描述」= `none`；说明里写明具名子代理的「描述信息」选
@@ -454,12 +454,12 @@ interface SubagentOptions {
 
 | 核对项 | 锚点 | 期望（待真机核对） |
 |---|---|---|
-| 配置页入口 | `sidebar.panellist` 的 id `workspace-mods`、label「工作台配置」；`main` 的 key `workspace-mods` | 侧栏全局面板列表出现「工作台配置」，点击进入五页签页面 |
-| 页面根与页签 | `data-config-page="workspace-mods"`；页签 `data-tab="display|messaging|worktree|subagents|workgroups"`、`data-dirty`；面板 id `workspace-mods-panel-<tab>` | 五页签切换（工作组页签无圆点）；未保存页签出现圆点 |
+| 配置页入口 | `sidebar.panellist` 的 id `workspace-mods`、label「工作台配置」；`main` 的 key `workspace-mods` | 侧栏全局面板列表出现「工作台配置」，点击进入配置页 |
+| 页面根与页签 | `data-config-page="workspace-mods"`；页签 `data-tab="display|messaging|worktree|subagents|workgroups"`、`data-dirty`；面板 id `workspace-mods-panel-<tab>` | 各页签可切换；带草稿页签未保存时出现圆点，工作组页签无圆点 |
 | 子代理字段 | `data-field="subagents.identityFallback"`、`data-field="subagents.item.<i>.*"`、`data-action="remove-subagent"`、`data-subagent-index`、`data-reason="presets|models|profiles"` | 增删改具名配置；选项不可用时对应下拉禁用并显示原因 |
 | 保存/还原/重新读取 | 状态行 `data-kind`、`role="status"|"alert"`；页脚按钮文本「重新读取」；按钮「保存」「还原」 | 保存只提交当前页签；还原回基线；重新读取丢弃带草稿页签的草稿 |
 | 注册闸门 | `workspace-mods:subagent-identity`、`workspace-mods:subagent-profile`；`agent/pre-step` 上 `{ prepend: true }` 注册的过滤器；`workspace-sidebar-instructions`、`agent-instructions` | 登记且 `injectAgentsMd === false` 的子代理本轮请求里不含两类工作区指令；`injectAgentsMd !== false` 的照常包含 |
-| 身份说明 | 上下文文本 `你的身份说明：`；`子代理运行信息（由 workspace-mods 在创建时登记）：` | 登记子代理的请求里出现身份说明与使用说明；非登记会话没有 |
+| 注入身份 | 自定义描述/上下文提示输出原文；使用描述信息时组装 `你是{name}：{正文}`（正文为空只注名字）；无正文的存量 `auto` 走 `你的身份说明：` 模板；`子代理运行信息（由 workspace-mods 在创建时登记）：` | 登记子代理的请求里出现对应的注入身份与使用说明；非登记会话没有 |
 | 档位联动 | 快照 `subagentOptions.profiles`、`protocolVersion: 1`；回执 `effective.context_profile`、`ignored[].field === 'context_profile'` | 配置页档位下拉列出 scc 档位；创建时显式档位被指派；scc 卸载后下拉禁用并显示原因、创建仍成功 |
 | 状态文件 | `$DSH_HOME/workspace-mods.json` 的 `version: 4`、`subagents`、`subagentSessions`；旧文件改名 `workspace-sidebar.json.migrated` | 旧配置首次启动自动迁移；新配置写新文件 |
 | 工具 | `session_spawn`、`session_read`；`subagents` 快照段与 `POST action: "subagents"` | 工具出现在工具表；配置保存 400/200 行为与单测一致 |
@@ -468,7 +468,7 @@ interface SubagentOptions {
 `include:workspace-mods`（与 `include:session-context-config`）关→开，`application: applied` 为准，
 **不刷新页面**。步骤建议：
 
-1. 侧栏打开「工作台配置」→ 逐个页签切一遍，确认五页签与字段（工作组页签只有打开对话框的按钮）；
+1. 侧栏打开「工作台配置」→ 逐个页签切一遍，确认各页签可切换且字段齐全（工作组页签只有打开对话框的按钮）；
    已保存的子代理条目默认折叠，点「编辑」展开；改一个值保存后确认侧栏/工具行为变化；
    制造两个页签的脏草稿后点「重新读取」，确认都被丢弃。
 2. 在「子代理」页签建一条具名配置（如 `reviewer`，`injectAgentsMd` 设「不注入」，描述信息设「自定义」），

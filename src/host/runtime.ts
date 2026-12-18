@@ -152,7 +152,7 @@ export interface ProfileRuntime {
   saveMessaging(input: unknown): { ok: true; state: WorkspaceProfileState }
   /** 保存 Git 工作树配置（池目录 / 子仓库递归深度）。 */
   saveWorktree(input: unknown): { ok: true; state: WorkspaceProfileState }
-  /** 保存子代理配置（具名子代理列表 + 身份说明默认行为）；严格校验，非法不落盘。 */
+  /** 保存子代理配置（具名子代理列表、描述信息/上下文提示与默认描述信息）；严格校验，非法不落盘。 */
   saveSubagents(input: unknown): { ok: true; state: WorkspaceProfileState } | { ok: false; error: string }
   /** 登记一条子代理会话快照（创建前写盘；落盘失败抛出，调用方据此不启动）。 */
   rememberSubagentSession(sessionId: string, record: SubagentSessionRecord): void

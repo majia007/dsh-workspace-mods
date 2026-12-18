@@ -104,7 +104,7 @@ export interface WorkspaceProfileState {
   readonly messaging: MessagingConfig
   /** Git 工作树配置（池目录 / 子仓库递归深度）；同一份文件、同一份快照。 */
   readonly worktree: WorktreeConfig
-  /** 子代理配置（具名子代理列表与身份说明默认行为）。 */
+  /** 子代理配置（具名子代理列表、描述信息/上下文提示与默认描述信息）。 */
   readonly subagents: SubagentsConfig
   /** 子代理会话登记（sessionId → 创建时生效的快照）；有界。 */
   readonly subagentSessions: SubagentSessionRegistry

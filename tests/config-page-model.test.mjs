@@ -1,5 +1,5 @@
 // 「工作台配置」配置页的纯逻辑（page-model）：草稿派生、脏判定（改过又还原不脏）、
-// 客户端校验与提交载荷、五页签状态机（工作组页签无草稿；保存只影响本页签 + 干净页签跟随新基线 / 脏页签保留）、
+// 客户端校验与提交载荷、各页签状态机（工作组页签无草稿；保存只影响本页签 + 干净页签跟随新基线 / 脏页签保留）、
 // 子代理选项的合成「（当前值）」与不可用原因。
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -118,7 +118,7 @@ test('脏判定：编辑后还原回原值不算脏（数字、下拉、子代�
   assert.notEqual(comparableSubagentsDraft(saved.subagents), comparableSubagentsConfig({ identityFallback: 'none', items: base.subagents.items }))
 })
 
-test('保存载荷：带保存动作的四个页签各自只产出自己的动作，非法输入先被客户端拦下', () => {
+test('保存载荷：带保存动作的页签各自只产出自己的动作，非法输入先被客户端拦下', () => {
   const base = snapshotWithItem()
   const drafts = draftsFromSnapshot(base)
 
@@ -281,7 +281,7 @@ test('状态机：保存期间该页签又被编辑时保留更新的草稿；�
   assert.deepEqual(state.drafts.display, { visibleLimit: '9', collapseHours: '0' }, '在途编辑不能被保存回包吞掉')
   assert.equal(isTabDirty('display', state.drafts, state.baseline), true)
 
-  // 重新读取：五页签都回到新快照（工作组恒为空草稿），脏草稿被丢弃。
+  // 重新读取：所有页签都回到新快照（工作组恒为空草稿），脏草稿被丢弃。
   state = configDraftsReducer(state, { type: 'edit-subagents', draft: { identityFallback: 'none', items: [emptySubagentDraftItem()] } })
   const fresh = snapshot({
     display: { visibleLimit: 3, collapseHours: 2 },
