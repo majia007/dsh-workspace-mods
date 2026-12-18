@@ -29,18 +29,19 @@ export function Card({ title, description, children }: {
   )
 }
 
-/** 原生 select 的受控封装：统一带 `aria-label` 与稳定的 `data-field`（真机/冒烟锚点）。 */
-export function SelectControl({ field, label, value, options, disabled = false, onChange }: {
+/** 原生 select 的受控封装：统一带 `aria-label` 与稳定的 `data-field`（真机/冒烟锚点）。`className` 叠在本页基础类之后（子代理条目的满宽变体同特异性后声明胜出）。 */
+export function SelectControl({ field, label, value, options, disabled = false, className, onChange }: {
   readonly field: string
   readonly label: string
   readonly value: string
   readonly options: readonly SelectOption[]
   readonly disabled?: boolean
+  readonly className?: string
   readonly onChange: (value: string) => void
 }): ReactElement {
   return (
     <select
-      className={css.configPageSelect}
+      className={className === undefined ? css.configPageSelect : `${css.configPageSelect} ${className}`}
       data-field={field}
       aria-label={label}
       value={value}

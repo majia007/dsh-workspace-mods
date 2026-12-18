@@ -28,7 +28,7 @@ async function makeHome() {
         route: { provider: 'deepseek', model: 'chat' },
         injectAgentsMd: false,
         contextProfile: 'full',
-        identity: { mode: 'custom', text: '你是代码审查员。' },
+        description: { mode: 'custom', text: '你是代码审查员。' },
       }],
     },
     subagentSessions: {
@@ -341,7 +341,7 @@ test('接线：session_read 与 session_spawn 经 Host 注册并可执行（含�
     assert.deepEqual(started[0].agentOptions, { provider: 'deepseek', model: 'chat', reasoningEffort: undefined })
     assert.equal(Object.hasOwn(started[0].agentOptions, 'reasoningEffort'), true, '显式路由未给 effort 时清继承值')
     assert.equal(receipt.effective.agents_md_injected, false)
-    assert.equal(receipt.effective.identity.mode, 'custom')
+    assert.equal(receipt.effective.identity.mode, 'auto')
     assert.equal(receipt.effective.identity.injected, true)
     assert.deepEqual(receipt.effective.context_profile, { id: 'full', name: '完整' })
     assert.equal(started.length, 1)
@@ -361,7 +361,7 @@ test('接线：session_read 与 session_spawn 经 Host 注册并可执行（含�
     // 新登记会话立刻可被身份上下文读到（内存登记与落盘一致）
     const identity = ctx.contexts.find(item => item.name === 'workspace-mods:subagent-identity')
     const newChild = fakeAgent(receipt.session_id)
-    assert.equal(identity.text({ agent: newChild }), '你是代码审查员。')
+    assert.equal(identity.text({ agent: newChild }), '你是审查员：你是代码审查员。')
   } finally {
     for (const dispose of ctx.effects) { try { dispose() } catch { /* ignore */ } }
     if (previous === undefined) delete process.env['DSH_HOME']

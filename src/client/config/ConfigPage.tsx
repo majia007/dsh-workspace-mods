@@ -2,8 +2,9 @@
  * 「工作台配置」独立配置页（`sidebar.panellist` 入口 + `main` keyed 页面）。
  *
  * 页面骨架按 `_docs/dsh-web-ui.md` §8：页头（图标/标题/说明/关闭钮）→ 固定页签行 →
- * 可滚动卡片流 → 固定页脚操作行。四个页签各自持有草稿、脏判定、保存/还原按钮与
- * 状态行；面板常挂载（`hidden` 隐藏），切页签不丢草稿；保存只提交当前页签的动作。
+ * 可滚动卡片流 → 固定页脚操作行。带草稿的四个页签各自持有草稿、脏判定、
+ * 保存/还原按钮与状态行（工作组页签无草稿、只放打开工作组管理对话框的入口）；
+ * 面板常挂载（`hidden` 隐藏），切页签不丢草稿；保存只提交当前页签的动作。
  *
  * 数据面复用 `profiles/ui.ts` 的模块级 store：挂载时按需读一次快照，保存经
  * `runProfileMutation` 写回并拿最新快照，「重新读取」经 `reloadProfiles` 重拉并丢弃
@@ -39,12 +40,13 @@ export const CONFIG_PAGE_ID = 'workspace-mods'
 /** 页面标题与侧栏条目名（两处必须同字）。 */
 export const CONFIG_PAGE_LABEL = '工作台配置'
 
-/** 空消息表（每次重读成功后用来清空四个页签的状态行）。 */
+/** 空消息表（每次重读成功后用来清空五个页签的状态行）。 */
 const EMPTY_MESSAGES: Record<ConfigTab, TabMessage | null> = {
   display: null,
   messaging: null,
   worktree: null,
   subagents: null,
+  workgroups: null,
 }
 
 /** 空在途表：页签之间互不阻塞，保存中只禁用该页签的按钮。 */
@@ -53,6 +55,7 @@ const EMPTY_SAVING: Record<ConfigTab, boolean> = {
   messaging: false,
   worktree: false,
   subagents: false,
+  workgroups: false,
 }
 
 /** 页脚的常驻全局提示（说明草稿与「重新读取」的口径）。 */
@@ -283,6 +286,30 @@ function WorktreePanel({ active, draft, dirty, saving, saveBlocked = false, mess
   )
 }
 
+/* ---------- 工作组 ---------- */
+
+/** 工作组页签：无草稿，只放打开工作组管理对话框的入口（对话框自带保存，不走本页草稿状态机）。 */
+function WorkgroupsPanel({ active }: { readonly active: boolean }): ReactElement {
+  return (
+    <div
+      className={css.configPagePanel}
+      role="tabpanel"
+      id="workspace-mods-panel-workgroups"
+      aria-labelledby="workspace-mods-tab-workgroups"
+      hidden={!active}
+    >
+      <Card
+        title="工作组"
+        description="目录、别名与绑定都在独立的工作组管理对话框里维护，本页签不直接编辑。"
+      >
+        <Button variant="outline" size="sm" onClick={() => { openProfiles() }} title="打开工作组管理对话框">
+          工作组管理…
+        </Button>
+      </Card>
+    </div>
+  )
+}
+
 /* ---------- 页面本体 ---------- */
 
 /**
@@ -324,9 +351,10 @@ export function ConfigPage({ closePanel }: { readonly closePanel?: () => void } 
         messaging: isTabDirty('messaging', drafts, baseline),
         worktree: isTabDirty('worktree', drafts, baseline),
         subagents: isTabDirty('subagents', drafts, baseline),
+        workgroups: isTabDirty('workgroups', drafts, baseline),
       }
-    : { display: false, messaging: false, worktree: false, subagents: false }
-  const anySaving = savingTabs.display || savingTabs.messaging || savingTabs.worktree || savingTabs.subagents
+    : { display: false, messaging: false, worktree: false, subagents: false, workgroups: false }
+  const anySaving = savingTabs.display || savingTabs.messaging || savingTabs.worktree || savingTabs.subagents || savingTabs.workgroups
   // 宿主快照版本必须是当前 v4：旧 Host 缺 version 时保存会把新字段静默归一成默认值。
   const hostOutdated = snapshot !== null && !isHostSnapshotCompatible(snapshot)
   const initialError = snapshot === null && ui.error !== null && !ui.loading ? ui.error : null
@@ -545,8 +573,9 @@ export function ConfigPage({ closePanel }: { readonly closePanel?: () => void } 
               onChange={updateSubagents}
               onSave={() => { void saveTab('subagents') }}
               onRestore={() => { restoreTab('subagents') }}
-              onOpenWorkgroups={() => { openProfiles() }}
+              savedNames={baseline !== null ? baseline.subagents.items.map(item => item.name) : []}
             />
+            <WorkgroupsPanel active={tab === 'workgroups'} />
           </>
         ) : initialError !== null ? (
           <section className={css.configPageCard} data-state="load-error">

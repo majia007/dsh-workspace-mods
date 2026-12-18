@@ -56,12 +56,17 @@ export function filterAgentsMdMessages<T extends SourceLike>(messages: readonly 
  * 渲染一条登记的初始身份说明文本。
  * @param record - 子代理会话登记。
  * @param name - 当前子代理名（优先宿主 namesOf，其次登记名，再退会话 id）。
- * @returns `none` 返回空串；`custom` 返回创建时复制的文本；`auto` 生成确定性模板。
+ * @returns `none` 返回空串；`custom` 返回创建时复制的文本（上下文提示自定义/工具 identity 原文直注）；
+ *   `auto` 带正文（使用描述信息）时组装 `你是{name}：{正文}`（正文为空只留名字）、无正文的存量登记走确定性模板。
  */
 export function identityContextText(record: SubagentSessionRecord, name: string): string {
   const identity = record.identity
   if (identity.mode === 'none') return ''
   if (identity.mode === 'custom') return (identity.text ?? '').trim()
+  if (identity.text !== undefined) {
+    const body = identity.text.trim()
+    return body === '' ? `你是${name}` : `你是${name}：${body}`
+  }
   return renderAutoIdentity(name, record.configName)
 }
 

@@ -33,11 +33,16 @@ export interface SubagentRoute {
   readonly reasoningEffort?: string
 }
 
-/** 子代理初始身份说明配置。 */
-export type SubagentIdentity =
+/** 给调用方（父代理目录）看的描述信息配置。 */
+export type SubagentDescription =
   | { readonly mode: 'custom'; readonly text: string }
   | { readonly mode: 'auto' }
   | { readonly mode: 'none' }
+
+/** 实际注入给子代理的上下文提示配置：不注入 / 使用描述信息 / 自定义文本。 */
+export type SubagentContextPrompt =
+  | { readonly mode: 'none' | 'description' }
+  | { readonly mode: 'custom'; readonly text: string }
 
 /** 一条具名子代理配置。字段缺省表示「未配置」，由工具参数或默认值补。 */
 export interface NamedSubagent {
@@ -46,12 +51,15 @@ export interface NamedSubagent {
   readonly route?: SubagentRoute
   readonly injectAgentsMd?: boolean
   readonly contextProfile?: string
-  readonly identity?: SubagentIdentity
+  /** 描述信息（给调用方看）：缺省 = 跟随 identityFallback 决定是否生成。 */
+  readonly description?: SubagentDescription
+  /** 上下文提示（注入给子代理）：缺省 = 使用描述信息。 */
+  readonly contextPrompt?: SubagentContextPrompt
 }
 
 /** 子代理配置段。 */
 export interface SubagentsConfig {
-  /** 未配置身份说明时的默认：`auto` = 默认生成；`none` = 不携带身份上下文。 */
+  /** 未配置描述信息时的默认（描述跟随默认用）：`auto` = 默认生成描述；`none` = 不生成描述。 */
   readonly identityFallback: 'auto' | 'none'
   readonly items: readonly NamedSubagent[]
 }
@@ -60,7 +68,7 @@ export interface SubagentsConfig {
 export interface SubagentSessionIdentity {
   readonly mode: 'custom' | 'auto' | 'none'
   readonly source: 'config' | 'tool' | 'default'
-  /** 仅 custom 有：创建时复制下来的生效文本。 */
+  /** custom 必带创建时复制的文本；auto 可带描述正文（空串 = 只注名字，与无正文的存量模板登记区分）；none 无。 */
   readonly text?: string
 }
 
@@ -100,7 +108,7 @@ function hasOnlyKeys(record: Record<string, unknown>, allowed: readonly string[]
 
 const ROUTE_KEYS = ['provider', 'model', 'reasoningEffort'] as const
 const IDENTITY_KEYS = ['mode', 'text'] as const
-const ITEM_KEYS = ['name', 'preset', 'route', 'injectAgentsMd', 'contextProfile', 'identity'] as const
+const ITEM_KEYS = ['name', 'preset', 'route', 'injectAgentsMd', 'contextProfile', 'description', 'contextPrompt'] as const
 const CONFIG_KEYS = ['identityFallback', 'items'] as const
 
 /** 归一化一条路由；非法返回 undefined。lenient 时丢坏字段，否则由调用方报错。 */
@@ -115,12 +123,26 @@ function readRoute(raw: unknown): SubagentRoute | undefined {
   return effort === undefined ? { provider, model } : { provider, model, reasoningEffort: effort }
 }
 
-/** 归一化身份说明；非法返回 undefined（读入时等同未配置）。 */
-function readIdentity(raw: unknown): SubagentIdentity | undefined {
+/** 归一化描述信息；非法返回 undefined（读入时等同未配置）。 */
+function readDescription(raw: unknown): SubagentDescription | undefined {
   if (!isRecord(raw)) return undefined
   const mode = raw['mode']
   if (mode === 'auto') return { mode: 'auto' }
   if (mode === 'none') return { mode: 'none' }
+  if (mode === 'custom') {
+    const text = readTrimmed(raw['text'])
+    if (text === undefined || text.length > SUBAGENT_IDENTITY_TEXT_MAX) return undefined
+    return { mode: 'custom', text }
+  }
+  return undefined
+}
+
+/** 归一化上下文提示；非法返回 undefined（读入时等同未配置 = 使用描述信息）。 */
+function readContextPrompt(raw: unknown): SubagentContextPrompt | undefined {
+  if (!isRecord(raw)) return undefined
+  const mode = raw['mode']
+  if (mode === 'none') return { mode: 'none' }
+  if (mode === 'description') return { mode: 'description' }
   if (mode === 'custom') {
     const text = readTrimmed(raw['text'])
     if (text === undefined || text.length > SUBAGENT_IDENTITY_TEXT_MAX) return undefined
@@ -139,7 +161,8 @@ function readItem(raw: unknown): NamedSubagent | undefined {
     route?: SubagentRoute
     injectAgentsMd?: boolean
     contextProfile?: string
-    identity?: SubagentIdentity
+    description?: SubagentDescription
+    contextPrompt?: SubagentContextPrompt
   } = { name }
   const preset = readTrimmed(raw['preset'])
   if (preset !== undefined && preset.length <= SUBAGENT_PRESET_MAX) item.preset = preset
@@ -148,8 +171,11 @@ function readItem(raw: unknown): NamedSubagent | undefined {
   if (typeof raw['injectAgentsMd'] === 'boolean') item.injectAgentsMd = raw['injectAgentsMd']
   const contextProfile = readTrimmed(raw['contextProfile'])
   if (contextProfile !== undefined && contextProfile.length <= SUBAGENT_ROUTE_FIELD_MAX) item.contextProfile = contextProfile
-  const identity = readIdentity(raw['identity'])
-  if (identity !== undefined) item.identity = identity
+  // 存量文件里描述信息还叫 identity：读入时兼容旧键（description 优先）。
+  const description = readDescription(raw['description']) ?? readDescription(raw['identity'])
+  if (description !== undefined) item.description = description
+  const contextPrompt = readContextPrompt(raw['contextPrompt'])
+  if (contextPrompt !== undefined) item.contextPrompt = contextPrompt
   return item
 }
 
@@ -202,19 +228,36 @@ function validateRouteForSave(raw: unknown, prefix: string): { readonly ok: true
   return { ok: true, value: normalizedEffort === undefined ? { provider, model } : { provider, model, reasoningEffort: normalizedEffort } }
 }
 
-/** 严格校验一条身份说明（保存用）。 */
-function validateIdentityForSave(raw: unknown, prefix: string): { readonly ok: true; readonly value: SubagentIdentity | undefined } | { readonly ok: false; readonly error: string } {
+/** 严格校验一条描述信息（保存用）。 */
+function validateDescriptionForSave(raw: unknown, prefix: string): { readonly ok: true; readonly value: SubagentDescription | undefined } | { readonly ok: false; readonly error: string } {
   if (raw === undefined || raw === null) return { ok: true, value: undefined }
-  if (!isRecord(raw)) return { ok: false, error: `${prefix}：身份说明必须是对象` }
+  if (!isRecord(raw)) return { ok: false, error: `${prefix}：描述信息必须是对象` }
   const unknownKey = hasOnlyKeys(raw, IDENTITY_KEYS)
-  if (unknownKey !== undefined) return { ok: false, error: `${prefix}：身份说明未知字段：${unknownKey}` }
+  if (unknownKey !== undefined) return { ok: false, error: `${prefix}：描述信息未知字段：${unknownKey}` }
   const mode = raw['mode']
   if (mode === 'auto' || mode === 'none') return { ok: true, value: { mode } }
-  if (mode !== 'custom') return { ok: false, error: `${prefix}：身份说明 mode 只能是 custom / auto / none` }
+  if (mode !== 'custom') return { ok: false, error: `${prefix}：描述信息 mode 只能是 custom / auto / none` }
   const text = readTrimmed(raw['text'])
-  if (text === undefined) return { ok: false, error: `${prefix}：自定义身份说明不能为空` }
+  if (text === undefined) return { ok: false, error: `${prefix}：自定义描述信息不能为空` }
   if (text.length > SUBAGENT_IDENTITY_TEXT_MAX) {
-    return { ok: false, error: `${prefix}：身份说明不能超过 ${SUBAGENT_IDENTITY_TEXT_MAX} 个字符` }
+    return { ok: false, error: `${prefix}：描述信息不能超过 ${SUBAGENT_IDENTITY_TEXT_MAX} 个字符` }
+  }
+  return { ok: true, value: { mode: 'custom', text } }
+}
+
+/** 严格校验一条上下文提示（保存用）。 */
+function validateContextPromptForSave(raw: unknown, prefix: string): { readonly ok: true; readonly value: SubagentContextPrompt | undefined } | { readonly ok: false; readonly error: string } {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined }
+  if (!isRecord(raw)) return { ok: false, error: `${prefix}：上下文提示必须是对象` }
+  const unknownKey = hasOnlyKeys(raw, IDENTITY_KEYS)
+  if (unknownKey !== undefined) return { ok: false, error: `${prefix}：上下文提示未知字段：${unknownKey}` }
+  const mode = raw['mode']
+  if (mode === 'none' || mode === 'description') return { ok: true, value: { mode } }
+  if (mode !== 'custom') return { ok: false, error: `${prefix}：上下文提示 mode 只能是 none / description / custom` }
+  const text = readTrimmed(raw['text'])
+  if (text === undefined) return { ok: false, error: `${prefix}：自定义上下文提示不能为空` }
+  if (text.length > SUBAGENT_IDENTITY_TEXT_MAX) {
+    return { ok: false, error: `${prefix}：上下文提示不能超过 ${SUBAGENT_IDENTITY_TEXT_MAX} 个字符` }
   }
   return { ok: true, value: { mode: 'custom', text } }
 }
@@ -235,7 +278,8 @@ function validateItemForSave(raw: unknown, index: number, seen: Set<string>): { 
     route?: SubagentRoute
     injectAgentsMd?: boolean
     contextProfile?: string
-    identity?: SubagentIdentity
+    description?: SubagentDescription
+    contextPrompt?: SubagentContextPrompt
   } = { name }
   if (raw['preset'] !== undefined && raw['preset'] !== null) {
     const preset = readTrimmed(raw['preset'])
@@ -256,9 +300,12 @@ function validateItemForSave(raw: unknown, index: number, seen: Set<string>): { 
     if (contextProfile.length > SUBAGENT_ROUTE_FIELD_MAX) return { ok: false, error: `${prefix}：档位 id 过长` }
     item.contextProfile = contextProfile
   }
-  const identity = validateIdentityForSave(raw['identity'], prefix)
-  if (!identity.ok) return identity
-  if (identity.value !== undefined) item.identity = identity.value
+  const description = validateDescriptionForSave(raw['description'], prefix)
+  if (!description.ok) return description
+  if (description.value !== undefined) item.description = description.value
+  const contextPrompt = validateContextPromptForSave(raw['contextPrompt'], prefix)
+  if (!contextPrompt.ok) return contextPrompt
+  if (contextPrompt.value !== undefined) item.contextPrompt = contextPrompt.value
   seen.add(name)
   return { ok: true, value: item }
 }
@@ -307,13 +354,72 @@ export function renderAutoIdentity(name: string, configName: string | undefined)
  * @returns 身份说明文本；`none`/缺省返回空串。
  */
 export function renderSubagentIdentity(
-  identity: SubagentIdentity | undefined,
+  identity: SubagentDescription | undefined,
   name: string,
   configName: string | undefined,
 ): string {
   if (identity === undefined || identity.mode === 'none') return ''
   if (identity.mode === 'custom') return identity.text.trim()
   return renderAutoIdentity(name, configName)
+}
+
+/**
+ * 描述信息正文：给调用方看的那段文本（目录行与「使用描述信息」注入共用同一份构造）。
+ *
+ * custom 原文；auto 按标准格式拼已设置字段（未设置写继承/默认口径），路由写 id 而非展示名；
+ * none（或跟随默认解析为 none）返回空串。档位名解析不到时显 id 本身。
+ * @param item - 具名配置条目（auto 拼装只读 preset/route/injectAgentsMd/contextProfile）。
+ * @param fallback - 描述跟随默认时的回退。
+ * @param profileNameOf - 档位 id → 显示名。
+ */
+export function renderDescriptionBody(
+  item: NamedSubagent,
+  fallback: SubagentsConfig['identityFallback'],
+  profileNameOf?: (profileId: string) => string | undefined,
+): string {
+  if (item.description?.mode === 'custom') return item.description.text
+  const mode = item.description?.mode ?? (fallback === 'none' ? 'none' : 'auto')
+  if (mode === 'none') return ''
+  const parts: string[] = []
+  parts.push(item.preset === undefined ? '继承父会话预设' : `预设 ${item.preset}`)
+  if (item.route === undefined) {
+    parts.push('模型路由继承父会话')
+  } else {
+    const effort = item.route.reasoningEffort === undefined ? '模型默认' : item.route.reasoningEffort
+    parts.push(`模型路由 ${item.route.provider}/${item.route.model}（思考等级 ${effort}）`)
+  }
+  parts.push(item.injectAgentsMd === undefined
+    ? '注入 AGENTS.md（默认）'
+    : item.injectAgentsMd ? '注入 AGENTS.md' : '不注入 AGENTS.md')
+  if (item.contextProfile === undefined) {
+    parts.push('不指派档位')
+  } else {
+    const resolved = profileNameOf?.(item.contextProfile)
+    parts.push(`档位 ${resolved === undefined || resolved === '' ? item.contextProfile : resolved}`)
+  }
+  return parts.join('；')
+}
+
+/**
+ * 具名子代理目录：给调用方看的「可用配置」名单（`session_spawn` 的 guidance 段正文）。
+ * 每行是「- 名称：描述正文」；正文为空（描述不携带）时只剩名称。
+ * @param config - 当前子代理配置（调用方在装配时现取，配置保存后下一次请求即更新）。
+ * @param profileNameOf - 档位 id → 显示名；解析不到返回 undefined 时显 id 本身。
+ * @returns 名单文本；无具名配置返回空串（整段不注入）。
+ */
+export function renderSubagentCatalog(
+  config: SubagentsConfig,
+  profileNameOf?: (profileId: string) => string | undefined,
+): string {
+  if (config.items.length === 0) return ''
+  const lines = [
+    '可用的具名子代理（用 session_spawn 的 config 参数按名称引用；配置里已设置的字段优先于工具参数，未设置的用工具参数或默认值）：',
+  ]
+  for (const item of config.items) {
+    const body = renderDescriptionBody(item, config.identityFallback, profileNameOf)
+    lines.push(body === '' ? `- ${item.name}` : `- ${item.name}：${body}`)
+  }
+  return lines.join('\n')
 }
 
 const SESSION_IDENTITY_MODES = new Set(['custom', 'auto', 'none'])
@@ -335,9 +441,18 @@ function readSessionRecord(raw: unknown): SubagentSessionRecord | undefined {
   if (mode === 'custom') {
     if (text === undefined || text.length > SUBAGENT_IDENTITY_TEXT_MAX) return undefined
   }
+  // auto 可带描述正文：空串同样要保住——它与「无 text 的存量登记」语义不同（前者渲染只注
+  // 名字，后者回退确定性模板），而 readTrimmed 会把空串吞成 undefined，所以 auto 单独按
+  // 原始字符串判定；超长按坏字段丢弃正文、保住登记本身（注入开关不能随正文一起丢）。
+  const rawText = identityRaw['text']
+  const autoText = mode === 'auto' && typeof rawText === 'string' && rawText.trim().length <= SUBAGENT_IDENTITY_TEXT_MAX
+    ? rawText.trim()
+    : undefined
   const identity: SubagentSessionIdentity = mode === 'custom'
     ? { mode: 'custom', source: source as SubagentSessionIdentity['source'], text: text as string }
-    : { mode: mode as 'auto' | 'none', source: source as SubagentSessionIdentity['source'] }
+    : mode === 'auto' && autoText !== undefined
+      ? { mode: 'auto', source: source as SubagentSessionIdentity['source'], text: autoText }
+      : { mode: mode as 'auto' | 'none', source: source as SubagentSessionIdentity['source'] }
   const configName = readTrimmed(raw['configName'])
   const name = readTrimmed(raw['name'])
   return {

@@ -23,9 +23,12 @@
  */
 import { randomUUID } from 'node:crypto'
 import {
+  renderDescriptionBody,
+  renderSubagentCatalog,
   type NamedSubagent,
   type SubagentRoute,
-  type SubagentIdentity,
+  type SubagentDescription,
+  type SubagentContextPrompt,
   type SubagentSessionIdentity,
   type SubagentSessionRecord,
   type SubagentsConfig,
@@ -152,10 +155,11 @@ interface EffectiveRoute {
 /** 身份说明来源。 */
 type IdentitySource = 'config' | 'tool' | 'default'
 
-/** 解析后的生效身份说明；custom 一定带文本，auto/none 不带。 */
+/** 解析后的生效身份说明；custom 一定带文本，auto 可带描述正文（使用描述信息时渲染组装），none 不带。 */
 type EffectiveIdentity =
   | { readonly mode: 'custom'; readonly source: IdentitySource; readonly text: string }
-  | { readonly mode: 'auto' | 'none'; readonly source: IdentitySource }
+  | { readonly mode: 'auto'; readonly source: IdentitySource; readonly text?: string }
+  | { readonly mode: 'none'; readonly source: IdentitySource }
 
 /** 具名配置解析结果：没传 `config` 或没命中时均为 undefined。 */
 interface ResolvedConfig {
@@ -190,20 +194,31 @@ function labelOf(configName: string | undefined, prompt: string): string {
   return clipped === '' ? DEFAULT_LABEL : clipped
 }
 
-/** 解析生效身份说明：配置 identity > 工具 identity / identity_mode > identityFallback。 */
+/**
+ * 解析生效注入身份：上下文提示（自定义/不注入）> 使用描述信息（按描述正文渲染，登记只存正文、
+ * `你是{name}` 的组装在渲染时做）> 工具参数 > 默认。
+ * 描述与提示都未设置时：工具 identity 原文直注、identity_mode=auto 按生效字段拼标准格式正文。
+ */
 function resolveIdentity(
-  configIdentity: SubagentIdentity | undefined,
+  configItem: NamedSubagent | undefined,
   parsed: ParsedArgs,
   fallback: SubagentsConfig['identityFallback'],
+  profileNameOf: ((profileId: string) => string | undefined) | undefined,
+  autoBody: string,
 ): EffectiveIdentity {
-  if (configIdentity !== undefined) {
-    return configIdentity.mode === 'custom'
-      ? { mode: 'custom', source: 'config', text: configIdentity.text }
-      : { mode: configIdentity.mode, source: 'config' }
+  const configPrompt = configItem?.contextPrompt
+  if (configPrompt?.mode === 'custom') return { mode: 'custom', source: 'config', text: configPrompt.text }
+  if (configPrompt?.mode === 'none') return { mode: 'none', source: 'config' }
+  if (configPrompt?.mode === 'description' || configItem?.description !== undefined) {
+    const body = configItem === undefined ? '' : renderDescriptionBody(configItem, fallback, profileNameOf)
+    return { mode: 'auto', source: 'config', text: body }
   }
   if (parsed.identity !== undefined) return { mode: 'custom', source: 'tool', text: parsed.identity }
-  if (parsed.identityMode !== undefined) return { mode: parsed.identityMode, source: 'tool' }
-  return { mode: fallback === 'none' ? 'none' : 'auto', source: 'default' }
+  if (parsed.identityMode === 'none') return { mode: 'none', source: 'tool' }
+  if (parsed.identityMode === 'auto') return { mode: 'auto', source: 'tool', text: autoBody }
+  return fallback === 'none'
+    ? { mode: 'none', source: 'default' }
+    : { mode: 'auto', source: 'default', text: autoBody }
 }
 
 /** 读取 `subagents` 服务；缺失或接口不完整报 SESSION_SPAWN_UNAVAILABLE。 */
@@ -434,7 +449,8 @@ interface EffectiveRequestFields {
   readonly configRoute: SubagentRoute | undefined
   readonly configInject: boolean | undefined
   readonly configProfile: string | undefined
-  readonly configIdentity: SubagentIdentity | undefined
+  readonly configDescription: SubagentDescription | undefined
+  readonly configPrompt: SubagentContextPrompt | undefined
   readonly preset: string | undefined
   readonly route: EffectiveRoute | undefined
   readonly requestedInject: boolean
@@ -448,12 +464,14 @@ function resolveEffectiveFields(
   configItem: NamedSubagent | undefined,
   parsed: ParsedArgs,
   fallback: SubagentsConfig['identityFallback'],
+  profileNameOf?: (profileId: string) => string | undefined,
 ): EffectiveRequestFields {
   const configPreset = configItem?.preset
   const configRoute = configItem?.route
   const configInject = configItem?.injectAgentsMd
   const configProfile = configItem?.contextProfile
-  const configIdentity = configItem?.identity
+  const configDescription = configItem?.description
+  const configPrompt = configItem?.contextPrompt
   const preset = configPreset ?? parsed.agentPreset
   const route: EffectiveRoute | undefined = configRoute !== undefined
     ? {
@@ -468,18 +486,30 @@ function resolveEffectiveFields(
           ...(parsed.reasoningEffort === undefined ? {} : { reasoningEffort: parsed.reasoningEffort }),
         }
       : undefined
+  const requestedInject = configInject ?? parsed.injectAgentsMd ?? true
+  const explicitProfileId = configProfile ?? parsed.contextProfile
+  // 工具 auto / 默认回落时按本次生效字段拼标准格式正文（与配置描述无关，注入渲染时统一组装）。
+  const autoBody = renderDescriptionBody({
+    name: configItem?.name ?? '',
+    preset,
+    route,
+    injectAgentsMd: requestedInject,
+    contextProfile: explicitProfileId,
+    description: { mode: 'auto' },
+  }, fallback, profileNameOf)
   return {
     configName,
     configPreset,
     configRoute,
     configInject,
     configProfile,
-    configIdentity,
+    configDescription,
+    configPrompt,
     preset,
     route,
-    requestedInject: configInject ?? parsed.injectAgentsMd ?? true,
-    explicitProfileId: configProfile ?? parsed.contextProfile,
-    identity: resolveIdentity(configIdentity, parsed, fallback),
+    requestedInject,
+    explicitProfileId,
+    identity: resolveIdentity(configItem, parsed, fallback, profileNameOf, autoBody),
   }
 }
 
@@ -543,8 +573,8 @@ function collectIgnored(
       ...(profileFailure === undefined ? {} : { reason: profileFailure.reason }),
     })
   }
-  if (fields.configIdentity !== undefined) {
-    const effectiveIdentity = describeIdentity(fields.configIdentity)
+  if (fields.configDescription !== undefined || fields.configPrompt !== undefined) {
+    const effectiveIdentity = describeIdentity(fields.identity)
     if (parsed.identity !== undefined) {
       ignored.push({ field: 'identity', provided: providedValue(rawArgs, 'identity'), effective: effectiveIdentity })
     }
@@ -637,7 +667,8 @@ export async function executeSubagentCreate(
   const parsed = parseSubagentCreateArgs(rawArgs)
   const config: SubagentsConfig = host.subagents() ?? { identityFallback: 'auto', items: [] }
   const { configName, configItem } = resolveNamedConfig(config, parsed.configName)
-  const fields = resolveEffectiveFields(configName, configItem, parsed, config.identityFallback)
+  const profileNames = profileNameMap(host)
+  const fields = resolveEffectiveFields(configName, configItem, parsed, config.identityFallback, profileNames === undefined ? undefined : id => profileNames.get(id))
 
   // 能力预检：全部在生成 childId、写登记与指派档位之前完成，失败零副作用。
   const subagents = subagentsServiceOf(host)
@@ -685,7 +716,9 @@ export async function executeSubagentCreate(
   const label = labelOf(configName, parsed.prompt)
   const identityRecord: SubagentSessionIdentity = fields.identity.mode === 'custom'
     ? { mode: 'custom', source: fields.identity.source, text: fields.identity.text }
-    : { mode: fields.identity.mode, source: fields.identity.source }
+    : fields.identity.mode === 'auto' && fields.identity.text !== undefined
+      ? { mode: 'auto', source: fields.identity.source, text: fields.identity.text }
+      : { mode: fields.identity.mode, source: fields.identity.source }
   const record: SubagentSessionRecord = {
     ...(configName === undefined ? {} : { configName }),
     injectAgentsMd: effectiveInject,
@@ -744,6 +777,24 @@ export async function executeSubagentCreate(
   }
 }
 
+/** 档位 id → 显示名表（目录段拼档位名用）；服务不可用/版本不匹配/读取失败返回 undefined，调用方按 id 显。 */
+function profileNameMap(host: SubagentCreateHost): ReadonlyMap<string, string> | undefined {
+  const lookup = profileServiceOf(host)
+  if (!lookup.ok) return undefined
+  try {
+    const listed = lookup.service.listProfiles.call(lookup.service)
+    if (!Array.isArray(listed)) return undefined
+    const names = new Map<string, string>()
+    for (const entry of listed) {
+      const summary = readProfileSummary(entry)
+      if (summary !== undefined) names.set(summary.id, summary.name)
+    }
+    return names
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * 构造 `session_spawn` 工具定义。
  * @param host - 宿主面；服务与配置在执行期现取。
@@ -753,6 +804,20 @@ export function createSubagentCreateTool(host: SubagentCreateHost): ToolDefiniti
   return {
     name: TOOL_NAME,
     description: SESSION_SPAWN_DESCRIPTION,
+    // guidance 段（默认段名 tool:session_spawn）：宿主只在当前作用域能解析到本工具时才渲染，
+    // 正文每次装配求值——可用具名配置目录，配置保存后下一次请求即更新；工具不可用时整段不出现
+    // （scc 侧同样把 tool: 段认作配套段，档位关闭工具时一并撤回）。
+    guidance: {
+      order: 'TOOL_SUBAGENT',
+      text: () => {
+        try {
+          const names = profileNameMap(host)
+          return renderSubagentCatalog(host.subagents(), names === undefined ? undefined : id => names.get(id))
+        } catch {
+          return ''
+        }
+      },
+    },
     parameters: {
       type: 'object',
       additionalProperties: false,

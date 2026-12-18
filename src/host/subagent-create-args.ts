@@ -12,7 +12,6 @@ import {
   SUBAGENT_NAME_MAX,
   SUBAGENT_PRESET_MAX,
   SUBAGENT_ROUTE_FIELD_MAX,
-  type SubagentIdentity,
 } from '../subagent-config.ts'
 import { fail } from './tool-errors.ts'
 import { SESSION_SPAWN_PROPERTIES } from './subagent-create-schema.ts'
@@ -60,8 +59,8 @@ export function providedValue(args: Record<string, unknown>, field: string): str
   return describeValue(args[field])
 }
 
-/** 配置里的身份说明对象：按固定键序序列化，避免键插入顺序导致文本漂移。 */
-export function describeIdentity(identity: SubagentIdentity): string {
+/** 生效身份对象：按固定键序序列化，避免键插入顺序导致文本漂移。 */
+export function describeIdentity(identity: { readonly mode: string; readonly text?: string }): string {
   return identity.mode === 'custom'
     ? JSON.stringify({ mode: 'custom', text: identity.text })
     : JSON.stringify({ mode: identity.mode })

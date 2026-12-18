@@ -1,5 +1,5 @@
 // 「工作台配置」配置页的纯逻辑（page-model）：草稿派生、脏判定（改过又还原不脏）、
-// 客户端校验与提交载荷、四页签状态机（保存只影响本页签 + 干净页签跟随新基线 / 脏页签保留）、
+// 客户端校验与提交载荷、五页签状态机（工作组页签无草稿；保存只影响本页签 + 干净页签跟随新基线 / 脏页签保留）、
 // 子代理选项的合成「（当前值）」与不可用原因。
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -47,7 +47,7 @@ function snapshotWithItem() {
   return snapshot({
     subagents: {
       identityFallback: 'auto',
-      items: [{ name: 'reviewer', preset: 'lean', route: { provider: 'deepseek', model: 'chat' }, injectAgentsMd: false, contextProfile: 'full', identity: { mode: 'custom', text: '你是审查者' } }],
+      items: [{ name: 'reviewer', preset: 'lean', route: { provider: 'deepseek', model: 'chat' }, injectAgentsMd: false, contextProfile: 'full', description: { mode: 'custom', text: '你是审查者' } }],
     },
   })
 }
@@ -70,8 +70,10 @@ test('快照派生草稿：默认值、messaging 的 readMode/readLimit 与子�
     reasoningEffort: '',
     injectAgentsMd: 'false',
     contextProfile: 'full',
-    identityMode: 'custom',
-    identityText: '你是审查者',
+    descriptionMode: 'custom',
+    descriptionText: '你是审查者',
+    contextPromptMode: '',
+    contextPromptText: '',
   }])
 })
 
@@ -102,9 +104,9 @@ test('脏判定：编辑后还原回原值不算脏（数字、下拉、子代�
   // 首尾空白：干净（与 Host 的 trim 归一化一致）。
   assert.equal(isSubagentsDirty({ ...saved.subagents, items: [{ ...item, name: ' reviewer ' }] }, base.subagents), false)
   // 切到自定义但文本没变：干净；切到 auto 但旧文本还在草稿里：忽略文本，仍脏。
-  assert.equal(isSubagentsDirty({ ...saved.subagents, items: [{ ...item, identityMode: 'custom', identityText: ' 你是审查者 ' }] }, base.subagents), false)
-  assert.equal(isSubagentsDirty({ ...saved.subagents, items: [{ ...item, identityMode: 'auto' }] }, base.subagents), true)
-  assert.equal(isSubagentsDirty({ ...saved.subagents, items: [{ ...item, identityMode: 'auto', identityText: '残留文本' }] }, base.subagents), true)
+  assert.equal(isSubagentsDirty({ ...saved.subagents, items: [{ ...item, descriptionMode: 'custom', descriptionText: ' 你是审查者 ' }] }, base.subagents), false)
+  assert.equal(isSubagentsDirty({ ...saved.subagents, items: [{ ...item, descriptionMode: 'auto' }] }, base.subagents), true)
+  assert.equal(isSubagentsDirty({ ...saved.subagents, items: [{ ...item, descriptionMode: 'auto', descriptionText: '残留文本' }] }, base.subagents), true)
   // 路由只选一半：脏（即使还没填模型）。
   assert.equal(isSubagentsDirty({ ...saved.subagents, items: [{ ...item, model: '' }] }, base.subagents), true)
   // 比较串与对象键顺序无关（稳定序列化）：键序打乱的同一草稿比较串不变。
@@ -116,7 +118,7 @@ test('脏判定：编辑后还原回原值不算脏（数字、下拉、子代�
   assert.notEqual(comparableSubagentsDraft(saved.subagents), comparableSubagentsConfig({ identityFallback: 'none', items: base.subagents.items }))
 })
 
-test('保存载荷：四个页签各自只产出自己的动作，非法输入先被客户端拦下', () => {
+test('保存载荷：带保存动作的四个页签各自只产出自己的动作，非法输入先被客户端拦下', () => {
   const base = snapshotWithItem()
   const drafts = draftsFromSnapshot(base)
 
@@ -138,7 +140,7 @@ test('保存载荷：四个页签各自只产出自己的动作，非法输入�
     action: 'subagents',
     subagents: {
       identityFallback: 'auto',
-      items: [{ name: 'reviewer', preset: 'lean', route: { provider: 'deepseek', model: 'chat' }, injectAgentsMd: false, contextProfile: 'full', identity: { mode: 'custom', text: '你是审查者' } }],
+      items: [{ name: 'reviewer', preset: 'lean', route: { provider: 'deepseek', model: 'chat' }, injectAgentsMd: false, contextProfile: 'full', description: { mode: 'custom', text: '你是审查者' } }],
     },
   })
   // 确认只提交当前页签：display 动作里没有 messaging / subagents 的键。
@@ -188,31 +190,31 @@ test('保存载荷：四个页签各自只产出自己的动作，非法输入�
   assert.match(halfRoute.error, /必须同时给出提供方与模型/)
   const emptyCustom = validateSubagentsDraft({
     identityFallback: 'auto',
-    items: [{ ...drafts.subagents.items[0], identityMode: 'custom', identityText: '   ' }],
+    items: [{ ...drafts.subagents.items[0], descriptionMode: 'custom', descriptionText: '   ' }],
   })
   assert.equal(emptyCustom.ok, false)
-  assert.match(emptyCustom.error, /自定义身份说明不能为空/)
+  assert.match(emptyCustom.error, /自定义描述信息不能为空/)
 })
 
-test('子代理草稿 → 保存输入：空值省略键，布尔与身份对象在提交时转换', () => {
+test('子代理草稿 → 保存输入：空值省略键，布尔与描述/上下文提示对象在提交时转换', () => {
   const raw = buildSubagentsSaveInput({
     identityFallback: 'none',
     items: [
-      { name: ' a ', preset: '', provider: '', model: '', reasoningEffort: '', injectAgentsMd: '', contextProfile: '', identityMode: '', identityText: '被忽略' },
-      { name: 'b', preset: 'lean', provider: '', model: '', reasoningEffort: '', injectAgentsMd: 'true', contextProfile: 'full', identityMode: 'auto', identityText: '' },
+      { name: ' a ', preset: '', provider: '', model: '', reasoningEffort: '', injectAgentsMd: '', contextProfile: '', descriptionMode: '', descriptionText: '被忽略', contextPromptMode: 'custom', contextPromptText: '只注入这段' },
+      { name: 'b', preset: 'lean', provider: '', model: '', reasoningEffort: '', injectAgentsMd: 'true', contextProfile: 'full', descriptionMode: 'auto', descriptionText: '', contextPromptMode: 'none', contextPromptText: '被忽略' },
     ],
   })
   assert.deepEqual(raw, {
     identityFallback: 'none',
     items: [
-      { name: ' a ' },
-      { name: 'b', preset: 'lean', injectAgentsMd: true, contextProfile: 'full', identity: { mode: 'auto' } },
+      { name: ' a ', contextPrompt: { mode: 'custom', text: '只注入这段' } },
+      { name: 'b', preset: 'lean', injectAgentsMd: true, contextProfile: 'full', description: { mode: 'auto' }, contextPrompt: { mode: 'none' } },
     ],
   })
   const validated = validateSubagentsDraft({
     identityFallback: 'none',
     items: [
-      { name: ' a ', preset: '', provider: '', model: '', reasoningEffort: '', injectAgentsMd: '', contextProfile: '', identityMode: '', identityText: '' },
+      { name: ' a ', preset: '', provider: '', model: '', reasoningEffort: '', injectAgentsMd: '', contextProfile: '', descriptionMode: '', descriptionText: '', contextPromptMode: '', contextPromptText: '' },
     ],
   })
   assert.equal(validated.ok, true)
@@ -279,7 +281,7 @@ test('状态机：保存期间该页签又被编辑时保留更新的草稿；�
   assert.deepEqual(state.drafts.display, { visibleLimit: '9', collapseHours: '0' }, '在途编辑不能被保存回包吞掉')
   assert.equal(isTabDirty('display', state.drafts, state.baseline), true)
 
-  // 重新读取：四页签都回到新快照，脏草稿被丢弃。
+  // 重新读取：五页签都回到新快照（工作组恒为空草稿），脏草稿被丢弃。
   state = configDraftsReducer(state, { type: 'edit-subagents', draft: { identityFallback: 'none', items: [emptySubagentDraftItem()] } })
   const fresh = snapshot({
     display: { visibleLimit: 3, collapseHours: 2 },

@@ -10,6 +10,7 @@ import {
   normalizeSubagentsConfig,
   removeSubagentSession,
   renderAutoIdentity,
+  renderSubagentCatalog,
   renderSubagentIdentity,
   upsertSubagentSession,
   validateSubagentsForSave,
@@ -21,12 +22,12 @@ test('子代理配置归一化：缺省用默认值，坏项/未知字段丢弃�
   const normalized = normalizeSubagentsConfig({
     identityFallback: 'none',
     items: [
-      { name: ' 审查员 ', preset: ' code ', route: { provider: ' p ', model: ' m ', reasoningEffort: ' high ' }, injectAgentsMd: false, contextProfile: ' full ', identity: { mode: 'custom', text: ' 你是审查员 ' } },
+      { name: ' 审查员 ', preset: ' code ', route: { provider: ' p ', model: ' m ', reasoningEffort: ' high ' }, injectAgentsMd: false, contextProfile: ' full ', description: { mode: 'custom', text: ' 你是审查员 ' } },
       { name: '审查员', preset: 'other' },
       { name: '   ' },
       { name: '坏路由', route: { provider: 'p' } },
-      { name: '坏身份', identity: { mode: 'custom', text: '   ' } },
-      { name: '半坏', preset: 42, injectAgentsMd: 'yes', route: { provider: 'p', model: 'm' }, identity: { mode: 'auto' } },
+      { name: '坏身份', description: { mode: 'custom', text: '   ' } },
+      { name: '半坏', preset: 42, injectAgentsMd: 'yes', route: { provider: 'p', model: 'm' }, description: { mode: 'auto' } },
     ],
     unknown: true,
   })
@@ -38,22 +39,22 @@ test('子代理配置归一化：缺省用默认值，坏项/未知字段丢弃�
       route: { provider: 'p', model: 'm', reasoningEffort: 'high' },
       injectAgentsMd: false,
       contextProfile: 'full',
-      identity: { mode: 'custom', text: '你是审查员' },
+      description: { mode: 'custom', text: '你是审查员' },
     },
     { name: '坏路由' },
     { name: '坏身份' },
-    { name: '半坏', route: { provider: 'p', model: 'm' }, identity: { mode: 'auto' } },
+    { name: '半坏', route: { provider: 'p', model: 'm' }, description: { mode: 'auto' } },
   ])
 })
 
 test('子代理配置保存校验：合法值归一化后返回，非法输入拒绝并说明原因', () => {
   const ok = validateSubagentsForSave({
     identityFallback: 'auto',
-    items: [{ name: ' 一号 ', preset: 'p', route: { provider: 'x', model: 'y' }, injectAgentsMd: true, contextProfile: 'c', identity: { mode: 'none' } }],
+    items: [{ name: ' 一号 ', preset: 'p', route: { provider: 'x', model: 'y' }, injectAgentsMd: true, contextProfile: 'c', description: { mode: 'none' } }],
   })
   assert.equal(ok.ok, true)
   assert.deepEqual(ok.value.items[0], {
-    name: '一号', preset: 'p', route: { provider: 'x', model: 'y' }, injectAgentsMd: true, contextProfile: 'c', identity: { mode: 'none' },
+    name: '一号', preset: 'p', route: { provider: 'x', model: 'y' }, injectAgentsMd: true, contextProfile: 'c', description: { mode: 'none' },
   })
   assert.equal(validateSubagentsForSave({}).ok, true, '空对象按缺省配置保存')
   assert.deepEqual(validateSubagentsForSave({}).value, DEFAULT_SUBAGENTS_CONFIG)
@@ -80,12 +81,14 @@ test('子代理配置保存校验：合法值归一化后返回，非法输入�
   reject({ items: [{ name: 'a', route: { provider: 'p', model: 'm', reasoningEffort: ' ' } }] }, /思考等级不能是空白/)
   reject({ items: [{ name: 'a', injectAgentsMd: 'yes' }] }, /必须是布尔值/)
   reject({ items: [{ name: 'a', contextProfile: '  ' }] }, /档位不能是空白/)
-  reject({ items: [{ name: 'a', identity: 'auto' }] }, /身份说明必须是对象/)
-  reject({ items: [{ name: 'a', identity: { mode: 'auto', foo: 1 } }] }, /身份说明未知字段/)
-  reject({ items: [{ name: 'a', identity: { mode: 'custom' } }] }, /身份说明不能为空/)
-  reject({ items: [{ name: 'a', identity: { mode: 'custom', text: ' '.repeat(3) } }] }, /身份说明不能为空/)
-  reject({ items: [{ name: 'a', identity: { mode: 'custom', text: 'x'.repeat(SUBAGENT_IDENTITY_TEXT_MAX + 1) } }] }, /不能超过 2000/)
-  reject({ items: [{ name: 'a', identity: { mode: 'other' } }] }, /mode 只能是/)
+  reject({ items: [{ name: 'a', description: 'auto' }] }, /描述信息必须是对象/)
+  reject({ items: [{ name: 'a', description: { mode: 'auto', foo: 1 } }] }, /描述信息未知字段/)
+  reject({ items: [{ name: 'a', description: { mode: 'custom' } }] }, /描述信息不能为空/)
+  reject({ items: [{ name: 'a', description: { mode: 'custom', text: ' '.repeat(3) } }] }, /描述信息不能为空/)
+  reject({ items: [{ name: 'a', description: { mode: 'custom', text: 'x'.repeat(SUBAGENT_IDENTITY_TEXT_MAX + 1) } }] }, /不能超过 2000/)
+  reject({ items: [{ name: 'a', description: { mode: 'other' } }] }, /描述信息 mode 只能是/)
+  reject({ items: [{ name: 'a', contextPrompt: { mode: 'custom', text: '  ' } }] }, /上下文提示不能为空/)
+  reject({ items: [{ name: 'a', contextPrompt: { mode: 'bogus' } }] }, /上下文提示 mode 只能是/)
   reject({ items: Array.from({ length: 101 }, (_, i) => ({ name: `n${i}` })) }, /最多保存 100/)
 })
 
@@ -102,6 +105,51 @@ test('身份模板：auto 按具名配置/名称生成，custom 原样，none/�
   assert.equal(renderSubagentIdentity({ mode: 'auto' }, 'a', '配置'), renderAutoIdentity('a', '配置'))
   assert.equal(renderSubagentIdentity({ mode: 'none' }, 'a', '配置'), '')
   assert.equal(renderSubagentIdentity(undefined, 'a', '配置'), '')
+})
+
+test('子代理目录：无配置为空串，全字段/缺省项分别拼成一行摘要', () => {
+  assert.equal(renderSubagentCatalog({ identityFallback: 'auto', items: [] }), '')
+  const catalog = renderSubagentCatalog({
+    identityFallback: 'none',
+    items: [
+      {
+        name: 'coder', preset: 'standard',
+        route: { provider: 'magpie-responses', model: 'opencode-go/muse-ember-1.1', reasoningEffort: 'max' },
+        injectAgentsMd: false, contextProfile: 'custom-5', description: { mode: 'auto' },
+      },
+      { name: 'reviewer' },
+    ],
+  }, id => (id === 'custom-5' ? 'Lite' : undefined))
+  assert.equal(catalog, [
+    '可用的具名子代理（用 session_spawn 的 config 参数按名称引用；配置里已设置的字段优先于工具参数，未设置的用工具参数或默认值）：',
+    '- coder：预设 standard；模型路由 magpie-responses/opencode-go/muse-ember-1.1（思考等级 max）；不注入 AGENTS.md；档位 Lite',
+    '- reviewer',
+  ].join('\n'))
+  // 档位名解析不到时显 id；描述自定义时原文进目录（给调用方选配置用）。
+  const fallback = renderSubagentCatalog({
+    identityFallback: 'auto',
+    items: [{ name: 'x', contextProfile: 'p1', description: { mode: 'custom', text: '这是描述原文' } }],
+  })
+  assert.ok(fallback.includes('- x：这是描述原文'), fallback)
+})
+
+test('描述信息与上下文提示：存量 identity 读入改名，上下文提示独立归一化', () => {
+  const legacy = normalizeSubagentsConfig({ items: [{ name: 'a', identity: { mode: 'custom', text: '旧描述' } }] })
+  assert.deepEqual(legacy.items, [{ name: 'a', description: { mode: 'custom', text: '旧描述' } }])
+  const withPrompt = normalizeSubagentsConfig({ items: [{ name: 'a', contextPrompt: { mode: 'custom', text: ' 只注入这段 ' } }] })
+  assert.deepEqual(withPrompt.items, [{ name: 'a', contextPrompt: { mode: 'custom', text: '只注入这段' } }])
+})
+
+test('会话登记归一化：auto 描述正文往返保住（含空串），无正文存量登记不变', () => {
+  const registry = normalizeSubagentSessions({
+    withBody: { injectAgentsMd: true, identity: { mode: 'auto', source: 'config', text: ' 预设 lean ' }, createdAt: '2026-01-01T00:00:00.000Z' },
+    emptyBody: { injectAgentsMd: false, identity: { mode: 'auto', source: 'config', text: '' }, createdAt: '2026-01-02T00:00:00.000Z' },
+    legacy: { injectAgentsMd: true, identity: { mode: 'auto', source: 'tool' }, createdAt: '2026-01-03T00:00:00.000Z' },
+  })
+  assert.deepEqual(registry.withBody.identity, { mode: 'auto', source: 'config', text: '预设 lean' })
+  assert.deepEqual(registry.emptyBody.identity, { mode: 'auto', source: 'config', text: '' })
+  assert.deepEqual(registry.legacy.identity, { mode: 'auto', source: 'tool' })
+  assert.equal(registry.emptyBody.injectAgentsMd, false)
 })
 
 test('会话登记归一化：坏条目丢弃、按 createdAt 有界淘汰最旧', () => {

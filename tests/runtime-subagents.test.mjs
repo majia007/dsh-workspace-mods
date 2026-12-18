@@ -46,7 +46,7 @@ test('saveSubagents：合法配置落盘并可被另一实例读到；非法值�
     const rtA = createProfileRuntime(makeCtx(), a, (source, error) => notes.push({ source, error }))
     const payload = {
       identityFallback: 'none',
-      items: [{ name: '审查员', preset: 'standard', route: { provider: 'deepseek', model: 'chat' }, injectAgentsMd: false, contextProfile: 'full', identity: { mode: 'custom', text: '你是代码审查员。' } }],
+      items: [{ name: '审查员', preset: 'standard', route: { provider: 'deepseek', model: 'chat' }, injectAgentsMd: false, contextProfile: 'full', description: { mode: 'custom', text: '你是代码审查员。' } }],
     }
     const saved = rtA.saveSubagents(payload)
     assert.equal(saved.ok, true)
@@ -115,7 +115,7 @@ test('状态归一化 v4：读入子代理配置/登记，坏字段丢弃；v1�
       sessions: {},
       subagents: {
         identityFallback: 'none',
-        items: [{ name: ' 审查员 ', identity: { mode: 'custom', text: ' 角色 ' } }, { name: '' }],
+        items: [{ name: ' 审查员 ', description: { mode: 'custom', text: ' 角色 ' } }, { name: '' }],
       },
       subagentSessions: {
         s1: { injectAgentsMd: false, identity: { mode: 'custom', source: 'config', text: '角色' }, createdAt: '2026-01-01T00:00:00.000Z' },
@@ -124,7 +124,7 @@ test('状态归一化 v4：读入子代理配置/登记，坏字段丢弃；v1�
     })
     assert.equal(normalized.version, 4)
     assert.equal(normalized.subagents.identityFallback, 'none')
-    assert.deepEqual(normalized.subagents.items, [{ name: '审查员', identity: { mode: 'custom', text: '角色' } }])
+    assert.deepEqual(normalized.subagents.items, [{ name: '审查员', description: { mode: 'custom', text: '角色' } }])
     assert.deepEqual(Object.keys(normalized.subagentSessions), ['s1'])
     assert.deepEqual(normalized.messaging, { windowSeconds: 60, maxMessages: 30, readMode: 'body', readLimit: 20 })
   }

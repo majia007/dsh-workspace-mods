@@ -92,7 +92,9 @@
 .configPageClose:focus-visible,
 .configPageTab:focus-visible,
 .configPageTabActive:focus-visible,
-.configPageRemoveItem:focus-visible {
+.configPageRemoveItem:focus-visible,
+.configPageItemToggle:focus-visible,
+.configPageSubagentTitleButton:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, AccentColor));
   outline-offset: 1px;
 }
@@ -344,29 +346,43 @@
 
 /* ---------- 子代理条目 ---------- */
 
-.configPageFieldGrid {
+/* 多列网格：控件配满宽变体（.configPageSubagentFill）填满列宽，不用单列字段的限宽——
+   限宽会让宽屏下每列右侧留大片空白；auto-fit 在窄面板里自动折行。 */
+/* 名称/身份说明行：标签在左、控件在右（标签列定宽、控件列占满剩余；
+   自定义文本域落在第二行控件列）。 */
+.configPageSubagentInlineRow {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 10px 12px;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 8px 12px;
+  align-items: start;
 }
 
-.configPageRouteRow {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 8px;
+.configPageSubagentInlineLabel {
+  padding-top: 6px;
 }
 
-.configPageRouteField {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.configPageSubagentInlineControl {
+  grid-column: 2;
   min-width: 0;
 }
 
-.configPageRouteLabel {
-  color: var(--dsw-alias-label-tertiary, GrayText);
-  font-size: var(--dsws-fs-12, 12px);
-  line-height: calc(18px + var(--dsws-font-boost, 0px));
+/* 名称输入框与身份类型下拉同宽（控件列内定宽，窄于整列）；自定义文本域仍用满宽变体占满控件列。 */
+.configPageSubagentInlineFieldWidth {
+  flex: none;
+  width: min(320px, 100%);
+  max-width: none;
+}
+
+.configPageSubagentGrid3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px 12px;
+}
+
+/* 叠加在基础控件类之后：同特异性下本类胜出，覆盖数字框定宽（104px）与下拉/文本域限宽。 */
+.configPageSubagentFill {
+  width: 100%;
+  max-width: none;
 }
 
 .configPageSubagentItem {
@@ -393,6 +409,47 @@
   line-height: calc(20px + var(--dsws-font-boost, 0px));
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+
+/* 标题本身是展开开关（点标题或右侧「编辑」展开，「收起」折叠）；只重置按钮外观，
+   字号/颜色继承标题类（嵌套的 .configPageSubagentTitle）。 */
+.configPageSubagentTitleButton {
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.configPageSubagentActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+/* 与删除按钮同尺寸（4px 8px 内距 / fs-12），仅颜色不同：展开/收起不是危险动作。 */
+.configPageItemToggle {
+  appearance: none;
+  flex: none;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, GrayText);
+  font-family: inherit;
+  font-size: var(--dsws-fs-12, 12px);
+  line-height: calc(18px + var(--dsws-font-boost, 0px));
+  cursor: pointer;
+}
+
+.configPageItemToggle:hover {
+  background: var(--dsw-alias-bg-layer-2, color-mix(in srgb, CanvasText 8%, transparent));
 }
 
 .configPageRemoveItem {
@@ -459,15 +516,6 @@
   line-height: calc(18px + var(--dsws-font-boost, 0px));
   white-space: normal;
   overflow-wrap: anywhere;
-}
-
-/* 子代理页签底部的「工作组管理…」入口：说明在左、按钮在右，不另起卡片。 */
-.configPageWorkgroupRow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 0 2px;
 }
 
 /* ---------- 固定页脚 ---------- */

@@ -5,7 +5,7 @@
 上下文（初始身份说明与使用说明）、按登记关闭工作区指令（AGENTS.md 闸门），以及在
 `dsh-session-context-config`（下称 scc）可用时通过 Host 服务 `sessionContextProfiles` 联动档位。
 
-本文是这块知识的模块文档；配置页四页签的整体版式、状态文件与路由见 [display-config.md](display-config.md)，
+本文是这块知识的模块文档；配置页五页签的整体版式、状态文件与路由见 [display-config.md](display-config.md)，
 工具的参数与错误码总表见 [session-tools.md](session-tools.md)（`session_read` 与 `session_spawn`
 两节的完整契约以该文档为准，本文不重复抄参数表）。
 
@@ -34,20 +34,24 @@
 
 ```ts
 interface SubagentRoute { provider: string; model: string; reasoningEffort?: string }
-type SubagentIdentity =
+type SubagentDescription =
   | { mode: 'custom'; text: string }
   | { mode: 'auto' }
   | { mode: 'none' }
+type SubagentContextPrompt =
+  | { mode: 'none' | 'description' }
+  | { mode: 'custom'; text: string }
 interface NamedSubagent {
   name: string                 // 去空白后 1..64 字符，唯一
   preset?: string              // agent 预设 id，1..120 字符
   route?: SubagentRoute        // provider 与 model 成对（各 ≤200 字符）；reasoningEffort 可选（省略 = 模型默认档）
   injectAgentsMd?: boolean     // 未配置 = 默认注入（仍受档位 workspaceInstructionsOff 影响）
   contextProfile?: string      // scc 档位 id（≤200 字符）；未配置 = 不显式指派
-  identity?: SubagentIdentity  // 未配置 = 跟随 identityFallback
+  description?: SubagentDescription   // 给调用方看的描述信息；未配置 = 跟随 identityFallback
+  contextPrompt?: SubagentContextPrompt // 注入给子代理的上下文提示；未配置 = 使用描述信息
 }
 interface SubagentsConfig {
-  identityFallback: 'auto' | 'none'  // 默认 auto：默认生成；none：不携带身份上下文
+  identityFallback: 'auto' | 'none'  // 默认 auto：默认生成描述；none：不生成描述（描述跟随默认时用）
   items: NamedSubagent[]
 }
 ```
@@ -56,14 +60,21 @@ interface SubagentsConfig {
   而不是 `profile`，与工作组配置里的 `profile` 区分（工作组的 `profile` 是宿主已占词，也是工作组记录）。
 - **模型路由沿用宿主语义**：`provider` 与 `model` 必须成对；`reasoningEffort` 可选，省略即该模型默认档；
   显式给了路由但没给思考等级时，创建工具会向子级传 `reasoningEffort: undefined` 清掉继承（详见下文）。
-- **身份说明三态**：`custom`（固定文本，去空白后 1..2000 字符）、`auto`（确定性模板、不调用模型）、
-  `none`（不携带身份说明上下文）。单项的 `identity` 缺省时使用 `identityFallback`；`identityFallback`
-  缺省为 `auto`，只能是 `auto` 或 `none`。
+- **描述信息与上下文提示分离**：`description` 是给调用方（父代理目录）看的——`custom`（固定文本，去空白后
+  1..2000 字符，目录里写原文）、`auto`（由已设置字段自动拼一行摘要）、`none`（不向调用方提供描述）；
+  缺省跟随 `identityFallback`（`auto` = 默认生成描述，`none` = 不生成）。`contextPrompt` 是实际注入给
+  子代理的提示：`none`（不注入）、`description`（使用描述信息，按描述渲染）、`custom`（固定文本，
+  1..2000 字符）；缺省 = 使用描述信息。存量状态里旧键 `identity` 读入时按 `description` 兼容，保存后写新键。
+- **注入解析**：上下文提示自定义 → 注自定义文本原文；上下文提示不注入 → 不注入；使用描述信息（或缺省）时
+  注组装文本 `你是{name}：{描述正文}`（名字取渲染时实际名，正文为空时只注 `你是{name}` 不带冒号）；
+  描述与提示都未设置时才轮到工具参数 `identity`（原文直注）/ `identity_mode`（`auto` 按生效字段拼
+  标准格式正文后同样组装），再否则按 `identityFallback`。描述或提示任一已设置时，对应工具参数进 `ignored`。
+  登记里该路径记 `auto` + 正文（组装在渲染时做）；存量无正文的 `auto` 登记仍渲染下方确定性模板。
 - **`auto` 模板**（`renderAutoIdentity`）：有具名配置时为
   `你的身份说明：你是子代理「<名称>」，担任具名配置「<配置名>」。请以该身份完成父代理委派的任务；任务内容见父代理发来的消息。`；
   没有具名配置时为 `你的身份说明：你是父代理委派的子代理「<名称>」，请专注完成本轮委派任务。`。
   名称优先取宿主 `subagents.namesOf(agent)` 的 `self`，其次登记里的 `name`，再退会话 id。
-- **`none` 只决定本插件不注入身份说明**，不关闭宿主自己的 `subagent:identity` / `subagent:delegation`
+- **不注入只决定本插件不注入身份说明上下文**（上下文提示选「不注入」时；选「使用描述信息」则按描述渲染注入），不关闭宿主自己的 `subagent:identity` / `subagent:delegation`
   上下文，也不改工具表或人设段。
 - **与宿主 `subagentModelSelection` 的关系**：配置页的模型目录**不强制**宿主
   `subagentModelSelection` 白名单——那个设置只约束宿主官方委派工具的参数，本插件的具名配置是用户
@@ -74,8 +85,8 @@ interface SubagentsConfig {
 
 - `normalizeSubagentsConfig`（读盘/旧快照）：坏字段静默丢弃、未知字段忽略、重名保留第一条、超过
   `SUBAGENT_CONFIG_LIMIT`（100）截断；非对象回落空配置。
-- `validateSubagentsForSave`（保存）：拒绝未知键、非法类型、越界、重名、空名称、路由不成对、自定义身份
-  说明为空或超长、`identity` 与路由/字段形状不合法，返回中文错误；`identityFallback` 省略时补 `auto`，
+- `validateSubagentsForSave`（保存）：拒绝未知键、非法类型、越界、重名、空名称、路由不成对、自定义描述
+  信息或上下文提示为空或超长、`description` / `contextPrompt` 与路由/字段形状不合法，返回中文错误；`identityFallback` 省略时补 `auto`，
   但传 `null` 或其它值会被拒绝（`name` 同理必须非空）。条目里的可选字段省略或传 `null` 视为「未配置」
   （客户端本来就不发送空串键）。
 - 两道归一化共用同一份规则（`src/subagent-config.ts`），客户端提交前调一次、Host 落盘前再调一次；
@@ -100,7 +111,7 @@ interface SubagentsConfig {
 | 模型路由 | `route` 覆盖 `provider` / `model` / `reasoning_effort` | 工具 `provider` + `model`（+ 可选 `reasoning_effort`），否则继承父会话（不传 `agentOptions`）；有路由但无 effort 时向子级传 `reasoningEffort: undefined`，清掉继承、按模型默认档 |
 | 注入 AGENTS.md | `injectAgentsMd` 覆盖 `inject_agents_md` | `inject_agents_md`，否则默认注入（true） |
 | 档位 | `contextProfile` 覆盖 `context_profile` | `context_profile`，否则父会话当前档位（档位服务可用时） |
-| 身份说明 | `identity` 覆盖 `identity` / `identity_mode` | 工具 `identity`（自定义文本）或 `identity_mode`（`auto` / `none`，二者互斥），否则 `identityFallback` |
+| 上下文提示 | `contextPrompt` 自定义/不注入直接生效；使用描述信息（或缺省）时按 `description` 渲染，`description` 已设置时覆盖 `identity` / `identity_mode` | 描述与提示都未设置时：工具 `identity`（自定义文本）或 `identity_mode`（`auto` / `none`，二者互斥），否则 `identityFallback` |
 
 - `ignored` 每项是 `{ field, provided, effective, reason? }`，字段名用**工具参数名**；`provided` 与
   `effective` 统一文本化（字符串原样、布尔 `String`、对象 `JSON.stringify`、`undefined` 写「未设置」）。
@@ -199,8 +210,10 @@ interface SubagentSessionRecord {
 
 | 上下文名 | 内容 |
 |---|---|
-| `workspace-mods:subagent-identity` | 初始身份说明。`custom` 输出登记里创建时复制的文本；`auto` 按 `renderAutoIdentity(name, configName)` 生成；`none` 返回空串（不注入）。 |
+| `workspace-mods:subagent-identity` | 初始身份说明。`custom` 输出登记里创建时复制的文本；`auto` 带描述正文时组装 `你是{name}：{正文}`（正文为空只注名字）、无正文的存量登记按 `renderAutoIdentity(name, configName)` 生成；`none` 返回空串（不注入）。 |
 | `workspace-mods:subagent-profile` | 使用说明：子代理名称、具名配置（未用则「未使用」）、生效预设（会话头 `agentPreset`，否则「继承父会话」）、生效模型（`context.modelSelection` 优先、回落 `agent.options`；provider 与 model 都有时写 `provider/model（思考等级：<effort>|模型默认）`，否则「继承父会话」）、AGENTS.md 注入（「注入」/「不注入」）、档位（服务不可用写「档位服务不可用」；`currentProfileOf(sessionId)` 有名称写名称，否则「未指派」）。 |
+
+除上述两个上下文外，`session_spawn` 的工具定义还带一段宿主 `guidance`（段名默认 `tool:session_spawn`，order `TOOL_SUBAGENT`）：正文是可用具名配置目录（`renderSubagentCatalog`：配置名 + 已设置字段一行摘要，路由写 id、描述自定义时把描述原文写进目录（那是给调用方选配置用的），档位能解析到显示名时显名否则显 id），每次装配按当前配置求值，无具名配置时为空串。宿主只在当前作用域能解析到该工具时渲染它（工具被限制/隐藏即不出现）；scc 侧同名 `tool:` 段是配套段，档位关闭工具终态（`OFF`）时一并撤回、`defer` 保留。目录不走 `systemPrompt.context`：运行时上下文在 scc 侧只有按名手动开关、没有工具绑定，工具关掉目录还会注入。
 
 `required: true` 让两者在 `includeRuntimeContext: false` 的预设与压缩后仍保留（与宿主 `subagent:identity`
 同口径）。它们不改工具表、不写事件；`none` 不关宿主身份段。
@@ -306,34 +319,42 @@ interface SessionContextProfilesApi {
 ## 配置页「子代理」页签
 
 「工作台配置」是独立全页配置页（`sidebar.panellist` 入口 + `main` keyed 页面，详见
-[display-config.md](display-config.md)）。四个页签之一的「子代理」页签内容：
+[display-config.md](display-config.md)）。五个页签之一的「子代理」页签内容：
 
-- **默认身份说明**卡片：`未配置身份说明时的默认行为`（`data-field="subagents.identityFallback"`），
-  选项「默认生成」= `auto`、「不携带身份上下文」= `none`；说明里写明具名子代理的「跟随默认」使用
-  这里的设置。
+- **默认描述信息**卡片：`未配置描述信息时的默认行为`（`data-field="subagents.identityFallback"`），
+  选项「默认生成描述」= `auto`、「不生成描述」= `none`；说明里写明具名子代理的「描述信息」选
+  「跟随默认」时使用这里的设置，上下文提示选「使用描述信息」时注入也按同一设置渲染。
 - **具名子代理**卡片：空列表显示「还没有具名子代理。点「添加子代理」新建一个。」；每条是一块编辑区
   （`data-subagent-index`），字段：
+  - 布局自上而下：名称、描述信息与上下文提示是「标签在左、控件在右」的行内布局（两行各自选
+    「自定义」时文本框出现在其控件列的下一行），其余字段用紧凑网格；阅读顺序为名称、描述信息、
+    上下文提示、模型路由、
+    agent 预设、注入 AGENTS.md、档位；
   - 名称（`data-field="subagents.item.<i>.name"`，占位 `1–64 个字符，名称唯一`）；
-  - agent 预设（`subagents.item.<i>.preset`；空值 = 继承父会话）；
+  - 描述信息（给调用方看，`subagents.item.<i>.descriptionMode`：跟随默认 / 自定义 / 默认生成 / 不携带；
+    选「自定义」时文本框 `subagents.item.<i>.descriptionText` 落在控件列下一行）；
+  - 上下文提示（注入给子代理，`subagents.item.<i>.contextPromptMode`：未配置 = 使用描述信息 / 不注入 /
+    自定义；选「自定义」时文本框 `subagents.item.<i>.contextPromptText` 同样落在控件列下一行）；
+    两行模式说明都随选中项显示在下拉右侧（option 带同文 `title`），不单列提示段；名称输入框与两个
+    下拉同宽（320px），文本域占满控件列；
   - 模型路由：提供方（`subagents.item.<i>.provider`，空值 = 未配置（继承父会话））、模型
     （`subagents.item.<i>.model`）、思考等级（`subagents.item.<i>.reasoningEffort`，空值 = 模型默认（不指定））；
     切换提供方/模型时按目录联动，不在目录里的当前值合成「（当前值）」选项保留，不静默丢值；
+  - agent 预设（`subagents.item.<i>.preset`；空值 = 继承父会话）；
   - 注入 AGENTS.md（`subagents.item.<i>.injectAgentsMd`；未配置（默认注入）/ 注入 / 不注入）；
   - 档位（`subagents.item.<i>.contextProfile`；空值 = 未配置（不指派档位））；
-  - 身份说明（`subagents.item.<i>.identityMode`：跟随默认 / 自定义 / 默认生成 / 不携带；选「自定义」
-    时出现文本框 `subagents.item.<i>.identityText`）；
   - 每条右上「删除」按钮（`data-action="remove-subagent"`、`data-index="<i>"`）；卡片底部「添加子代理」。
+    每条默认折叠：点标题或标题行右侧「编辑」展开、点「收起」折叠（`aria-expanded` 同步），只有本次
+    新建（基线里无同名条目）的条目默认展开；折叠只隐藏字段区，草稿保留。
 - **选项不可用降级**：预设不可用禁用预设下拉、模型目录不可用禁用提供方/模型/思考等级、档位不可用禁用
   档位下拉，并在对应字段下以 `data-reason="presets" | "models" | "profiles"` 显示「不可用：<原因>」；
   其余字段仍可编辑与保存。选项来自快照 `subagentOptions`（见下节），不缓存在客户端。
-- **工作组管理入口**：卡片外一行说明 + 「工作组管理…」按钮，打开现有的工作组管理对话框
-  （`openProfiles()`），不另做一套工作组 UI。
 - **保存与草稿**：与其他页签一致——只改本地草稿，`保存` 只提交当前页签动作 `{ action: 'subagents',
   subagents: <严格校验后配置> }`；`还原` 回到基线；未保存时页签圆点与「有未保存的改动」状态行；保存
   失败保留草稿并显示 Host 原文。客户端先调 `validateSubagentsForSave` 拦下非法输入（不产生请求），
   错误写在本页签状态行。
 - 子代理草稿的脏判定按归一化后的值比较（文本去首尾空白、下拉值按原始值、`custom` 之外忽略
-  `identityText`），所以「改过又还原」能判回干净。保存期间该页签又被改过时保留更新的草稿。
+  `descriptionText` / `contextPromptText`），所以「改过又还原」能判回干净。保存期间该页签又被改过时保留更新的草稿。
 
 ### 快照 `subagentOptions`
 
@@ -433,10 +454,10 @@ interface SubagentOptions {
 
 | 核对项 | 锚点 | 期望（待真机核对） |
 |---|---|---|
-| 配置页入口 | `sidebar.panellist` 的 id `workspace-mods`、label「工作台配置」；`main` 的 key `workspace-mods` | 侧栏全局面板列表出现「工作台配置」，点击进入四页签页面 |
-| 页面根与页签 | `data-config-page="workspace-mods"`；页签 `data-tab="display|messaging|worktree|subagents"`、`data-dirty`；面板 id `workspace-mods-panel-<tab>` | 四页签切换；未保存页签出现圆点 |
+| 配置页入口 | `sidebar.panellist` 的 id `workspace-mods`、label「工作台配置」；`main` 的 key `workspace-mods` | 侧栏全局面板列表出现「工作台配置」，点击进入五页签页面 |
+| 页面根与页签 | `data-config-page="workspace-mods"`；页签 `data-tab="display|messaging|worktree|subagents|workgroups"`、`data-dirty`；面板 id `workspace-mods-panel-<tab>` | 五页签切换（工作组页签无圆点）；未保存页签出现圆点 |
 | 子代理字段 | `data-field="subagents.identityFallback"`、`data-field="subagents.item.<i>.*"`、`data-action="remove-subagent"`、`data-subagent-index`、`data-reason="presets|models|profiles"` | 增删改具名配置；选项不可用时对应下拉禁用并显示原因 |
-| 保存/还原/重新读取 | 状态行 `data-kind`、`role="status"|"alert"`；页脚按钮文本「重新读取」；按钮「保存」「还原」 | 保存只提交当前页签；还原回基线；重新读取丢弃四页签草稿 |
+| 保存/还原/重新读取 | 状态行 `data-kind`、`role="status"|"alert"`；页脚按钮文本「重新读取」；按钮「保存」「还原」 | 保存只提交当前页签；还原回基线；重新读取丢弃带草稿页签的草稿 |
 | 注册闸门 | `workspace-mods:subagent-identity`、`workspace-mods:subagent-profile`；`agent/pre-step` 上 `{ prepend: true }` 注册的过滤器；`workspace-sidebar-instructions`、`agent-instructions` | 登记且 `injectAgentsMd === false` 的子代理本轮请求里不含两类工作区指令；`injectAgentsMd !== false` 的照常包含 |
 | 身份说明 | 上下文文本 `你的身份说明：`；`子代理运行信息（由 workspace-mods 在创建时登记）：` | 登记子代理的请求里出现身份说明与使用说明；非登记会话没有 |
 | 档位联动 | 快照 `subagentOptions.profiles`、`protocolVersion: 1`；回执 `effective.context_profile`、`ignored[].field === 'context_profile'` | 配置页档位下拉列出 scc 档位；创建时显式档位被指派；scc 卸载后下拉禁用并显示原因、创建仍成功 |
@@ -447,9 +468,10 @@ interface SubagentOptions {
 `include:workspace-mods`（与 `include:session-context-config`）关→开，`application: applied` 为准，
 **不刷新页面**。步骤建议：
 
-1. 侧栏打开「工作台配置」→ 逐个页签切一遍，确认四页签与字段；改一个值保存后确认侧栏/工具行为变化；
+1. 侧栏打开「工作台配置」→ 逐个页签切一遍，确认五页签与字段（工作组页签只有打开对话框的按钮）；
+   已保存的子代理条目默认折叠，点「编辑」展开；改一个值保存后确认侧栏/工具行为变化；
    制造两个页签的脏草稿后点「重新读取」，确认都被丢弃。
-2. 在「子代理」页签建一条具名配置（如 `reviewer`，`injectAgentsMd` 设「不注入」，`identity` 设自定义），
+2. 在「子代理」页签建一条具名配置（如 `reviewer`，`injectAgentsMd` 设「不注入」，描述信息设「自定义」），
    保存；再建一条不设 `injectAgentsMd` 的配置。
 3. 在某个会话里让模型调用 `session_spawn`（`config: "reviewer"`，`prompt` 给它一个只读任务），
    确认回执含 `session_id`、`effective`、`ignored`；用回执的 `session_id` 调 `session_read` 查看进展；

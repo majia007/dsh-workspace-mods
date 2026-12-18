@@ -1,7 +1,7 @@
 # 「工作台配置」配置页：侧栏显示、会话与消息、Git 工作树、子代理
 
 本插件的用户配置统一收在一张**独立全页配置页**「工作台配置」里：侧栏全局面板列表有一个入口，
-主区域打开四页签页面——**侧栏显示**、**会话与消息**、**Git 工作树**、**子代理**。它取代了旧的
+主区域打开五页签页面——**侧栏显示**、**会话与消息**、**Git 工作树**、**子代理**、**工作组**。它取代了旧的
 「组合包详情页内嵌表单 + 行配置页表单」两处入口（`plugins.bundle.config` / `plugins.row.config`
 与 `ConfigSection` 组件已删除）。
 
@@ -13,7 +13,7 @@
 不写会话事件，也不改变任何绑定。
 
 子代理相关的字段语义、`session_spawn`、身份说明、AGENTS.md 闸门与 scc 档位联动见
-[subagent-profiles.md](subagent-profiles.md)；本文只记配置页版式、四个页签的字段与数据/接口。
+[subagent-profiles.md](subagent-profiles.md)；本文只记配置页版式、五个页签的字段与数据/接口。
 
 ## 数据与接口
 
@@ -113,9 +113,9 @@
 |---|---|
 | 页头 | 34×34 图标（`radius-sm`、`bg-layer-2`）+ 标题「工作台配置」16/24 600 + 说明 12/18 `label-secondary`；内距 `14px 22px 12px`，底部分隔线 0.5px `border-l4`；关闭钮 30×30 `radius-sm` 贴右（仅 `closePanel` 存在时渲染，`aria-label="关闭"`） |
 | 固定页签行 | 页头分隔线之下、滚动区之上，内距 `12px 22px 10px`；轨道抄宿主 `SegmentedTabs` `sm` 档：padding 2px、圆角 `md+2`、底色 `bg-module-platform`；页签高 30px、`0 16px`、13/20、未选 500/`label-secondary`；选中 `bg-layer-3` + 0.5px `border-l3`、600；未保存时页签右侧一枚 6px 圆点（`corner-shape: round`），`title` 注明「（有未保存的改动）」。页签按钮是 `role="tab"`，带 `id="workspace-mods-tab-<id>"`、`aria-controls`、`aria-selected`、`data-tab`、`data-dirty="1"` |
-| 可滚动正文 | `.configPageScroll`：`padding: 12px 22px 26px`、卡片间 gap 14px；四个面板**常挂载**、用 `hidden` 隐藏（样式显式 `.configPagePanel[hidden] { display: none }`，切页签不丢草稿）。面板是 `role="tabpanel"`、`id="workspace-mods-panel-<id>"`、`aria-labelledby` |
+| 可滚动正文 | `.configPageScroll`：`padding: 12px 22px 26px`、卡片间 gap 14px；五个面板**常挂载**、用 `hidden` 隐藏（样式显式 `.configPagePanel[hidden] { display: none }`，切页签不丢草稿）。面板是 `role="tabpanel"`、`id="workspace-mods-panel-<id>"`、`aria-labelledby` |
 | 卡片 | 0.5px `border-l4` + `bg-layer-1` + `radius-lg`、本体内距 0；卡头（`padding: 12px 16px`，标题 13/20 600 + 可选描述 12/18 `label-tertiary`，允许换行）与正文之间 0.5px `border-l4` 分隔线；正文（`padding: 10px 16px 14px`、gap 12px） |
-| 字段 | 标签在上（13/20 `label-secondary`）、控件在下（gap 6px）；数字输入用 `type="text"` + `inputMode="numeric"`、32px 高、宽 104px；下拉 `width:100%; max-width:360px; height:32px`；文本域 `max-width:560px; min-height:96px`；输入框右侧单位 12/18 |
+| 字段 | 标签在上（13/20 `label-secondary`）、控件在下（gap 6px）；数字输入用 `type="text"` + `inputMode="numeric"`、32px 高、宽 104px；下拉 `width:100%; max-width:360px; height:32px`（子代理条目内的多列网格例外：控件叠满宽变体 `.configPageSubagentFill` 覆盖限宽、填满列宽，`SelectControl` 有 `className` 叠加位；名称输入框同样满宽，不用数字字段的 104px 定宽）；文本域 `max-width:560px; min-height:96px`（子代理自定义描述/上下文提示文本域同理满宽）；输入框右侧单位 12/18 |
 | 页签动作行 | 卡片流下方一行：`保存`（primary）+ `还原`（outline）左对齐，右侧状态行（12/18；`data-kind` 为 `info` / `ok` / `error`，错误时 `role="alert"`，否则 `role="status"`）。未保存、无消息时写「有未保存的改动」；已保存写「已保存」；校验或 Host 错误显示原文 |
 | 底部页脚 | 固定页底（`padding: 12px 22px`，顶部分隔线 0.5px，`bg-layer-1`）：左侧「重新读取」按钮（`aria-label="重新读取配置（丢弃所有未保存草稿）"`），右侧全局状态（`data-kind`、`role`）。常驻提示初始为「四个页签的草稿互相独立；保存只提交当前页签，「重新读取」会丢弃全部未保存草稿。」；重新读取成功写「已重新读取配置，四个页签的未保存草稿已丢弃」，失败写「重新读取失败：<原因>」 |
 | 加载 / 错误态 | 页头与页签常显；快照未到时正文显示「正在读取配置快照（侧栏显示、会话与消息、Git 工作树、子代理）…」（`role="status"`）；首读失败时正文挂错误卡（`data-state="load-error"`：标题「读取配置失败」、Host 原文 `role="alert"`、`重试` 按钮），不把整页替换成一行提示 |
@@ -124,7 +124,7 @@
 
 - 每页签持有自己的草稿（数字保持输入框文本，下拉保持原始值；提交时才校验/转换）。基线是最近一份
   宿主快照；脏判定按页签比较归一化后的值（子代理条目去文本首尾空白、下拉值原样、`custom` 之外忽略
-  `identityText`），所以「改过又还原」能判回干净。页签圆点、`保存` 与 `还原` 的禁用都看本页签脏判定。
+  `descriptionText` / `contextPromptText`），所以「改过又还原」能判回干净。页签圆点、`保存` 与 `还原` 的禁用都看本页签脏判定。
 - `保存` 只提交**当前页签**的动作（`display` / `messaging` / `worktree-config` / `subagents`）；提交前
   客户端先校验（`buildSaveAction`），非法输入不发请求、错误写进本页签状态行。保存中该页签两个按钮
   都禁用（保存按钮文字「保存中…」），其余页签互不阻塞。
@@ -132,8 +132,8 @@
   草稿），**非脏页签跟随新基线，脏页签保留草稿**；本页签状态行写「已保存」。保存失败：保留草稿并
   显示 Host 原文。
 - `还原`：只把当前页签草稿重置为基线，其余页签不动，并清掉本页签状态行。
-- 「重新读取」：重拉快照并**丢弃四个页签全部未保存草稿**（`dispatch({ type: 'reset', ... })`），清空
-  四个页签状态行；重新读取中或任一页签保存中时按钮禁用（文案「读取中…」）。失败保留草稿，只在页脚
+- 「重新读取」：重拉快照并**丢弃四个带草稿页签的全部未保存草稿**（`dispatch({ type: 'reset', ... })`），清空
+  五个页签状态行；重新读取中或任一页签保存中时按钮禁用（文案「读取中…」）。失败保留草稿，只在页脚
   提示。挂载时仅在 store 为空时读一次快照（`ensureProfilesLoaded()`），其余刷新由「重新读取」与保存
   回包负责。
 - 页面外的快照更新（侧栏绑定变化、别的页签保存回包等）经模块 store 触发：干净页签跟随新基线、脏
@@ -141,7 +141,7 @@
 - 保存成功后侧栏的 `WorkspaceBrowser` 与 `session_send` 限流器、`session_read` 默认值立即按新快照
   生效，不需要重开页面；Host 侧不重载、不重启。
 - **宿主版本守卫**：快照 `version` 必须严格为 4（`isHostSnapshotCompatible`）；旧 Host 缺 `version`
-  或版本不符时禁用四个页签的保存按钮，页脚与点击保存都提示 `HOST_OUTDATED_HINT`（先重载插件或
+  或版本不符时禁用四个带草稿页签的保存按钮（工作组页签无草稿、无保存按钮，不受影响），页脚与点击保存都提示 `HOST_OUTDATED_HINT`（先重载插件或
   重启桌面），避免新 client 把新字段（如 `messaging.readMode/readLimit`）提交给旧 Host 被静默
   归一成默认值。还原与重新读取仍可用。
 - **跨页签并发保存**：写回包晚于另一次写落地时（`appliedAtStart !== appliedMutations`），只把本次
@@ -153,7 +153,7 @@
 - **下拉控件**：配置页所有下拉（含子代理的预设/提供方/模型/思考等级/档位目录）统一用原生
   `<select>`，本页不需要搜索；需要筛选的长列表/动态目录下拉才用公共 `FilterSelect`（工作组对话框）。
 
-## 四个页签与字段
+## 五个页签与字段
 
 ### 1. 侧栏显示（`display`）
 
@@ -187,14 +187,21 @@
 
 ### 4. 子代理（`subagents`）
 
-- 卡片「默认身份说明」：`subagents.identityFallback`（`aria-label="默认身份说明"`），选项
-  「默认生成」（`auto`）/「不携带身份上下文」（`none`）；说明具名子代理的「跟随默认」使用这里的设置。
+- 卡片「默认描述信息」：`subagents.identityFallback`（`aria-label="默认描述信息"`），选项
+  「默认生成描述」（`auto`）/「不生成描述」（`none`）；说明具名子代理的「描述信息」选「跟随默认」时使用这里的设置，上下文提示选「使用描述信息」时注入也按同一设置渲染。
 - 卡片「具名子代理」：说明保存的是具名配置、不会创建子代理，`session_spawn` 的 `config` 参数按名称
-  引用；空列表有引导文案与「添加子代理」；每条编辑块含名称、agent 预设、模型路由（提供方/模型/思考
-  等级）、注入 AGENTS.md、档位、身份说明；「删除」按钮按 `data-action="remove-subagent"` 定位。
-- 页签底部：说明 + 「工作组管理…」按钮打开现有工作组管理对话框（`openProfiles()`）。
+  引用；空列表有引导文案与「添加子代理」；每条编辑块自上而下为名称、描述信息与上下文提示（同款标签在左的行内布局，各自带类型下拉；自定义时文本框落在控件列下一行、模式说明随选中项显示在下拉右侧且 option 带同文 title，名称输入框与两个下拉同宽、文本域占满控件列）、模型路由（提供方/模型/思考等级）、agent 预设、注入 AGENTS.md、档位（后几项用紧凑网格）；「删除」按钮按 `data-action="remove-subagent"` 定位。
+  每条默认折叠：点标题或标题行右侧「编辑」展开、点「收起」折叠（`aria-expanded` 同步），只有本次
+  新建（基线里不存在同名条目）的条目默认展开；折叠只隐藏字段区，草稿不丢，删除时展开记录同步重映射。
 - 提交动作：`{ action: 'subagents', subagents }`，配置先由客户端 `validateSubagentsForSave` 校验；
   字段细节、选项维度与降级、`ignored` 回执、闸门与档位联动见 [subagent-profiles.md](subagent-profiles.md)。
+
+### 5. 工作组（`workgroups`）
+
+- 卡片「工作组」：说明目录、别名与绑定都在独立的工作组管理对话框里维护，卡片正文只有一个
+  「工作组管理…」按钮（`openProfiles()` 打开现有对话框）。本页签无草稿、无保存/还原，页签不显示
+  未保存圆点；对话框的保存走现有工作组 mutation，与本页面的草稿状态机无关。入口原先在子代理
+  页签底部，现已移至本页签。
 
 ## 可见行规则
 
@@ -244,7 +251,7 @@
     跨实例跟盘；
   - `tests/profile-runtime.test.mjs`：`saveDisplay` / `saveMessaging` / `saveWorktree` 保留工作组/绑定；
   - `tests/host-archive.test.mjs`：路由 `display` / `messaging` / `worktree-config` 动作与快照回包；
-   - `tests/config-page-model.test.mjs`：四页签草稿派生、脏判定、保存载荷、子代理草稿转换、状态机
+   - `tests/config-page-model.test.mjs`：五页签草稿派生（工作组恒为空草稿）、脏判定、保存载荷、子代理草稿转换、状态机
      （保存/还原/重新读取/快照跟随）、下拉选项与联动、宿主快照版本守卫；
    - `tests/profiles-quiet-refresh.test.mjs`：后台重读与并发保存回包乱序时只合入本次配置段；
   - `tests/subagent-routes.test.mjs`：快照 `version` / `subagents` / `subagentOptions` 与 `subagents`
@@ -259,7 +266,7 @@
   `presentation: 'panel'`、`closePanel` 调 `selectPanel(null)`）、无 layout 服务时不传 `closePanel`、
   以及旧 `plugins.bundle.config` / `plugins.row.config` 注册已删除。
 - 真机（由用户执行，**以下均为待真机核对，未实测**）：
-  1. 侧栏全局面板列表出现「工作台配置」入口；点击后主区域打开四页签页面（页头 + 四页签 + 卡片流 +
+  1. 侧栏全局面板列表出现「工作台配置」入口；点击后主区域打开五页签页面（页头 + 五页签 + 卡片流 +
      页脚），关闭钮可用；若宿主没有 layout 服务则页头无关闭钮、入口仍可切换。
   2. 逐个页签修改一个值：对应页签出现未保存圆点与「有未保存的改动」；点 `保存` 只提交当前页签，
      其他页签的草稿仍在；点 `还原` 只还原当前页签；页签之间互不阻塞。
@@ -300,7 +307,7 @@
 | `src/host/routes.ts` | 新路由与旧别名、快照 `version` / `subagents` / `subagentOptions` 与 POST 配置动作 |
 | `src/host/subagent-options.ts` | `subagentOptions` 三类目录采集与逐类降级 |
 | `src/client/profiles/api.ts` | 新路由常量、快照类型、配置段归一化、旧 Host 缺字段兜底 |
-| `src/client/config/ConfigPage.tsx` + `ConfigPage.module.css` + `page-model.ts` | 四页签全页配置页：渲染、样式、草稿/校验/保存/状态机/选项联动 |
+| `src/client/config/ConfigPage.tsx` + `ConfigPage.module.css` + `page-model.ts` | 五页签全页配置页：渲染、样式、草稿/校验/保存/状态机/选项联动 |
 | `src/client/index.ts` | `sidebar.panellist`（`workspace-mods` / order 50 / 「工作台配置」）与 `main`（key `workspace-mods`）注册、可选 layout 与 `closePanel` |
 | `src/client/rows/WorkspaceBrowser.tsx` | 基线水位、时间阈值、展开按钮、配置变更重置 |
 | `tests/display.test.mjs` / `tests/messaging.test.mjs` / `tests/worktree-config.test.mjs` | 纯函数规则 |
@@ -313,7 +320,7 @@
   由客户端校验拦下并显示中文错误（不发请求），Host 另有归一/校验兜底。
 - 配置页只读客户端共享的模块 store；跨页面/跨进程的配置变化需重新打开页面或点「重新读取」，没有
   轮询。
-- 四个页签的草稿只活在当前页面实例里；关闭页面（含 client HMR 重挂）即丢，不会自动保存。
+- 带草稿的四个页签的草稿只活在当前页面实例里（工作组页签无草稿）；关闭页面（含 client HMR 重挂）即丢，不会自动保存。
 - 子代理页签的选项在每次拉快照时现取，快照不落盘缓存；`agentPresets` / `llm` / scc 任一类不可用时
   只禁用对应下拉，其余字段照常保存。
 - 状态文件迁移是单向的：迁移后旧文件名带 `.migrated`，回滚需手工改名并移走新文件；旧版本插件

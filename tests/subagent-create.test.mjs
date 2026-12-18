@@ -333,7 +333,7 @@ test('全未设置：不传预设与路由、默认注入、identityFallback=aut
   assert.equal(calls.remember.length, 1)
   assert.equal(calls.remember[0].sessionId, result.session_id)
   const record = calls.remember[0].record
-  assert.deepEqual(record.identity, { mode: 'auto', source: 'default' })
+  assert.deepEqual(record.identity, { mode: 'auto', source: 'default', text: '继承父会话预设；模型路由继承父会话；注入 AGENTS.md；不指派档位' })
   assert.equal(record.injectAgentsMd, true)
   assert.equal(record.name, undefined)
   assert.equal(record.configName, undefined)
@@ -425,7 +425,7 @@ test('具名配置字段已设置：覆盖全部工具参数并逐项进 ignored
         route: { provider: 'cp', model: 'cm', reasoningEffort: 'low' },
         injectAgentsMd: true,
         contextProfile: 'p-default',
-        identity: { mode: 'custom', text: '你是审查员' },
+        description: { mode: 'custom', text: '你是审查员' },
       }],
     }),
   })
@@ -455,41 +455,42 @@ test('具名配置字段已设置：覆盖全部工具参数并逐项进 ignored
     { field: 'reasoning_effort', provided: 'high', effective: 'low' },
     { field: 'inject_agents_md', provided: 'false', effective: 'true' },
     { field: 'context_profile', provided: 'p-off', effective: 'p-default' },
-    { field: 'identity', provided: '工具身份', effective: JSON.stringify({ mode: 'custom', text: '你是审查员' }) },
+    { field: 'identity', provided: '工具身份', effective: JSON.stringify({ mode: 'auto' }) },
   ])
   assert.deepEqual(result.effective, {
     preset: 'config-preset',
     route: { provider: 'cp', model: 'cm', reasoning_effort: 'low' },
     agents_md_injected: true,
-    identity: { mode: 'custom', source: 'config', injected: true },
+    identity: { mode: 'auto', source: 'config', injected: true },
     context_profile: { id: 'p-default', name: '默认档' },
   })
-  assert.deepEqual(calls.remember[0].record.identity, { mode: 'custom', source: 'config', text: '你是审查员' })
+  assert.deepEqual(calls.remember[0].record.identity, { mode: 'auto', source: 'config', text: '你是审查员' })
   assert.equal(calls.remember[0].record.injectAgentsMd, true)
   assert.equal(calls.remember[0].record.configName, 'reviewer')
 })
 
-test('具名配置 identity auto/none 覆盖工具的 identity / identity_mode，ignored 写配置身份对象', async () => {
+test('具名配置描述信息覆盖工具的 identity / identity_mode，ignored 写生效身份对象', async () => {
   {
     const { tool, calls } = makeHost({
-      config: baseConfig({ items: [{ name: 'reviewer', identity: { mode: 'auto' } }] }),
+      config: baseConfig({ items: [{ name: 'reviewer', description: { mode: 'auto' } }] }),
     })
     const result = await tool.execute({ config: 'reviewer', prompt: '任务', identity: '工具身份' }, exec())
     assert.deepEqual(result.effective.identity, { mode: 'auto', source: 'config', injected: true })
-    assert.deepEqual(calls.remember[0].record.identity, { mode: 'auto', source: 'config' })
+    assert.deepEqual(calls.remember[0].record.identity, { mode: 'auto', source: 'config', text: '继承父会话预设；模型路由继承父会话；注入 AGENTS.md（默认）；不指派档位' })
     assert.deepEqual(result.ignored, [
       { field: 'identity', provided: '工具身份', effective: JSON.stringify({ mode: 'auto' }) },
     ])
   }
   {
     const { tool, calls } = makeHost({
-      config: baseConfig({ items: [{ name: 'reviewer', identity: { mode: 'none' } }] }),
+      config: baseConfig({ items: [{ name: 'reviewer', description: { mode: 'none' } }] }),
     })
     const result = await tool.execute({ config: 'reviewer', prompt: '任务', identity_mode: 'auto' }, exec())
-    assert.deepEqual(result.effective.identity, { mode: 'none', source: 'config', injected: false })
-    assert.deepEqual(calls.remember[0].record.identity, { mode: 'none', source: 'config' })
+    // 描述不携带时正文为空：登记 auto+空正文，渲染只注「你是{name}」，仍算已注入。
+    assert.deepEqual(result.effective.identity, { mode: 'auto', source: 'config', injected: true })
+    assert.deepEqual(calls.remember[0].record.identity, { mode: 'auto', source: 'config', text: '' })
     assert.deepEqual(result.ignored, [
-      { field: 'identity_mode', provided: 'auto', effective: JSON.stringify({ mode: 'none' }) },
+      { field: 'identity_mode', provided: 'auto', effective: JSON.stringify({ mode: 'auto' }) },
     ])
   }
 })
@@ -497,25 +498,25 @@ test('具名配置 identity auto/none 覆盖工具的 identity / identity_mode�
 test('身份说明解析：config custom/auto/none、工具 identity/identity_mode、fallback auto/none', async () => {
   const cases = [
     {
-      name: 'config custom',
-      config: baseConfig({ items: [{ name: 'reviewer', identity: { mode: 'custom', text: '你是审查员' } }] }),
-      args: { config: 'reviewer' },
-      expected: { mode: 'custom', source: 'config', injected: true },
-      record: { mode: 'custom', source: 'config', text: '你是审查员' },
-    },
-    {
-      name: 'config auto',
-      config: baseConfig({ items: [{ name: 'reviewer', identity: { mode: 'auto' } }] }),
+      name: 'config custom 描述',
+      config: baseConfig({ items: [{ name: 'reviewer', description: { mode: 'custom', text: '你是审查员' } }] }),
       args: { config: 'reviewer' },
       expected: { mode: 'auto', source: 'config', injected: true },
-      record: { mode: 'auto', source: 'config' },
+      record: { mode: 'auto', source: 'config', text: '你是审查员' },
     },
     {
-      name: 'config none',
-      config: baseConfig({ items: [{ name: 'reviewer', identity: { mode: 'none' } }] }),
+      name: 'config auto 描述',
+      config: baseConfig({ items: [{ name: 'reviewer', description: { mode: 'auto' } }] }),
       args: { config: 'reviewer' },
-      expected: { mode: 'none', source: 'config', injected: false },
-      record: { mode: 'none', source: 'config' },
+      expected: { mode: 'auto', source: 'config', injected: true },
+      record: { mode: 'auto', source: 'config', text: '继承父会话预设；模型路由继承父会话；注入 AGENTS.md（默认）；不指派档位' },
+    },
+    {
+      name: 'config none 描述',
+      config: baseConfig({ items: [{ name: 'reviewer', description: { mode: 'none' } }] }),
+      args: { config: 'reviewer' },
+      expected: { mode: 'auto', source: 'config', injected: true },
+      record: { mode: 'auto', source: 'config', text: '' },
     },
     {
       name: '工具 identity 自定义',
@@ -536,14 +537,14 @@ test('身份说明解析：config custom/auto/none、工具 identity/identity_mo
       config: baseConfig(),
       args: { identity_mode: 'auto' },
       expected: { mode: 'auto', source: 'tool', injected: true },
-      record: { mode: 'auto', source: 'tool' },
+      record: { mode: 'auto', source: 'tool', text: '继承父会话预设；模型路由继承父会话；注入 AGENTS.md；不指派档位' },
     },
     {
       name: 'fallback auto',
       config: baseConfig({ identityFallback: 'auto' }),
       args: {},
       expected: { mode: 'auto', source: 'default', injected: true },
-      record: { mode: 'auto', source: 'default' },
+      record: { mode: 'auto', source: 'default', text: '继承父会话预设；模型路由继承父会话；注入 AGENTS.md；不指派档位' },
     },
     {
       name: 'fallback none',
@@ -988,7 +989,7 @@ test('创建成功：startActivation 入参完整、先登记后启动、名称�
   assert.equal(calls.remember[0].sessionId, result.session_id)
   const record = calls.remember[0].record
   assert.equal(record.configName, 'reviewer')
-  assert.deepEqual(record.identity, { mode: 'auto', source: 'default' })
+  assert.deepEqual(record.identity, { mode: 'auto', source: 'default', text: '预设 lean；模型路由 p/m（思考等级 low）；注入 AGENTS.md；档位 默认档' })
   assert.equal(record.injectAgentsMd, true)
   assert.equal('name' in record, false)
 

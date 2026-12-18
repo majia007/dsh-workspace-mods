@@ -427,6 +427,8 @@ DSH）。七个工具的 `description` 与参数说明都按它写；改任何�
 | `identity_mode` | `auto` \| `none`，可选，与 `identity` 互斥 | 身份说明模式：`auto` 默认生成，`none` 不携带 |
 | `name` | string，可选 | 子代理名：`^[a-z][a-z0-9-]{0,31}$`（1–32 位小写字母、数字或连字符，以字母开头）且不能是 `lead`；空白视为省略，省略时由宿主分配 `agent-N` |
 
+工具定义带一段宿主 `guidance`（段名默认 `tool:session_spawn`，order `TOOL_SUBAGENT`）：正文是可用具名配置目录（`renderSubagentCatalog`：配置名 + 已设置字段一行摘要，自定义身份只标模式不抄原文），每次装配按当前配置求值，无具名配置时为空串；只在当前作用域能解析到本工具时渲染，scc 侧同名段按配套段口径在工具终态关闭时撤回、`defer` 保留。目录不在工具 `description` 里（静态字符串装不下动态名单），也不走运行时上下文（无工具绑定），机理见 `subagent-profiles.md`「运行时上下文」。配置的上下文提示（不注入/自定义）压过工具的 `identity` / `identity_mode` 并进 `ignored`。
+
 执行顺序与取舍：
 
 1. 调用方必须是一个会话（`exec.agent.session.id` 缺失报 `SESSION_SPAWN_MISSING_AGENT`）；
@@ -443,9 +445,11 @@ DSH）。七个工具的 `description` 与参数说明都按它写；改任何�
    值相等判断）：`preset` 取 `config.preset ?? agent_preset`；路由取 `config.route`，否则
    工具成对的 `provider` + `model`（`reasoning_effort` 随行）；`injectAgentsMd` 取
    `config.injectAgentsMd ?? inject_agents_md ?? true`；档位候选取
-   `config.contextProfile ?? context_profile`；身份说明按
-   `config.identity` > 工具 `identity` / `identity_mode` > 配置的 `identityFallback`
-   （`none` 否则 `auto`）解析，来源记 `config` / `tool` / `default`。
+   `config.contextProfile ?? context_profile`；注入身份按 `config.contextPrompt`
+   （自定义注原文、不注入不注）> 按 `config.description` 渲染组装 `你是{name}：{描述正文}`
+   （正文为空只注名字、不带冒号）> 工具 `identity`（原文直注）/ `identity_mode`（`auto` 按生效字段拼
+   标准格式正文后同样组装）> 配置的 `identityFallback`（`none` 否则 `auto`）解析，
+   来源记 `config` / `tool` / `default`。
 5. `ignored` 明细（配置已设置的字段被工具参数撞上时逐项记，字段顺序固定
    `agent_preset` → `provider` / `model` / `reasoning_effort` → `inject_agents_md` →
    `context_profile` → `identity` / `identity_mode`）：每项 `{ field, provided, effective,
@@ -607,7 +611,8 @@ session_read 查询进度，session_list 不列子代理」，与描述一致。
    （`workspace-sidebar:profiles`，order 105）里只加**一行**——有主检出时给 `分支 / 共享
    .git`（多仓库只给额外检出数），只有附加检出时给「已登记 N 个检出（分支…；工作目录未动）」
    ；工作组说明本身按有效目录渲染（别名指向检出并标注源，见 `workgroups.md`）；不在检出里
-   但工作区有池时给池目录与「编辑、查询绕开」。切换动作、待引导状态都不进上下文（工具说明
+   且已有池时只给「编辑、查询绕开」提醒：绑定工作组时只说通则——各目录的检出池都在各自
+   目录的配置池名下（不单列某一条的绝对路径），未绑定时给工作区池的绝对路径。切换动作、待引导状态都不进上下文（工具说明
    与对话框负责）。
 
 边界：
@@ -761,7 +766,7 @@ session_read 查询进度，session_list 不列子代理」，与描述一致。
   钉住 `saveSubagents` 落盘/非法不覆盖、会话登记立即落盘/`forget`/`setName`/跨实例可见/
   有界上限与 v4 归一化；`tests/messaging.test.mjs` 钉住限流归一化、表单脏检查与滑动窗口，
   `tests/config-page-model.test.mjs` 钉住草稿派生（含 `readMode` / `readLimit` 与子代理段）、
-  脏判定与四页签保存载荷。
+  脏判定与各页签保存载荷（工作组页签无保存载荷）。
 - `tests/host-apply.test.mjs` 钉住 `apply` 注册七个工具（`session_create` / `session_list` /
   `session_read` / `session_recall` / `session_send` / `session_worktree` /
   `session_spawn`）、卸载后一并注销、同时注册新路由 `/workspace-mods/api/profiles` 与

@@ -2,7 +2,8 @@
  * 「工作台配置」独立配置页的纯逻辑：草稿模型、与宿主快照的差异判定、客户端校验、
  * 提交载荷与草稿状态机。
  *
- * 四个页签互相独立：每个页签只比较自己那一段；保存只提交当前页签的动作；保存成功
+ * 带草稿的四个页签互相独立（工作组页签无草稿，只放打开工作组管理对话框的入口）：
+ * 每个页签只比较自己那一段；保存只提交当前页签的动作；保存成功
  * 用 Host 返回的快照更新基线（已保存页签回到宿主值，干净页签跟随新基线，脏页签保留
  * 草稿）。与快照比较前先把草稿归一化成与 Host 同形的字段——子代理尤其需要：下拉选回
  * 原值、文本首尾空白都不能造成「改过又还原仍判脏」。
@@ -47,16 +48,20 @@ export function isHostSnapshotCompatible(snapshot: ProfilesSnapshot): boolean {
   return snapshot.version === SUPPORTED_SNAPSHOT_VERSION
 }
 
-/** 四个页签的 id（页签按钮的 `data-tab` 与面板锚点共用）。 */
-export type ConfigTab = 'display' | 'messaging' | 'worktree' | 'subagents'
+/** 五个页签的 id（页签按钮的 `data-tab` 与面板锚点共用）。 */
+export type ConfigTab = 'display' | 'messaging' | 'worktree' | 'subagents' | 'workgroups'
 
-/** 页签顺序与显示名（页面固定四页签）。 */
+/** 页签顺序与显示名（页面固定五页签；前四页签有草稿，工作组页签无草稿）。 */
 export const CONFIG_TABS: readonly { readonly id: ConfigTab; readonly label: string }[] = [
   { id: 'display', label: '侧栏显示' },
   { id: 'messaging', label: '会话与消息' },
   { id: 'worktree', label: 'Git 工作树' },
   { id: 'subagents', label: '子代理' },
+  { id: 'workgroups', label: '工作组' },
 ]
+
+/** 工作组页签的草稿：恒为空对象——工作组在管理对话框里自带保存，本页签没有可提交的草稿。 */
+export type WorkgroupsDraft = Record<string, never>
 
 /** 页签状态行的一条消息（成功 / 失败都显示在对应页签下，不串页签）。 */
 export interface TabMessage {
@@ -87,15 +92,18 @@ export interface WorktreeDraft {
 /** 注入 AGENTS.md 的选择：空串 = 未配置（默认注入）。 */
 export type InjectAgentsMdDraft = '' | 'true' | 'false'
 
-/** 单项身份说明的选择：空串 = 跟随 `identityFallback`。 */
-export type IdentityModeDraft = '' | 'custom' | 'auto' | 'none'
+/** 单项描述信息的选择：空串 = 跟随 `identityFallback`。 */
+export type DescriptionModeDraft = '' | 'custom' | 'auto' | 'none'
+
+/** 单项上下文提示的选择：空串 = 未配置（使用描述信息）。 */
+export type ContextPromptDraft = '' | 'none' | 'description' | 'custom'
 
 /**
  * 一条具名子代理的草稿。
  *
  * 字段全是字符串（select 的原始值），保存前由 {@link buildSubagentsSaveInput} 转成
- * Host 接受的对象：空串表示「未配置」，`injectAgentsMd` 与 `identity` 在这里还原成
- * boolean / 对象。
+ * Host 接受的对象：空串表示「未配置」，`injectAgentsMd`、`description` 与
+ * `contextPrompt` 在这里还原成 boolean / 对象。
  */
 export interface SubagentItemDraft {
   readonly name: string
@@ -105,8 +113,10 @@ export interface SubagentItemDraft {
   readonly reasoningEffort: string
   readonly injectAgentsMd: InjectAgentsMdDraft
   readonly contextProfile: string
-  readonly identityMode: IdentityModeDraft
-  readonly identityText: string
+  readonly descriptionMode: DescriptionModeDraft
+  readonly descriptionText: string
+  readonly contextPromptMode: ContextPromptDraft
+  readonly contextPromptText: string
 }
 
 /** 子代理页签的草稿。 */
@@ -115,15 +125,16 @@ export interface SubagentsDraft {
   readonly items: readonly SubagentItemDraft[]
 }
 
-/** 四个页签的草稿集合。 */
+/** 五个页签的草稿集合（工作组页签恒为空草稿，见 {@link WorkgroupsDraft}）。 */
 export interface ConfigDrafts {
   readonly display: DisplayDraft
   readonly messaging: MessagingDraft
   readonly worktree: WorktreeDraft
   readonly subagents: SubagentsDraft
+  readonly workgroups: WorkgroupsDraft
 }
 
-/** 草稿状态：基线快照 + 四个页签的草稿（快照未到时为 null）。 */
+/** 草稿状态：基线快照 + 五个页签的草稿（快照未到时为 null）。 */
 export interface ConfigDraftState {
   readonly baseline: ProfilesSnapshot | null
   readonly drafts: ConfigDrafts | null
@@ -150,6 +161,7 @@ function baselineSliceOf(snapshot: ProfilesSnapshot, tab: ConfigTab): ConfigDraf
     case 'messaging': return messagingDraftFrom(snapshot.messaging)
     case 'worktree': return worktreeDraftFrom(snapshot.worktree)
     case 'subagents': return subagentsDraftFrom(snapshot.subagents)
+    case 'workgroups': return {}
   }
 }
 
@@ -160,16 +172,18 @@ function replaceTabDraft(drafts: ConfigDrafts, tab: ConfigTab, value: ConfigDraf
     case 'messaging': return { ...drafts, messaging: value as MessagingDraft }
     case 'worktree': return { ...drafts, worktree: value as WorktreeDraft }
     case 'subagents': return { ...drafts, subagents: value as SubagentsDraft }
+    case 'workgroups': return { ...drafts, workgroups: value as WorkgroupsDraft }
   }
 }
 
-/** 从一份宿主快照派生四个页签的初始草稿。 */
+/** 从一份宿主快照派生五个页签的初始草稿（工作组页签恒为空草稿）。 */
 export function draftsFromSnapshot(snapshot: ProfilesSnapshot): ConfigDrafts {
   return {
     display: displayDraftFrom(snapshot.display),
     messaging: messagingDraftFrom(snapshot.messaging),
     worktree: worktreeDraftFrom(snapshot.worktree),
     subagents: subagentsDraftFrom(snapshot.subagents),
+    workgroups: {},
   }
 }
 
@@ -187,6 +201,7 @@ export function followBaseline(
     messaging: isMessagingDirty(drafts.messaging, baseline.messaging) ? drafts.messaging : messagingDraftFrom(next.messaging),
     worktree: isWorktreeDirty(drafts.worktree, baseline.worktree) ? drafts.worktree : worktreeDraftFrom(next.worktree),
     subagents: isSubagentsDirty(drafts.subagents, baseline.subagents) ? drafts.subagents : subagentsDraftFrom(next.subagents),
+    workgroups: {},
   }
 }
 
@@ -199,7 +214,7 @@ export function restoreTabDraft(drafts: ConfigDrafts, baseline: ProfilesSnapshot
  * 草稿状态机。
  *
  * - `snapshot`：store 快照更新（外部写入、侧栏绑定变化等）。干净页签跟随，脏页签保留。
- * - `reset`：「重新读取」成功——明确丢弃全部草稿，四页签都回到新快照。
+ * - `reset`：「重新读取」成功——明确丢弃全部草稿，五页签都回到新快照（工作组恒为空草稿）。
  * - `saved`：本页签保存成功——已保存页签回到宿主值；保存期间该页签又被改过时保留
  *   更新的草稿（不吞掉在途编辑）；其它页签按干净/脏各自跟随或保留。
  * - `restore`：单页签还原。
@@ -269,8 +284,10 @@ export function subagentItemDraftFrom(item: NamedSubagent): SubagentItemDraft {
     reasoningEffort: item.route?.reasoningEffort ?? '',
     injectAgentsMd: item.injectAgentsMd === undefined ? '' : item.injectAgentsMd ? 'true' : 'false',
     contextProfile: item.contextProfile ?? '',
-    identityMode: item.identity?.mode ?? '',
-    identityText: item.identity?.mode === 'custom' ? item.identity.text : '',
+    descriptionMode: item.description?.mode ?? '',
+    descriptionText: item.description?.mode === 'custom' ? item.description.text : '',
+    contextPromptMode: item.contextPrompt?.mode === 'custom' || item.contextPrompt?.mode === 'none' ? item.contextPrompt.mode : '',
+    contextPromptText: item.contextPrompt?.mode === 'custom' ? item.contextPrompt.text : '',
   }
 }
 
@@ -289,8 +306,10 @@ export function emptySubagentDraftItem(): SubagentItemDraft {
     reasoningEffort: '',
     injectAgentsMd: '',
     contextProfile: '',
-    identityMode: '',
-    identityText: '',
+    descriptionMode: '',
+    descriptionText: '',
+    contextPromptMode: '',
+    contextPromptText: '',
   }
 }
 
@@ -329,8 +348,10 @@ function comparableDraftItem(item: SubagentItemDraft): Record<string, unknown> {
     reasoningEffort: item.reasoningEffort.trim(),
     injectAgentsMd: item.injectAgentsMd,
     contextProfile: item.contextProfile.trim(),
-    identityMode: item.identityMode,
-    identityText: item.identityMode === 'custom' ? item.identityText.trim() : '',
+    descriptionMode: item.descriptionMode,
+    descriptionText: item.descriptionMode === 'custom' ? item.descriptionText.trim() : '',
+    contextPromptMode: item.contextPromptMode === 'custom' ? 'custom' : item.contextPromptMode === 'none' ? 'none' : '',
+    contextPromptText: item.contextPromptMode === 'custom' ? item.contextPromptText.trim() : '',
   }
 }
 
@@ -344,8 +365,10 @@ function comparableConfigItem(item: NamedSubagent): Record<string, unknown> {
     reasoningEffort: item.route?.reasoningEffort ?? '',
     injectAgentsMd: item.injectAgentsMd === undefined ? '' : item.injectAgentsMd ? 'true' : 'false',
     contextProfile: item.contextProfile ?? '',
-    identityMode: item.identity?.mode ?? '',
-    identityText: item.identity?.mode === 'custom' ? item.identity.text : '',
+    descriptionMode: item.description?.mode ?? '',
+    descriptionText: item.description?.mode === 'custom' ? item.description.text : '',
+    contextPromptMode: item.contextPrompt?.mode === 'custom' ? 'custom' : item.contextPrompt?.mode === 'none' ? 'none' : '',
+    contextPromptText: item.contextPrompt?.mode === 'custom' ? item.contextPrompt.text : '',
   }
 }
 
@@ -377,6 +400,7 @@ export function isTabDirty(tab: ConfigTab, drafts: ConfigDrafts, baseline: Profi
     case 'messaging': return isMessagingDirty(drafts.messaging, baseline.messaging)
     case 'worktree': return isWorktreeDirty(drafts.worktree, baseline.worktree)
     case 'subagents': return isSubagentsDirty(drafts.subagents, baseline.subagents)
+    case 'workgroups': return false
   }
 }
 
@@ -485,8 +509,10 @@ export function buildSubagentsSaveInput(draft: SubagentsDraft): Record<string, u
     else if (item.injectAgentsMd === 'false') raw['injectAgentsMd'] = false
     const contextProfile = item.contextProfile.trim()
     if (contextProfile !== '') raw['contextProfile'] = contextProfile
-    if (item.identityMode === 'custom') raw['identity'] = { mode: 'custom', text: item.identityText }
-    else if (item.identityMode === 'auto' || item.identityMode === 'none') raw['identity'] = { mode: item.identityMode }
+    if (item.descriptionMode === 'custom') raw['description'] = { mode: 'custom', text: item.descriptionText }
+    else if (item.descriptionMode === 'auto' || item.descriptionMode === 'none') raw['description'] = { mode: item.descriptionMode }
+    if (item.contextPromptMode === 'custom') raw['contextPrompt'] = { mode: 'custom', text: item.contextPromptText }
+    else if (item.contextPromptMode === 'none') raw['contextPrompt'] = { mode: 'none' }
     items.push(raw)
   }
   return { identityFallback: draft.identityFallback, items }
@@ -541,6 +567,8 @@ export function buildSaveAction(tab: ConfigTab, drafts: ConfigDrafts): Validatio
       if (!result.ok) return result
       return { ok: true, value: { action: 'subagents', subagents: result.value } }
     }
+    case 'workgroups':
+      return { ok: false, error: '工作组页签没有可保存的草稿，请在工作组管理对话框里保存' }
   }
 }
 
@@ -669,18 +697,25 @@ export const INJECT_AGENTS_MD_OPTIONS: readonly SelectOption[] = [
   { value: 'false', label: '不注入' },
 ]
 
-/** 子代理身份说明的选项。 */
-export const IDENTITY_MODE_OPTIONS: readonly SelectOption[] = [
-  { value: '', label: '跟随默认' },
-  { value: 'custom', label: '自定义' },
-  { value: 'auto', label: '默认生成' },
-  { value: 'none', label: '不携带' },
+/** 子代理描述信息的选项（title 供下拉右侧的选中项说明与 option 悬停共用同一份文案）。 */
+export const DESCRIPTION_MODE_OPTIONS: readonly SelectOption[] = [
+  { value: '', label: '跟随默认', title: '「跟随默认」按上方的默认描述信息决定是否生成描述' },
+  { value: 'custom', label: '自定义', title: '「自定义」写一段给调用方看的描述信息，保存时去掉首尾空白后校验' },
+  { value: 'auto', label: '默认生成', title: '「默认生成」由已设置字段自动拼一行描述，不调用模型' },
+  { value: 'none', label: '不携带', title: '「不携带」不向调用方提供描述信息' },
 ]
 
-/** 默认身份说明的选项（未配置身份说明时的 fallback）。 */
+/** 子代理上下文提示的选项（注入给子代理；title 与下拉右侧说明共用）。 */
+export const CONTEXT_PROMPT_OPTIONS: readonly SelectOption[] = [
+  { value: '', label: '使用描述信息（默认）', title: '「使用描述信息」按描述信息渲染注入：自定义注原文，默认生成注已设置字段拼成的摘要，不携带只注子代理名' },
+  { value: 'none', label: '不注入', title: '「不注入」不向子代理注入上下文提示（描述信息只给调用方看）' },
+  { value: 'custom', label: '自定义', title: '「自定义」写一段只注入给子代理的提示文本，保存时去掉首尾空白后校验' },
+]
+
+/** 描述信息跟随默认时的回退（未配置描述信息时的默认行为）。 */
 export const IDENTITY_FALLBACK_OPTIONS: readonly SelectOption[] = [
-  { value: 'auto', label: '默认生成' },
-  { value: 'none', label: '不携带身份上下文' },
+  { value: 'auto', label: '默认生成描述' },
+  { value: 'none', label: '不生成描述' },
 ]
 
 /** 切换提供方后模型 / 思考等级的联动：新提供方下有同名模型与等级才保留，否则清空待选。 */

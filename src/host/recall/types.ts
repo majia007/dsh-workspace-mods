@@ -83,6 +83,14 @@ export interface RecallResult {
 export interface ToolDefinition<T> {
   name: string
   description: string
+  /** 宿主 guidance 段声明的镜像（checkout `contracts.ts` 的 ToolGuidance）：段名缺省
+   *  `tool:<name>`，只在当前作用域能解析到本工具时渲染；text 可为装配时求值的函数。 */
+  guidance?: {
+    section?: string
+    order: string
+    text: string | ((available: readonly string[]) => string)
+    retirement?: string
+  }
   parameters: Record<string, unknown>
   output: {
     schema: Record<string, unknown>

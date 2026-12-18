@@ -43,6 +43,9 @@ test('身份上下文文本：custom 用原文，auto 走模板，none 为空', 
     '你的身份说明：你是父代理委派的子代理「agent-3」，请专注完成本轮委派任务。',
   )
   assert.equal(identityContextText({ ...baseRecord, identity: { mode: 'none', source: 'tool' } }, 'agent-1'), '')
+  // 使用描述信息：auto 带正文时组装「你是{name}：{正文}」；正文为空只留名字、不带冒号。
+  assert.equal(identityContextText({ ...baseRecord, identity: { mode: 'auto', source: 'config', text: '预设 lean' } }, '审查员'), '你是审查员：预设 lean')
+  assert.equal(identityContextText({ ...baseRecord, identity: { mode: 'auto', source: 'config', text: '' } }, '审查员'), '你是审查员')
 })
 
 test('使用说明上下文列出生效值，缺失与档位不可用有明确文案', () => {
