@@ -1535,7 +1535,8 @@ export function WorkspaceBrowser({
    * `unionSessionIds` 去重）。名单是**成员**而不是画出来的行：非当前空白与子代理会话
    * 也是成员，不额外过滤（很久没动的空白会话正是要收的东西，见 `docs/quick-archive.md`
    * 的「已知限制」）。归档里的会话先排除——它们已经不在「未归档」视图里，不该被再数
-   * 一次。最后活动时间用 `sessionUpdatedAt`（宿主 `updatedAt` 与本插件活动投影取较新者），
+   * 一次。置顶会话带 `pinned` 标记进候选、由筛选层排除：置顶是用户明确要它留在侧栏的
+   * 信号，不按时间收走（置顶集与行上置顶标记同一来源 `pinnedSessionIds`）。最后活动时间用 `sessionUpdatedAt`（宿主 `updatedAt` 与本插件活动投影取较新者），
    * 与行上显示的时间同一口径：弹窗里的「x 天以外」才是用户看到的那个时间。
    *
    * 列表快照里还没有摘要的会话不进候选（与 `tree.ts` 的行派生同一判据：名单可能先于
@@ -1553,6 +1554,7 @@ export function WorkspaceBrowser({
         ? workspaces.find(workspace => workspace.workspaceId === target.id)?.sessionIds ?? []
         : boundByProfile.get(target.id) ?? []
     const archived = new Set<string>(archivedSessionIds)
+    const pinned = new Set<string>(pinnedSessionIds)
     const candidates: ArchiveCandidate[] = []
     for (const id of ids) {
       if (archived.has(id)) continue
@@ -1562,10 +1564,11 @@ export function WorkspaceBrowser({
         sessionId: id,
         title: summary.displayTitle || summary.title || '',
         lastActivityAt: sessionUpdatedAt(summary),
+        pinned: pinned.has(id),
       })
     }
     return candidates
-  }, [archivedSessionIds, boundByProfile, list.byId, ungroupedMemberIds, workspaces])
+  }, [archivedSessionIds, pinnedSessionIds, boundByProfile, list.byId, ungroupedMemberIds, workspaces])
   const orderState = useMemo(
     () => ({ pinnedSessionIds, archivedSessionIds }),
     [archivedSessionIds, pinnedSessionIds],

@@ -4,15 +4,15 @@
 
 范围：`src/host/archive.ts`、`src/host/routes.ts` 的 `archive` 动作、`src/client/archive/`、`src/client/index.ts` 的菜单贡献、`src/client/rows/WorkspaceBrowser.tsx` 的标题栏「管理项目」菜单、`tests/{host-archive,client-archive}.test.mjs`。全局约定、构建与样式契约见 `../AGENTS.md`；侧栏 fork 见 `sidebar-fork.md`，工作组见 `workgroups.md`。
 
-功能：在工作区行与工作组行的「...」菜单里点「按时间归档…」，或在标题栏「管理项目」菜单里对整个侧栏归档；输入一个「x 天」，确认后把该目标（工作区 / 工作组 / 整个侧栏）的成员会话里**最后活动早于 x 天**的那些归档。归档是宿主的工作区注册表集合（会话不删除，视图选项切到「全部对话（显示已归档）」即可恢复）。
+功能：在工作区行与工作组行的「...」菜单里点「按时间归档…」，或在标题栏「管理项目」菜单里对整个侧栏归档；输入一个「x 天」，确认后把该目标（工作区 / 工作组 / 整个侧栏）的成员会话里**最后活动早于 x 天且未置顶**的那些归档（置顶会话除外，见「设计要点」）。归档是宿主的工作区注册表集合（会话不删除，视图选项切到「全部对话（显示已归档）」即可恢复）。
 
 ## 设计要点
 
 - **容器与版式取宿主设计语言**：弹窗用 `ui-primitives` 的 `Modal`（标题、关闭钮、`description` 说明段、footer 四个座位都由它提供，不自绘 chrome），输入与按钮用宿主的 `Input` / `Button`；加宽经双类名 `min(440px,100%)`（宿主 `RiskConfirmation` 先例）+ `max-height` + `contentClassName` 滚动。**正文不再套带左右内边距的卡片**——`Modal` 的 body 已给 24px，里面再加内边距就是 34–36px，那是「看起来和宿主弹窗不一样」的来源；候选列表照宿主「停止并归档」确认框：13/20、`padding-left:18px`、允许换行、最高 132px 内滚。完整几何见 `../AGENTS.md`「样式约定」。
 - **判定在客户端、执行在 Host**：阈值比的是「行上显示的那个时间」，而行时间由客户端算（`tree.ts` 的 `sessionUpdatedAt`：宿主 `updatedAt` 与本插件活动投影的最新事件时间取较新者）。所以候选会话由浏览区用自己的快照现算（`WorkspaceBrowser` 的 `archiveSessionsOf`），Host 只接收 id 列表逐个执行——Host 不再复制一份「最近活动」推导，界面写的「将归档 N 个」与侧栏的行来自同一份快照。
 - **边界是严格小于**：`lastActivityAt < now - days × 一天`。刚好 x 天前有活动的不归档（`tests/client-archive.test.mjs` 钉住）。时间取 `Date.now()`，弹窗打开与改阈值时算一次；确认提交的就是弹窗里列出的那份清单（不在提交瞬间重算，否则「归档 N 个」会与真正提交的名单对不上）。
-- **成员口径与单行归档一致**：工作区取宿主注册表里的 `sessionIds`；工作组取 `boundByProfile`（Host 绑定 + 本机认领，与组行成员同一份）。名单是**成员**而不是画出来的行——非当前空白与子代理会话同样计入（很久没动的空白正是要收的旧东西，见「已知限制」）。**已归档的会话先排除**——它们已经不在默认视图里，不该被再数一次，也不该被当作「旧」再提交一遍。**列表快照里还没有摘要的会话也先排除**——名单可能先于列表到达，这样的会话在侧栏上画不出行、也就没有「行上的时间」；拿 0 当时间会把它当成最旧的一批归档掉。判据与 `tree.ts` 的行派生同一条（`list.byId[id] === undefined` 就跳过）。
-- **整栏归档取三份名单的并集**：标题栏入口的目标是 `{ kind: 'all' }`，候选 = 所有工作区的 `sessionIds` + `boundByProfile` 的绑定成员 + 未分组成员（`ungroupedMemberIds`），`unionSessionIds` 去重（工作组绑定的会话本来就在它所属工作区的名单里，直接拼接会让同一个会话算两次）。排除规则与单行归档同一条：已归档的、列表里还没有摘要的都先跳过。
+- **成员口径与单行归档一致**：工作区取宿主注册表里的 `sessionIds`；工作组取 `boundByProfile`（Host 绑定 + 本机认领，与组行成员同一份）。名单是**成员**而不是画出来的行——非当前空白与子代理会话同样计入（很久没动的空白正是要收的旧东西，见「已知限制」）。**已归档的会话先排除**——它们已经不在默认视图里，不该被再数一次，也不该被当作「旧」再提交一遍。**置顶会话同样不归档**——置顶集（`pinnedSessionIds`，注册表全局，与行上置顶标记同一来源）里的会话在候选上带 `pinned` 标记，`selectStaleSessions` 排除；手动置顶就是明确要它留在侧栏，不按时间收走。**列表快照里还没有摘要的会话也先排除**——名单可能先于列表到达，这样的会话在侧栏上画不出行、也就没有「行上的时间」；拿 0 当时间会把它当成最旧的一批归档掉。判据与 `tree.ts` 的行派生同一条（`list.byId[id] === undefined` 就跳过）。
+- **整栏归档取三份名单的并集**：标题栏入口的目标是 `{ kind: 'all' }`，候选 = 所有工作区的 `sessionIds` + `boundByProfile` 的绑定成员 + 未分组成员（`ungroupedMemberIds`），`unionSessionIds` 去重（工作组绑定的会话本来就在它所属工作区的名单里，直接拼接会让同一个会话算两次）。排除规则与单行归档同一条：已归档的、列表里还没有摘要的先跳过，置顶的在筛选层排除。
 - **逐条执行、部分失败可见**：Host 对每个 id 调 `workspaceRegistry.archiveSession`，一条失败（宿主的 `WorkspaceActivityReport` 拒绝、会话已不存在）不影响其余；失败原文随 200 回包带回面板。全部成功才关弹窗（行自己从侧栏消失就是反馈）；部分失败保留弹窗并显示「已归档 N 个，M 个未能归档：<原文>」。
 - **不传 `stopActivity`**：阈值本就意味着会话是静的；真撞上正在跑的会话时让宿主拒绝并报原文，比先停掉用户的工作更符合「按时间归档」的语义。
 - **不设条数上限**：路由只挡空清单，提交多少条就逐个归档多少条；整栏归档一次可能提交很多 id，条数闸门没有意义（请求体大小由路由的读取上限兜底）。
@@ -34,13 +34,13 @@
 |---|---|
 | `src/host/archive.ts` | 逐条归档会话：`workspaceRegistry` 每次现取（apply 时可能还没出现）、保留服务方法调用上下文、一条失败不影响其余、失败带原文；注册表不可用抛错（路由回 500） |
 | `src/host/routes.ts` | `POST /workspace-mods/api/profiles`（改名前的 `/workspace-sidebar/api/profiles` 仍作别名保留，同一 handler）的 `action: 'archive'`：校验 `sessionIds`（非空）→ 执行 → `{ ok, archived, failed }`；栅栏与 `application/json` 校验同其它动作 |
-| `src/client/archive/select.ts` | 纯函数：`parseDays`（1..999 整数）、`selectStaleSessions`（严格早于 cutoff）、`unionSessionIds`（整栏归档的名单并集去重）、`DAY_MS`/`MAX_ARCHIVE_DAYS` |
+| `src/client/archive/select.ts` | 纯函数：`parseDays`（1..999 整数）、`selectStaleSessions`（严格早于 cutoff 且未置顶）、`countStalePinnedSessions`（超阈值的置顶会话计数，供弹窗在无候选时说明原因）、`unionSessionIds`（整栏归档的名单并集去重）、`DAY_MS`/`MAX_ARCHIVE_DAYS` |
 | `src/client/archive/api.ts` | 一条 POST 与回包收窄（失败清单逐条带 `sessionId`/`error`） |
 | `src/client/archive/ui.ts` | 弹窗模块状态（目标、阈值原文、在途、错误）与 `openArchive`/`closeArchive` 等动作 |
 | `src/client/archive/ArchiveDialog.tsx` | 弹窗：宿主 `Modal`（标题/关闭钮/description/footer）+ `Input` 天数 + `Button` 快捷档位（7/30/90/180 天）+ 候选预览（最多 5 条）+ 确认；说明段按目标称呼（工作区「名」/ 工作组「名」/ 所有工作区、工作组与未分组会话）；样式在 `ArchiveDialog.module.css`（类名一律 `archive*` 前缀） |
 | `src/client/index.ts` | 菜单贡献：工作区行 `order: 200`、工作组行目标族；`contextMenu.icon` 两个具名图标；`inject` 加 `contextMenus` |
 | `src/client/rows/Rows.tsx` | 工作组行：`...` 菜单触发器（`renderFactorySlot('contextMenu.button', …)`）、右键目标、`menuOpen` 高亮也认 `workgroup` 目标；行内编辑按钮已移除 |
-| `src/client/rows/WorkspaceBrowser.tsx` | `archiveSessionsOf(target)`：从快照算出成员与最后活动时间（排除已归档与列表里还没有摘要的；`all` 取三份名单的并集）；标题栏「管理项目」菜单（`ManageMenu`）的归档入口；挂载 `ArchiveDialog` |
+| `src/client/rows/WorkspaceBrowser.tsx` | `archiveSessionsOf(target)`：从快照算出成员与最后活动时间（排除已归档与列表里还没有摘要的，置顶会话带 `pinned` 标记交筛选层排除；`all` 取三份名单的并集）；标题栏「管理项目」菜单（`ManageMenu`）的归档入口；挂载 `ArchiveDialog` |
 | `tests/host-archive.test.mjs` | 逐条归档/失败隔离/注册表缺失/路由校验与回包 |
 | `tests/client-archive.test.mjs` | 阈值解析与候选筛选（边界、无效输入、顺序） |
 | `tests/client-artifact.test.mjs` | 产物断言：候选循环对缺摘要的会话跳过 |
@@ -48,7 +48,7 @@
 ## 已知限制
 
 - **只能归档，不能取消**：恢复走宿主的视图选项（「全部对话（显示已归档）」）或会话行菜单的「取消归档」；本弹窗不提供撤销。
-- **阈值只看「最后活动」**：固定会话、空白会话（含非当前空白）与子代理会话也在候选里——它们是「很久没动」的会话，正是这个功能要收的东西；没有额外过滤，避免隐藏规则与行上显示的时间对不上。
+- **阈值看「最后活动」，置顶除外**：置顶会话不进候选（见「设计要点」）；空白会话（含非当前空白）与子代理会话仍在候选里——它们是「很久没动」的会话，正是这个功能要收的东西；除置顶外没有额外过滤，避免隐藏规则与行上显示的时间对不上。
 - **归档在跑的工作会失败**：宿主的活动检查会拒绝正在跑的会话，失败原文回显在弹窗里（不会先停掉它）。要归档就得等它停下或先手动停止。
 
 ## 真机核对

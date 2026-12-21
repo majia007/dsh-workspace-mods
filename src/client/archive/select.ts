@@ -7,7 +7,8 @@
  * 显示的那个时间。
  *
  * 归档本身只是宿主归档集合的写入（会话不删除、可在「全部对话（显示已归档）」里恢复），
- * 所以这里只做筛选，不碰任何存储。
+ * 所以这里只做筛选，不碰任何存储。置顶会话不进归档名单：手动置顶就是明确要它留在侧栏，
+ * 哪怕很久没动也不按时间收走（候选带 `pinned` 标记，`selectStaleSessions` 负责排除）。
  * @module client/archive/select
  */
 
@@ -25,6 +26,8 @@ export interface ArchiveCandidate {
   readonly title: string
   /** 行上显示的最后活动时间（epoch ms）。 */
   readonly lastActivityAt: number
+  /** 是否在注册表全局置顶集里；置顶会话即使超过阈值也不归档。缺省按未置顶。 */
+  readonly pinned?: boolean
 }
 
 /**
@@ -41,8 +44,19 @@ export function parseDays(input: string): number | null {
 }
 
 /**
- * 挑出「最后活动早于 cutoff」的候选。
- * @param candidates - 该目标的成员会话（已排除归档中的）。
+ * 「早于多少天」的分界线（epoch ms）。
+ * @param days - 阈值天数。
+ * @param now - 当前时间（epoch ms）。
+ * @returns cutoff；天数不是正整数时 null。
+ */
+function staleCutoff(days: number, now: number): number | null {
+  if (!Number.isSafeInteger(days) || days < 1) return null
+  return now - days * DAY_MS
+}
+
+/**
+ * 挑出「最后活动早于 cutoff 且未置顶」的候选。
+ * @param candidates - 该目标的成员会话（已排除归档中的；置顶标记可带在候选上，本函数排除置顶的）。
  * @param days - 阈值天数（调用方保证已解析；非正数或越界一律返回空表）。
  * @param now - 当前时间（epoch ms），可注入以便测试。
  * @returns 需要归档的候选，保持传入顺序。
@@ -52,9 +66,27 @@ export function selectStaleSessions(
   days: number,
   now: number = Date.now(),
 ): readonly ArchiveCandidate[] {
-  if (!Number.isSafeInteger(days) || days < 1) return []
-  const cutoff = now - days * DAY_MS
-  return candidates.filter(candidate => candidate.lastActivityAt < cutoff)
+  const cutoff = staleCutoff(days, now)
+  if (cutoff === null) return []
+  return candidates.filter(candidate => candidate.lastActivityAt < cutoff && candidate.pinned !== true)
+}
+
+/**
+ * 数一数「超过阈值但因置顶被排除」的会话：弹窗在无候选时要说清是被置顶挡住的，
+ * 而不是含糊地说都「在阈值以内」。
+ * @param candidates - 同 `selectStaleSessions` 的候选。
+ * @param days - 阈值天数（非正整数一律 0）。
+ * @param now - 当前时间（epoch ms），可注入以便测试。
+ * @returns 置顶且最后活动早于 cutoff 的候选个数。
+ */
+export function countStalePinnedSessions(
+  candidates: readonly ArchiveCandidate[],
+  days: number,
+  now: number = Date.now(),
+): number {
+  const cutoff = staleCutoff(days, now)
+  if (cutoff === null) return 0
+  return candidates.filter(candidate => candidate.pinned === true && candidate.lastActivityAt < cutoff).length
 }
 
 /**

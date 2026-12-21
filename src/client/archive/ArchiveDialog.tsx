@@ -2,7 +2,7 @@
  * 「按时间归档」弹窗。
  *
  * 用户在这里给一个「x 天」阈值，确认后把该工作区/工作组（或整个侧栏）里最后活动早于
- * 这个阈值的会话归档（只是从侧栏隐藏，会话不删除、可在「全部对话（显示已归档）」里恢复）。
+ * 这个阈值且未置顶的会话归档（只是从侧栏隐藏，会话不删除、可在「全部对话（显示已归档）」里恢复）。
  *
  * 版式一律取宿主的设计语言（根 `_docs/dsh-web-ui.md` 2.7）：容器用 `ui-primitives` 的
  * `Modal`（标题、关闭钮、说明段、footer 四个座位都由它提供，本文件不自绘 chrome），
@@ -17,7 +17,7 @@
 import { useMemo } from 'react'
 import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import { archiveSessions } from './api.ts'
-import { MAX_ARCHIVE_DAYS, parseDays, selectStaleSessions, type ArchiveCandidate } from './select.ts'
+import { countStalePinnedSessions, MAX_ARCHIVE_DAYS, parseDays, selectStaleSessions, type ArchiveCandidate } from './select.ts'
 import { closeArchive, setArchiveBusy, setArchiveDays, setArchiveError, useArchiveUi, type ArchiveTarget } from './ui.ts'
 import css from './ArchiveDialog.module.css'
 
@@ -55,7 +55,7 @@ const EMPTY: readonly ArchiveCandidate[] = []
 export interface ArchiveDialogProps {
   /**
    * 该目标的成员会话（浏览区从自己的快照里算：工作区/工作组/整栏成员 + 行上的最后活动时间）。
-   * 已归档的会话由调用方排除。
+   * 已归档的会话由调用方排除；置顶会话带标记进来，由 `selectStaleSessions` 排除。
    */
   readonly sessionsOf: (target: ArchiveTarget) => readonly ArchiveCandidate[]
 }
@@ -85,6 +85,11 @@ export function ArchiveDialog({ sessionsOf }: ArchiveDialogProps) {
     () => (parsed === null ? EMPTY : selectStaleSessions(candidates, parsed)),
     [candidates, parsed],
   )
+  // 超过阈值但因置顶被排除的个数：无候选时要说清是被置顶挡住的，不含糊成「都在阈值以内」。
+  const pinnedStale = useMemo(
+    () => (parsed === null ? 0 : countStalePinnedSessions(candidates, parsed)),
+    [candidates, parsed],
+  )
 
   const confirm = async (): Promise<void> => {
     if (parsed === null || stale.length === 0 || busy) return
@@ -110,7 +115,7 @@ export function ArchiveDialog({ sessionsOf }: ArchiveDialogProps) {
 
   const description = request === null
     ? undefined
-    : `${targetLabel(request)}里最后活动超过 ${parsed ?? '—'} 天没有变动的会话会被归档；会话不会删除，可在「全部对话（显示已归档）」里恢复。`
+    : `${targetLabel(request)}里最后活动超过 ${parsed ?? '—'} 天没有变动的会话会被归档（已置顶的会话除外）；会话不会删除，可在「全部对话（显示已归档）」里恢复。`
 
   return (
     <Modal
@@ -170,7 +175,11 @@ export function ArchiveDialog({ sessionsOf }: ArchiveDialogProps) {
           </div>
           {error !== null && <div className={cls.error} role="alert">{error}</div>}
           {parsed !== null && stale.length === 0 && (
-            <div className={cls.count}>没有符合条件的会话：最后活动都在 {parsed} 天以内。</div>
+            <div className={cls.count}>
+              {pinnedStale > 0
+                ? `没有可归档的会话：超过 ${parsed} 天的只有已置顶会话，不会归档。`
+                : `没有符合条件的会话：最后活动都在 ${parsed} 天以内。`}
+            </div>
           )}
           {stale.length > 0 && (
             <>

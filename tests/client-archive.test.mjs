@@ -1,9 +1,9 @@
-// 「快速归档」的候选挑选：阈值解析与「最后活动早于 cutoff」的筛选，以及整栏归档的
+// 「快速归档」的候选挑选：阈值解析与「最后活动早于 cutoff」的筛选、置顶排除与整栏归档的
 // 名单并集。候选会话由浏览区的快照现算（WorkspaceBrowser 的 archiveSessionsOf），
 // 菜单入口与弹窗接线在 scripts/harness.mjs 与真机核对里。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { DAY_MS, MAX_ARCHIVE_DAYS, parseDays, selectStaleSessions, unionSessionIds } from '../src/client/archive/select.ts'
+import { countStalePinnedSessions, DAY_MS, MAX_ARCHIVE_DAYS, parseDays, selectStaleSessions, unionSessionIds } from '../src/client/archive/select.ts'
 
 test('parseDays 只认 1..999 的整数', () => {
   assert.equal(parseDays('30'), 30)
@@ -25,6 +25,18 @@ test('selectStaleSessions 只留最后活动早于 cutoff 的候选（保持传�
   assert.deepEqual(selectStaleSessions(candidates, 30, now).map(item => item.sessionId), ['old', 'older'])
   assert.deepEqual(selectStaleSessions(candidates, 90, now).map(item => item.sessionId), ['older'])
   assert.deepEqual(selectStaleSessions(candidates, 365, now), [])
+})
+
+test('selectStaleSessions 排除已置顶会话（哪怕很久没动），countStalePinnedSessions 只数超阈值的置顶', () => {
+  const now = 1_700_000_000_000
+  const candidates = [
+    { sessionId: 'pinned-old', title: '置顶的旧会话', lastActivityAt: now - 40 * DAY_MS, pinned: true },
+    { sessionId: 'old', title: '旧会话', lastActivityAt: now - 40 * DAY_MS },
+    { sessionId: 'pinned-new', title: '置顶的新会话', lastActivityAt: now - DAY_MS, pinned: true },
+  ]
+  assert.deepEqual(selectStaleSessions(candidates, 30, now).map(item => item.sessionId), ['old'])
+  assert.equal(countStalePinnedSessions(candidates, 30, now), 1)
+  assert.equal(countStalePinnedSessions(candidates, 0, now), 0)
 })
 
 test('selectStaleSessions 对无效阈值返回空表（不猜）', () => {
