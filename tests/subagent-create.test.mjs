@@ -195,6 +195,9 @@ test('工具注册面通过宿主 output schema 门禁，描述首句与参数�
   assert.match(tool.description, /完成通知/)
   assert.match(tool.description, /session_read/)
   assert.match(tool.description, /session_list/)
+  assert.match(tool.description, /子会话/)
+  assert.match(tool.description, /send_message/)
+  assert.match(tool.description, /session_send/)
 
   assert.equal(tool.parameters.additionalProperties, false)
   assert.deepEqual(tool.parameters.required, ['prompt'])
@@ -1089,6 +1092,45 @@ test('启动失败且档位释放也失败：原创建错误与错误码仍是�
   )
   assert.deepEqual(profile.calls.release, [calls.remember[0].sessionId])
   assert.deepEqual(calls.forget, [calls.remember[0].sessionId])
+})
+
+test('guidance 段：具名配置、agent 预设与档位目录动态渲染，单段失败只省略该段', async () => {
+  const order = []
+  const profile = makeProfileService({
+    order,
+    profiles: [
+      { id: 'p-default', name: '默认档' },
+      { id: 'p-off', name: '不注入指令' },
+    ],
+  })
+  const { tool } = makeHost({
+    config: baseConfig({ items: [{ name: 'reviewer', description: { mode: 'none' } }] }),
+    services: {
+      agentPresets: {
+        async list() {
+          return [
+            { id: 'standard', name: '标准', order: 1 },
+            { id: 'cordis', name: '创造模式', order: 4 },
+          ]
+        },
+      },
+    },
+    profileService: profile.service,
+  })
+  assert.equal(tool.guidance.order, 'TOOL_SUBAGENT')
+  const first = tool.guidance.text()
+  assert.match(first, /可用的具名子代理/)
+  assert.match(first, /- reviewer/)
+  assert.match(first, /可用会话档位：p-default（默认档）、p-off（不注入指令）/)
+  // 预设目录异步预取：首个装配在途时为空，下一次装配就有值。
+  assert.doesNotMatch(first, /可用 agent 预设/)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.match(tool.guidance.text(), /可用 agent 预设：standard（标准）、cordis（创造模式）/)
+
+  const broken = makeHost({ profileService: makeProfileService({ listError: new Error('down') }).service })
+  broken.tool.guidance.text()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(broken.tool.guidance.text(), '')
 })
 
 test('写登记失败：不启动子代理，释放已指派档位并按创建失败返回', async () => {

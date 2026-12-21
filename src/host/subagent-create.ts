@@ -34,6 +34,7 @@ import {
   type SubagentsConfig,
 } from '../subagent-config.ts'
 import type { ToolDefinition, ToolExecution } from './recall/types.ts'
+import { presetCatalogText, type PresetCatalogCache } from './session-create.ts'
 import { fail } from './tool-errors.ts'
 import {
   describeIdentity,
@@ -796,26 +797,63 @@ function profileNameMap(host: SubagentCreateHost): ReadonlyMap<string, string> |
 }
 
 /**
+ * 可用档位目录：档位服务可用时同步读列表（`listProfiles` 是内存操作，不 await）；
+ * 服务缺失、版本不匹配或读取失败返回空串，只省略这一段。
+ */
+function renderProfileCatalog(host: SubagentCreateHost): string {
+  const lookup = profileServiceOf(host)
+  if (!lookup.ok) return ''
+  try {
+    const listed = lookup.service.listProfiles.call(lookup.service)
+    if (!Array.isArray(listed)) return ''
+    const entries: string[] = []
+    for (const raw of listed) {
+      const summary = readProfileSummary(raw)
+      if (summary === undefined || summary.id === 'none') continue
+      entries.push(summary.name === summary.id ? summary.id : `${summary.id}（${summary.name}）`)
+    }
+    return entries.length === 0 ? '' : `可用会话档位：${entries.join('、')}`
+  } catch {
+    return ''
+  }
+}
+
+/**
  * 构造 `session_spawn` 工具定义。
  * @param host - 宿主面；服务与配置在执行期现取。
  * @returns 宿主 `tools.register` 接受的工具定义。
  */
 export function createSubagentCreateTool(host: SubagentCreateHost): ToolDefinition<SubagentCreateReceipt> {
+  const presets: PresetCatalogCache = { text: '', fetchedAt: 0, pending: false }
   return {
     name: TOOL_NAME,
     description: SESSION_SPAWN_DESCRIPTION,
     // guidance 段（默认段名 tool:session_spawn）：宿主只在当前作用域能解析到本工具时才渲染，
-    // 正文每次装配求值——可用具名配置目录，配置保存后下一次请求即更新；工具不可用时整段不出现
-    // （scc 侧同样把 tool: 段认作配套段，档位关闭工具时一并撤回）。
+    // 正文每次装配求值。三段各自容错：具名配置目录、agent 预设（异步缓存）、会话档位。
     guidance: {
       order: 'TOOL_SUBAGENT',
       text: () => {
+        const parts: string[] = []
         try {
           const names = profileNameMap(host)
-          return renderSubagentCatalog(host.subagents(), names === undefined ? undefined : id => names.get(id))
+          const catalog = renderSubagentCatalog(host.subagents(), names === undefined ? undefined : id => names.get(id))
+          if (catalog !== '') parts.push(catalog)
         } catch {
-          return ''
+          // 具名配置目录读不到：省略这一段。
         }
+        try {
+          const presetText = presetCatalogText(host, presets)
+          if (presetText !== '') parts.push(presetText)
+        } catch {
+          // 预设目录读不到：省略这一段。
+        }
+        try {
+          const profileText = renderProfileCatalog(host)
+          if (profileText !== '') parts.push(profileText)
+        } catch {
+          // 档位目录读不到：省略这一段。
+        }
+        return parts.join('\n')
       },
     },
     parameters: {

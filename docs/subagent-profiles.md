@@ -213,7 +213,7 @@ interface SubagentSessionRecord {
 | `workspace-mods:subagent-identity` | 初始身份说明。`custom` 输出登记里创建时复制的文本；`auto` 带描述正文时组装 `你是{name}：{正文}`（正文为空只注名字）、无正文的存量登记按 `renderAutoIdentity(name, configName)` 生成；`none` 返回空串（不注入）。 |
 | `workspace-mods:subagent-profile` | 使用说明：子代理名称、具名配置（未用则「未使用」）、生效预设（会话头 `agentPreset`，否则「继承父会话」）、生效模型（`context.modelSelection` 优先、回落 `agent.options`；provider 与 model 都有时写 `provider/model（思考等级：<effort>|模型默认）`，否则「继承父会话」）、AGENTS.md 注入（「注入」/「不注入」）、档位（服务不可用写「档位服务不可用」；`currentProfileOf(sessionId)` 有名称写名称，否则「未指派」）。 |
 
-除上述两个上下文外，`session_spawn` 的工具定义还带一段宿主 `guidance`（段名默认 `tool:session_spawn`，order `TOOL_SUBAGENT`）：正文是可用具名配置目录（`renderSubagentCatalog`：配置名 + 已设置字段一行摘要，路由写 id、描述自定义时把描述原文写进目录（那是给调用方选配置用的），档位能解析到显示名时显名否则显 id），每次装配按当前配置求值，无具名配置时为空串。宿主只在当前作用域能解析到该工具时渲染它（工具被限制/隐藏即不出现）；scc 侧同名 `tool:` 段是配套段，档位关闭工具终态（`OFF`）时一并撤回、`defer` 保留。目录不走 `systemPrompt.context`：运行时上下文在 scc 侧只有按名手动开关、没有工具绑定，工具关掉目录还会注入。
+除上述两个上下文外，`session_spawn` 的工具定义还带一段宿主 `guidance`（段名默认 `tool:session_spawn`，order `TOOL_SUBAGENT`）：正文按顺序拼三段、每段独立容错：可用具名配置目录（`renderSubagentCatalog`：配置名 + 已设置字段一行摘要，路由写 id、描述自定义时把描述原文写进目录（那是给调用方选配置用的），档位能解析到显示名时显名否则显 id）、可用 agent 预设（`agentPresets.list()`，异步预取缓存）与可用会话档位（`listProfiles()` 同步读取，写「id（名称）」）；每次装配按当前目录求值，三段都为空时整段不出现。宿主只在当前作用域能解析到该工具时渲染它（工具被限制/隐藏即不出现）；scc 侧同名 `tool:` 段是配套段，档位关闭工具终态（`OFF`）时一并撤回、`defer` 保留。目录不走 `systemPrompt.context`：运行时上下文在 scc 侧只有按名手动开关、没有工具绑定，工具关掉目录还会注入。
 
 `required: true` 让两者在 `includeRuntimeContext: false` 的预设与压缩后仍保留（与宿主 `subagent:identity`
 同口径）。它们不改工具表、不写事件；`none` 不关宿主身份段。

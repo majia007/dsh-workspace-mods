@@ -130,6 +130,73 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** agent 预设目录的异步缓存：guidance 渲染是同步的，装配时不能 await 服务，只能读缓存。 */
+export interface PresetCatalogCache {
+  text: string
+  fetchedAt: number
+  pending: boolean
+}
+
+/** 目录刷新间隔：预设不常变化，过期后下一次装配在后台刷新，不阻塞当前请求。 */
+const PRESET_CATALOG_TTL_MS = 60_000
+
+interface AgentPresetRegistryLike {
+  list?: () => Promise<unknown>
+}
+
+/** 把 agentPresets.list() 的行渲染成一行目录文本；坏行跳过，名称与 id 相同时只写 id，空目录返回空串。 */
+export function renderPresetCatalog(rows: unknown): string {
+  const entries: Array<{ text: string; order: number; index: number }> = []
+  for (const [index, raw] of (Array.isArray(rows) ? rows : []).entries()) {
+    if (typeof raw !== 'object' || raw === null) continue
+    const record = raw as Record<string, unknown>
+    if (record['broken'] !== undefined && record['broken'] !== null) continue
+    const id = typeof record['id'] === 'string' ? record['id'].trim() : ''
+    if (id === '') continue
+    const name = typeof record['name'] === 'string' ? record['name'].trim() : ''
+    const order = typeof record['order'] === 'number' && Number.isFinite(record['order'])
+      ? record['order']
+      : Number.MAX_SAFE_INTEGER
+    entries.push({ text: name === '' || name === id ? id : `${id}（${name}）`, order, index })
+  }
+  entries.sort((left, right) => left.order - right.order || left.index - right.index)
+  return entries.length === 0 ? '' : `可用 agent 预设：${entries.map(entry => entry.text).join('、')}`
+}
+
+/**
+ * 同步读预设目录缓存；过期时在后台发起一次异步刷新。
+ * 读取失败与「服务缺失」也记时间，避免每轮装配都探测同一个缺失服务。
+ */
+export function presetCatalogText(host: { get(service: string): unknown }, cache: PresetCatalogCache, now = Date.now()): string {
+  if (cache.pending || now - cache.fetchedAt < PRESET_CATALOG_TTL_MS) return cache.text
+  let service: AgentPresetRegistryLike | undefined
+  try {
+    service = host.get('agentPresets') as AgentPresetRegistryLike | undefined
+  } catch {
+    service = undefined
+  }
+  const list = service?.list
+  if (typeof list !== 'function') {
+    cache.fetchedAt = now
+    return cache.text
+  }
+  cache.pending = true
+  void Promise.resolve()
+    .then(() => list.call(service))
+    .then((rows) => {
+      cache.text = renderPresetCatalog(rows)
+      cache.fetchedAt = Date.now()
+    })
+    .catch(() => {
+      cache.text = ''
+      cache.fetchedAt = Date.now()
+    })
+    .finally(() => {
+      cache.pending = false
+    })
+  return cache.text
+}
+
 /** 读取可选文本参数：空白串视为省略（避免模型传空占位）。 */
 function readText(value: unknown, field: string, max?: number): string | undefined {
   if (value === undefined || value === null) return undefined
@@ -529,9 +596,22 @@ const CREATE_PROPERTIES = {
  * @returns 宿主 tools.register 接受的工具定义。
  */
 export function createSessionCreateTool(host: SessionCreateHost): ToolDefinition<SessionCreateResult> {
+  const presets: PresetCatalogCache = { text: '', fetchedAt: 0, pending: false }
   return {
     name: 'session_create',
     description: SESSION_CREATE_DESCRIPTION,
+    // guidance 段（默认段名 tool:session_create）：宿主只在当前作用域能解析到本工具时渲染，
+    // 正文每次装配求值；预设目录异步预取进缓存，配置变化后最迟一个 TTL 周期生效。
+    guidance: {
+      order: 'TOOL_SESSION_QUERY',
+      text: () => {
+        try {
+          return presetCatalogText(host, presets)
+        } catch {
+          return ''
+        }
+      },
+    },
     parameters: {
       type: 'object',
       additionalProperties: false,

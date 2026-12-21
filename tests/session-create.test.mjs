@@ -88,6 +88,9 @@ function makeHost(options = {}) {
     },
     agents: options.agents === undefined ? defaultAgents : options.agents,
     llm: options.llm === undefined ? defaultLlm : options.llm,
+    agentPresets: options.agentPresets === undefined
+      ? { async list() { return [] } }
+      : options.agentPresets,
     sessionTitle: {
       rename(session, title) {
         calls.renames.push({ session, title })
@@ -566,6 +569,41 @@ test('会话已创建但模型写入失败：报错带会话 id，不绑定、�
       assert.deepEqual(calls.prompts, [])
     }
   })
+})
+
+test('guidance 段：异步预取可用 agent 预设，同步渲染，TTL 内不重复拉取', async () => {
+  let calls = 0
+  const { tool } = makeHost({
+    agentPresets: {
+      async list() {
+        calls += 1
+        return [
+          { id: 'standard', name: '标准', order: 1 },
+          { id: 'cordis', name: '创造模式', order: 4 },
+          { id: 'plain', order: 2 },
+          { id: 'same', name: 'same' },
+          { id: 'broken', broken: 'x' },
+        ]
+      },
+    },
+  })
+  assert.equal(tool.guidance.order, 'TOOL_SESSION_QUERY')
+  // 首次装配：异步在途，同步返回空串，不阻塞。
+  assert.equal(tool.guidance.text(), '')
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(tool.guidance.text(), '可用 agent 预设：standard（标准）、plain、cordis（创造模式）、same')
+  assert.equal(tool.guidance.text(), '可用 agent 预设：standard（标准）、plain、cordis（创造模式）、same')
+  assert.equal(calls, 1)
+})
+
+test('guidance 段：预设服务缺失或读取失败时为空串，不影响工具', async () => {
+  for (const agentPresets of [null, { list: async () => { throw new Error('down') } }]) {
+    const { tool } = makeHost({ agentPresets })
+    assert.equal(tool.guidance.text(), '')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.equal(tool.guidance.text(), '')
+    assert.equal(tool.name, 'session_create')
+  }
 })
 
 test('agent_preset 与模型路由同传：两者都生效', async () => {

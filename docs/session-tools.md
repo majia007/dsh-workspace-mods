@@ -106,7 +106,7 @@ DSH）。各会话工具的 `description` 与参数说明都按它写；改任�
 | `session_create` | 独立会话、不是委派通道、工作组不存在时的处置 | 目标选择规则归 `workgroup` / `workspace` 参数；「必填」「可选」由 `required` 表达；「错误会列出可用的工作组名」「不接受任意目录」报错与「已注册工作区」已表达 |
 | `session_worktree` | 进入/创建检出与切回、非破坏性保证（首句须含「创建」——延迟占位只带首句，不写会误判为只能切换已有的） | `action` / `session_id` / `source` / `name` 的缺省语义全在参数里；「由本插件自己跑 git」是实现 |
 | `session_read` | 用途（按正文或完整模式读最近消息、可等待当前轮次与排队的下一轮）、只读不唤醒、返回字段（状态/等待与超时标记/消息/最后一条助手正文）、`session_list` 不列子代理与归档的提示 | 条数/模式默认值与取值范围归 `limit` / `mode`；等待上限归 `timeout_ms`；截断常量、`user` 条目含运行时上下文与注入消息、配对与渲染细节属实现与契约（见下文） |
-| `session_spawn` | 用途（按具名配置或默认值创建本地子代理并发出任务、立即返回会话 id 与生效值）、后台运行与完成通知自动回本会话、`session_read` 查进度与 `session_list` 不列子代理 | 具名配置的覆盖优先级归 `config` 参数与 `ignored` 回执；路由成对、`identity` 与 `identity_mode` 互斥、`name` 规则归各自参数；先登记后启动、预检、回滚是实现 |
+| `session_spawn` | 用途（按具名配置或默认值创建本地子代理并发出任务、立即返回会话 id 与生效值）、子会话消息边界（后续消息只能用 `send_message` 等子会话工具、不能用 `session_send`）、后台运行与完成通知自动回本会话、`session_read` 查进度与 `session_list` 不列子代理 | 具名配置的覆盖优先级归 `config` 参数与 `ignored` 回执；路由成对、`identity` 与 `identity_mode` 互斥、`name` 规则归各自参数；先登记后启动、预检、回滚是实现 |
 
 改描述后同步 `tests/session-create.test.mjs`、`tests/session-read.test.mjs`、
 `tests/subagent-create.test.mjs` 对描述文本的正则断言（只保住必须在描述里的词）；
@@ -336,7 +336,7 @@ DSH）。各会话工具的 `description` 与参数说明都按它写；改任�
 | `main_directory` | string，可选，仅与 `workgroup` 同用 | 新会话建在该目录，并以它为会话主目录。传组内某一条配置目录的绝对路径，省略才用工作组默认主目录 |
 | `worktree` | object，可选 | `{ name }`：首轮前为每个目标仓库检出同名的已有分支，子仓库自动跟随；只有会话主目录的检出切换工作目录 |
 | `prompt` | string，**必填** | 首轮提示，作为 user 消息投递给新会话 |
-| `agent_preset` | string，可选 | agent 预设名；省略用宿主默认 |
+| `agent_preset` | string，可选 | agent 预设名（可用值见工具 guidance 段）；省略用宿主默认 |
 | `provider` / `model` | string，成对出现 | 新会话模型路由的 LLM 提供方与模型 id；省略时用新会话默认模型 |
 | `reasoning_effort` | string，可选，只能随 `provider` + `model` 一起用 | 新会话的思考等级 id；省略时用所选模型的默认档 |
 | `title` | string，可选 | 会话标题（`sessionTitle.rename`，失败只忽略） |
@@ -348,6 +348,12 @@ DSH）。各会话工具的 `description` 与参数说明都按它写；改任�
 （见 `workgroups.md`）；归属只认显式绑定、不按目录自动归属（同一主目录可以有多份工作组），
 所以这条选择写在 `workgroup` / `workspace` 两个参数的说明里（描述只留「工作组不存在时的处置」，不复述
 参数，见「工具定义描述规范」），Host 不在创建时把 `workspace` 目标改判成某个工作组。
+
+工具定义带一段宿主 `guidance`（段名默认 `tool:session_create`，order `TOOL_SESSION_QUERY`）：正文是
+可用 agent 预设目录（`agentPresets.list()`，按预设 order 排序，名称与 id 不同时写「id（名称）」，
+坏行跳过），每次装配按当前目录求值、无预设时为空串。目录在后台异步预取（60 秒 TTL、在途不重入），
+渲染同步读缓存，服务缺失或读取失败也返回空串；只在当前作用域能解析到本工具时渲染，scc 侧同名段
+按配套段口径在工具终态关闭时撤回。
 
 执行顺序与取舍：
 
@@ -414,20 +420,24 @@ DSH）。各会话工具的 `description` 与参数说明都按它写；改任�
 数据模型、配置页「子代理」页签、身份说明模板、运行时上下文文本、AGENTS.md 闸门）见
 `subagent-profiles.md`，本节只写工具契约。
 
+子代理会话是子会话：后续消息走宿主的 `send_message`（按代理名，见 `list_agents`），不要用
+`session_send`——目标若是子代理会话，宿主的 `prompt` 会以 `session/agent-busy` 拒绝。工具
+描述写明这条边界，避免模型拿回执里的 `session_id` 当 `session_send` 的目标。
+
 | 参数 | 类型 | 说明 |
 |---|---|---|
 | `config` | string，可选 | 具名子代理配置名；空白串视为省略。配置里已设置的字段优先于对应工具参数，未设置的字段才用工具参数或默认值 |
 | `prompt` | string，**必填** | 发给子代理的初始任务，作为第一条消息投递；只转发用户要求转发的内容 |
-| `agent_preset` | string，可选 | 子代理的 agent 预设 id；省略时继承父会话 |
+| `agent_preset` | string，可选 | 子代理的 agent 预设 id（可用值见工具 guidance 段）；省略时继承父会话 |
 | `provider` / `model` | string，成对出现 | 子代理模型路由的 LLM 提供方与模型 id；省略时继承父会话 |
 | `reasoning_effort` | string，可选，只能随 `provider` + `model` 一起用 | 子代理的思考等级 id；省略时用所选模型的默认档 |
 | `inject_agents_md` | boolean，可选，默认 true | 是否向子代理注入工作区 AGENTS.md（最终值还受档位影响，见下） |
-| `context_profile` | string，可选 | 子代理使用的档位 id；省略时跟随父会话当前档位（档位服务可用时） |
+| `context_profile` | string，可选 | 子代理使用的档位 id（可用值见工具 guidance 段）；省略时跟随父会话当前档位（档位服务可用时） |
 | `identity` | string，可选，与 `identity_mode` 互斥 | 自定义身份说明文本（去空白后不能为空、≤ 2000 字符） |
 | `identity_mode` | `auto` \| `none`，可选，与 `identity` 互斥 | 身份说明模式：`auto` 默认生成，`none` 不携带 |
 | `name` | string，可选 | 子代理名：`^[a-z][a-z0-9-]{0,31}$`（1–32 位小写字母、数字或连字符，以字母开头）且不能是 `lead`；空白视为省略，省略时由宿主分配 `agent-N` |
 
-工具定义带一段宿主 `guidance`（段名默认 `tool:session_spawn`，order `TOOL_SUBAGENT`）：正文是可用具名配置目录（`renderSubagentCatalog`：配置名 + 已设置字段一行摘要，自定义身份只标模式不抄原文），每次装配按当前配置求值，无具名配置时为空串；只在当前作用域能解析到本工具时渲染，scc 侧同名段按配套段口径在工具终态关闭时撤回、`defer` 保留。目录不在工具 `description` 里（静态字符串装不下动态名单），也不走运行时上下文（无工具绑定），机理见 `subagent-profiles.md`「运行时上下文」。配置的上下文提示（不注入/自定义）压过工具的 `identity` / `identity_mode` 并进 `ignored`。
+工具定义带一段宿主 `guidance`（段名默认 `tool:session_spawn`，order `TOOL_SUBAGENT`）：正文按顺序拼三段，每段独立容错、读不到只省略该段——① 可用具名配置目录（`renderSubagentCatalog`：配置名 + 已设置字段一行摘要，自定义身份只标模式不抄原文）；② 可用 agent 预设（`agentPresets.list()`，格式与刷新口径同 `session_create`）；③ 可用会话档位（`sessionContextProfiles.listProfiles()` 同步读取，写成「id（名称）」）。每次装配按当前目录求值；三段都为空时整段不出现。只在当前作用域能解析到本工具时渲染，scc 侧同名段按配套段口径在工具终态关闭时撤回、`defer` 保留。目录不在工具 `description` 里（静态字符串装不下动态名单），也不走运行时上下文（无工具绑定），机理见 `subagent-profiles.md`「运行时上下文」。配置的上下文提示（不注入/自定义）压过工具的 `identity` / `identity_mode` 并进 `ignored`。
 
 执行顺序与取舍：
 

@@ -10,7 +10,8 @@
 /** 工具描述（首句即延迟占位摘要）。 */
 export const SESSION_SPAWN_DESCRIPTION = [
   '按具名配置或默认值创建一个本地子代理并向它发出任务，立即返回会话 id 与生效值。',
-  '子代理在后台运行，完成通知会自动回到本会话；可用 session_read 查询进度，session_list 不列子代理。',
+  '子代理是子会话：后续消息只能用 send_message 等子会话工具发送，不能用 session_send。',
+  '它在后台运行，完成通知会自动回到本会话；可用 session_read 查询进度，session_list 不列子代理。',
 ].join('')
 
 /** 工具参数 schema（也是唯一参数名清单：解析器据此拒绝未知字段）。 */
