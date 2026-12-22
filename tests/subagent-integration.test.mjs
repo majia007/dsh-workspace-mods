@@ -314,7 +314,8 @@ test('接线：session_read 与 session_spawn 经 Host 注册并可执行（含�
     apply(ctx)
     const tools = ctx.toolsMap
     assert.deepEqual([...tools.keys()].sort(), [
-      'session_create', 'session_list', 'session_read', 'session_recall', 'session_send', 'session_spawn', 'session_worktree',
+      'session_create', 'session_list', 'session_read', 'session_recall', 'session_send', 'session_spawn',
+      'session_status', 'session_stop', 'session_update', 'session_worktree',
     ])
 
     // session_read：经注册的 Host 服务读 body 模式（默认来自配置页）

@@ -49,8 +49,8 @@ function readAction(value: unknown): 'enter' | 'exit' {
 // 描述只留 schema 表达不了的东西（规范见 docs/session-tools.md「工具定义描述规范」）：
 // 各参数的缺省与取值范围都在参数说明里，谁来跑 git 是实现，模型不需要知道。
 const DESCRIPTION = [
-  '进入或创建 Git worktree 检出，或退出（主目录的检出切换会话工作目录，其它源目录只登记为附加检出、不动工作目录）。',
-  '只改工作目录与检出记录：不提交、不删除检出，工作区归属不变。',
+  '进入或创建 Git worktree 检出，或退出。',
+  '只改会话工作目录与检出记录：不提交、不删除检出，工作区归属不变。',
 ].join('')
 
 /**
@@ -81,7 +81,7 @@ export function createSessionWorktreeTool(host: WorktreeHost): ToolDefinition<Se
         },
         name: {
           type: 'string',
-          description: '原始分支名（不要预先 URL 编码；检出目录名对中文原样保留，只转义路径分隔符与 Windows 非法字符）。分支须事先在该仓库存在，工具不建分支。同一源目录已有别的分支的检出时须先 exit；不同源目录可以用各自的分支名。主目录的检出会成为会话工作目录，其它源目录只登记为附加检出。',
+          description: '原始分支名（不要预先 URL 编码），须事先在该仓库存在（工具不建分支）；同一源目录已有检出时须先 exit，不同源目录可用各自的分支名。主目录的检出会成为会话工作目录，其它源目录只登记为附加检出。',
         },
       },
       required: ['name'],

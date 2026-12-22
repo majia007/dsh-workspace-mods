@@ -5,8 +5,8 @@ import type { RecallHost, RecallResult, ToolDefinition, ToolExecution } from './
 // 描述只留 schema 表达不了的用途边界（规范见 docs/session-tools.md「工具定义描述规范」）：
 // 「非指令」声明由结果首行承担，未知 id 的报错与结果头部模型从结果里就能看到，不在这里重复。
 const RECALL_DESCRIPTION = [
-  '只读召回本 profile 中任意会话（运行中或已结束，不限工作区）的较早消息。',
-  '查会话身份或翻会话历史用本工具，不要用 shell 命令。',
+  '只读召回本 profile 中任意会话（含已结束、不限工作区）的较早消息。',
+  '查会话历史用本工具，不要用 shell 命令。',
 ].join('')
 
 export function createRecallTool(host: RecallHost): ToolDefinition<RecallResult> {

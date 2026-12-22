@@ -15,11 +15,15 @@
  *    indexes one Session cwd, so the remaining directories are folded into its
  *    `list` result through a wrapper owned by `host/reference-completion.ts`.
  * 4. Session tools: read-only `session_recall` (any Session, live or finished,
- *    any workspace), `session_list` (main Session ids with recency and run
- *    status), `session_send` (deliver a user message into another existing
+ *    any workspace), `session_list` (main Session summaries with recency, four-state
+ *    status and pending input), `session_status` (full `SessionInfo` for one
+ *    Session), `session_send` (deliver a user message into another existing
  *    Session, queue or steer), `session_create` (a new conversation in a
- *    registered workspace or an existing workgroup) and `session_worktree`
- *    (move a Session's working directory into a Git worktree, or back).
+ *    registered workspace or an existing workgroup, optionally with an explicit
+ *    model route or context profile), `session_stop` (cancel the active turn and
+ *    clear the inbox), `session_update` (rename, model/effort, or context profile),
+ *    and `session_worktree` (move a Session's working directory into a Git
+ *    worktree, or back).
  * 5. Session worktrees: creation, exit and archive-time cleanup run Git from
  *    the Host process (`host/worktree.ts`); the records ride the profile
  *    state file, a checkout deleted on disk retires the mode before assembly,
@@ -49,10 +53,14 @@ import { createRoutes, LEGACY_PROFILE_ROUTE, PROFILE_ROUTE } from './host/routes
 import { createProfileRuntime, type AgentLike, type SessionLike } from './host/runtime.ts'
 import { createRecallTool } from './host/recall/tools.ts'
 import { createSendLimiter } from './host/send-limiter.ts'
+import { createSessionCatalogGuidance } from './host/session-catalog.ts'
 import { createSessionCreateTool } from './host/session-create.ts'
 import { createSessionListTool } from './host/session-list.ts'
 import { createSessionReadTool } from './host/session-read.ts'
 import { createSessionSendTool } from './host/session-send.ts'
+import { createSessionStatusTool } from './host/session-status.ts'
+import { createSessionStopTool } from './host/session-stop.ts'
+import { createSessionUpdateTool } from './host/session-update.ts'
 import { createSessionWorktreeTool } from './host/session-worktree.ts'
 import { createSubagentCreateTool } from './host/subagent-create.ts'
 import {
@@ -195,11 +203,18 @@ export function apply(ctx: Context): void {
   const tools = ctx.get('tools') as { register?: (definition: unknown) => () => void } | undefined
   if (typeof tools?.register === 'function') {
     const host = { get: (name: string) => ctx.get(name) }
+    // 创建类三工具共用一节目录 guidance（预设/档位/具名配置只注入一次、预设缓存一份）：
+    // 同一对象注入三个工厂，宿主对同名 section 只渲染一节，正文按在场工具分支拼行。
+    const sessionCatalogGuidance = createSessionCatalogGuidance({
+      get: (name: string) => ctx.get(name),
+      subagents: () => runtime.state().subagents,
+    })
     // 限流配置每次判定现取：表单保存后下一次发送立即按新值计算，重载清零。
     const limiter = createSendLimiter(() => runtime.state().messaging)
     const disposers = [
       tools.register(createRecallTool(host)),
       tools.register(createSessionListTool(host)),
+      tools.register(createSessionStatusTool(host)),
       tools.register(createSessionSendTool({
         ...host,
         checkLimit: (from, to) => limiter.check(from, to),
@@ -207,6 +222,7 @@ export function apply(ctx: Context): void {
       tools.register(createSessionWorktreeTool(worktreeHost)),
       tools.register(createSessionCreateTool({
         ...host,
+        sessionCatalogGuidance,
         workgroups: {
           state: () => runtime.state(),
           bind: (sessionId, profileId, mainDir) => runtime.bind(sessionId, profileId, mainDir, { strictMainDir: true }),
@@ -218,6 +234,7 @@ export function apply(ctx: Context): void {
       })),
       tools.register(createSubagentCreateTool({
         get: (name) => ctx.get(name),
+        sessionCatalogGuidance,
         subagents: () => runtime.state().subagents,
         rememberSession: (sessionId, record) => { runtime.rememberSubagentSession(sessionId, record) },
         forgetSession: (sessionId) => { runtime.forgetSubagentSession(sessionId) },
@@ -234,6 +251,8 @@ export function apply(ctx: Context): void {
         }) as never) as unknown as () => void,
         defaults: () => runtime.state().messaging,
       })),
+      tools.register(createSessionStopTool(host)),
+      tools.register(createSessionUpdateTool({ ...host, sessionCatalogGuidance })),
     ]
     ctx.effect(() => () => {
       for (const dispose of disposers) {
@@ -245,7 +264,7 @@ export function apply(ctx: Context): void {
       }
     }, 'workspace-mods: session tools')
   } else {
-    note('tools', new Error('服务缺失，session_recall / session_list / session_send / session_worktree / session_create / session_spawn / session_read 不注册'))
+    note('tools', new Error('服务缺失，session_recall / session_list / session_status / session_send / session_worktree / session_create / session_spawn / session_read / session_stop / session_update 不注册'))
   }
 
   // `@` 补全：宿主的 fileReferences 只索引会话工作目录，组里其余目录由本插件并入它的

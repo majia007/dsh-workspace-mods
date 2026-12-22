@@ -247,7 +247,7 @@ function toolRegistry(registered) {
   }
 }
 
-test('注册会话工具，卸载时一并注销', async () => {
+test('注册会话工具（按固定顺序），卸载时一并注销', async () => {
   const { home } = await makeHome()
   const previous = process.env['DSH_HOME']
   process.env['DSH_HOME'] = home
@@ -255,8 +255,9 @@ test('注册会话工具，卸载时一并注销', async () => {
   const ctx = makeContext(undefined, { tools: toolRegistry(registered) })
   try {
     apply(ctx)
-    assert.deepEqual([...registered.keys()].sort(), [
-      'session_create', 'session_list', 'session_read', 'session_recall', 'session_send', 'session_spawn', 'session_worktree',
+    assert.deepEqual([...registered.keys()], [
+      'session_recall', 'session_list', 'session_status', 'session_send', 'session_worktree',
+      'session_create', 'session_spawn', 'session_read', 'session_stop', 'session_update',
     ])
     for (const dispose of ctx.effects) {
       try {
@@ -265,6 +266,33 @@ test('注册会话工具，卸载时一并注销', async () => {
     }
     assert.equal(registered.size, 0, '卸载后所有已注册工具都应注销')
   } finally {
+    if (previous === undefined) delete process.env['DSH_HOME']
+    else process.env['DSH_HOME'] = previous
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('tools 服务缺失时诊断消息列出全部 10 个会话工具且不中断装配', async () => {
+  const { home } = await makeHome()
+  const previous = process.env['DSH_HOME']
+  process.env['DSH_HOME'] = home
+  const ctx = makeContext(undefined)
+  const warnings = []
+  const warn = console.warn
+  console.warn = (...args) => warnings.push(args.map(String).join(' '))
+  try {
+    assert.doesNotThrow(() => apply(ctx))
+    const message = warnings.find(line => line.includes('session_recall'))
+    assert.ok(message, '应输出会话工具缺失诊断')
+    for (const name of [
+      'session_recall', 'session_list', 'session_status', 'session_send', 'session_worktree',
+      'session_create', 'session_spawn', 'session_read', 'session_stop', 'session_update',
+    ]) {
+      assert.ok(message.includes(name), `诊断消息应列出 ${name}`)
+    }
+  } finally {
+    console.warn = warn
+    for (const dispose of ctx.effects) dispose?.()
     if (previous === undefined) delete process.env['DSH_HOME']
     else process.env['DSH_HOME'] = previous
     await rm(home, { recursive: true, force: true })

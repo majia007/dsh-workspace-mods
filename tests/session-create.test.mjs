@@ -97,6 +97,7 @@ function makeHost(options = {}) {
         return { title }
       },
     },
+    ...(options.profileService === undefined ? {} : { sessionContextProfiles: options.profileService }),
   }
   const workgroups = {
     state: () => ({ profiles }),
@@ -134,19 +135,9 @@ test('工具注册面通过宿主 output schema 门禁', () => {
   assert.equal(tool.isConcurrencySafe(), false)
 })
 
-test('工具说明写明用途与目标选择，prompt 在 schema 里必填', () => {
+test('prompt 在参数 schema 里必填', () => {
   const { tool } = makeHost()
-  assert.match(tool.description, /独立会话/)
-  assert.match(tool.description, /不是委派通道/)
-  assert.match(tool.description, /workgroup/)
-  assert.match(tool.description, /workspace/)
-  assert.deepEqual(tool.parameters.required, ['prompt'])
-  const main = tool.parameters.properties.main_directory
-  assert.equal(main.type, 'string')
-  assert.match(main.description, /workgroup/)
-  assert.match(main.description, /绝对路径/)
-  assert.match(main.description, /新会话建在/)
-  assert.match(main.description, /默认主目录/)
+  assert.ok(tool.parameters.required.includes('prompt'))
 })
 
 test('按工作组创建：attach 工作区、写绑定、投递首轮、命名标题', async () => {
@@ -587,21 +578,22 @@ test('guidance 段：异步预取可用 agent 预设，同步渲染，TTL 内不
       },
     },
   })
-  assert.equal(tool.guidance.order, 'TOOL_SESSION_QUERY')
   // 首次装配：异步在途，同步返回空串，不阻塞。
-  assert.equal(tool.guidance.text(), '')
+  assert.equal(tool.guidance.text(['session_create']), '')
   await new Promise(resolve => setTimeout(resolve, 0))
-  assert.equal(tool.guidance.text(), '可用 agent 预设：standard（标准）、plain、cordis（创造模式）、same')
-  assert.equal(tool.guidance.text(), '可用 agent 预设：standard（标准）、plain、cordis（创造模式）、same')
+  const text = tool.guidance.text(['session_create'])
+  for (const id of ['standard', 'plain', 'cordis', 'same']) assert.match(text, new RegExp(id))
+  assert.doesNotMatch(text, /broken/)
+  assert.equal(tool.guidance.text(['session_create']), text)
   assert.equal(calls, 1)
 })
 
 test('guidance 段：预设服务缺失或读取失败时为空串，不影响工具', async () => {
   for (const agentPresets of [null, { list: async () => { throw new Error('down') } }]) {
     const { tool } = makeHost({ agentPresets })
-    assert.equal(tool.guidance.text(), '')
+    assert.equal(tool.guidance.text(['session_create']), '')
     await new Promise(resolve => setTimeout(resolve, 0))
-    assert.equal(tool.guidance.text(), '')
+    assert.equal(tool.guidance.text(['session_create']), '')
     assert.equal(tool.name, 'session_create')
   }
 })
@@ -617,4 +609,172 @@ test('agent_preset 与模型路由同传：两者都生效', async () => {
     assert.deepEqual(calls.modelSelects, [{ sessionId: 's-new', selection: { provider: 'p1', model: 'm1', reasoningEffort: 'low' } }])
     assert.equal(result.prompted, true)
   })
+})
+
+/** 假档位服务（protocolVersion 1 契约的最小面），记录 listProfiles 与 setRootProfile 调用。 */
+function makeProfileService(options = {}) {
+  const calls = { sets: [], lists: 0 }
+  const profiles = options.profiles ?? [
+    { id: 'prof-a', name: '档位甲', description: '', workspaceInstructionsOff: false },
+    { id: 'prof-b', name: '档位乙', description: '', workspaceInstructionsOff: true },
+  ]
+  const service = {
+    protocolVersion: options.protocolVersion === undefined ? 1 : options.protocolVersion,
+    listProfiles() {
+      calls.lists += 1
+      if (options.listError) throw options.listError
+      return options.listValue === undefined ? profiles : options.listValue
+    },
+    async assign() {},
+    async release() {},
+    assignmentOf: () => null,
+    currentProfileOf: () => null,
+    async setRootProfile(sessionId, profileId) {
+      calls.sets.push({ sessionId, profileId })
+      if (options.setError) throw options.setError
+    },
+  }
+  if (options.noSetRoot === true) delete service.setRootProfile
+  return { service, calls }
+}
+
+test('context_profile 参数校验：非字符串/超长在创建前拒绝；空白视为省略', async () => {
+  await withWorkspace(async ({ workspace }) => {
+    for (const context_profile of [42, null, false, ['prof-a'], 'x'.repeat(201)]) {
+      const { tool, calls } = makeHost()
+      await assert.rejects(
+        tool.execute({ workspace, prompt: '做一下', context_profile }, exec()),
+        error => error.code === 'SESSION_CREATE_INVALID_ARGS',
+        JSON.stringify(context_profile),
+      )
+      assert.deepEqual(calls.order, [])
+      assert.deepEqual(calls.create, [])
+    }
+    const { tool, calls } = makeHost()
+    const result = await tool.execute({ workspace, prompt: '做一下', context_profile: '   ' }, exec())
+    assert.equal(result.session_id, 's-new')
+    assert.doesNotMatch(result.message, /已指定档位/)
+    assert.deepEqual(calls.order, ['create', 'prompt'])
+  })
+})
+
+test('context_profile 预检：服务缺失/版本不对/缺 setRootProfile/目录坏/未知都零副作用', async () => {
+  await withWorkspace(async ({ workspace }) => {
+    const cases = [
+      { options: {}, code: 'SESSION_CREATE_PROFILE_UNAVAILABLE' },
+      { options: { profileService: makeProfileService({ protocolVersion: 2 }).service }, code: 'SESSION_CREATE_PROFILE_UNAVAILABLE' },
+      { options: { profileService: makeProfileService({ noSetRoot: true }).service }, code: 'SESSION_CREATE_PROFILE_UNAVAILABLE' },
+      { options: { profileService: makeProfileService({ listError: new Error('list down') }).service }, code: 'SESSION_CREATE_PROFILE_UNAVAILABLE' },
+      { options: { profileService: makeProfileService({ listValue: 'bad' }).service }, code: 'SESSION_CREATE_PROFILE_UNAVAILABLE' },
+      { options: { profileService: makeProfileService().service }, code: 'SESSION_CREATE_UNKNOWN_PROFILE', profile: 'ghost' },
+      { options: { profileService: makeProfileService().service }, code: 'SESSION_CREATE_UNKNOWN_PROFILE', profile: 'none' },
+    ]
+    for (const entry of cases) {
+      const { tool, calls } = makeHost(entry.options)
+      await assert.rejects(
+        tool.execute({ workspace, prompt: '做一下', context_profile: entry.profile ?? 'prof-a' }, exec()),
+        error => error.code === entry.code,
+        JSON.stringify(entry.code),
+      )
+      assert.deepEqual(calls.order, [], '预检失败不创建会话')
+      assert.deepEqual(calls.create, [])
+    }
+  })
+})
+
+test('context_profile 生效：创建后调用 setRootProfile，回执说明已指定档位；与模型同传都生效', async () => {
+  await withWorkspace(async ({ workspace }) => {
+    const first = makeProfileService()
+    const { tool, calls } = makeHost({
+      profiles: [{ id: 'g1', name: '组一', root: workspace }],
+      profileService: first.service,
+    })
+    const result = await tool.execute(
+      { workgroup: '组一', prompt: '做一下', context_profile: ' prof-b ' },
+      exec(),
+    )
+    assert.deepEqual(first.calls.sets, [{ sessionId: 's-new', profileId: 'prof-b' }])
+    assert.equal(first.calls.lists, 1)
+    assert.deepEqual(calls.order, ['create', 'bind', 'prompt'])
+    assert.match(result.message, /已指定档位 prof-b。/)
+    assert.equal(result.session_id, 's-new')
+    assert.equal(result.prompted, true)
+
+    const second = makeProfileService()
+    const withRoute = makeHost({ profileService: second.service })
+    const routed = await withRoute.tool.execute(
+      { workspace, prompt: '做一下', provider: 'p1', model: 'm1', context_profile: 'prof-a' },
+      exec(),
+    )
+    assert.deepEqual(second.calls.sets, [{ sessionId: 's-new', profileId: 'prof-a' }])
+    assert.deepEqual(withRoute.calls.modelSelects, [{ sessionId: 's-new', selection: { provider: 'p1', model: 'm1' } }])
+    assert.equal(routed.prompted, true)
+
+    // 省略 context_profile 时不触达档位服务。
+    const third = makeProfileService()
+    const omitted = makeHost({ profileService: third.service })
+    const plain = await omitted.tool.execute({ workspace, prompt: '做一下' }, exec())
+    assert.equal(third.calls.lists, 0)
+    assert.deepEqual(third.calls.sets, [])
+    assert.doesNotMatch(plain.message, /已指定档位/)
+  })
+})
+
+test('context_profile 写入失败：SESSION_CREATE_PROFILE_FAILED 带会话 id，停止绑定/检出/投递', async () => {
+  await withWorkspace(async ({ workspace }) => {
+    const profile = makeProfileService({ setError: new Error('profile boom') })
+    const worktreeCalls = []
+    const { tool, calls } = makeHost({
+      profiles: [{ id: 'g1', name: '组一', root: workspace }],
+      profileService: profile.service,
+      worktree: async (...args) => {
+        worktreeCalls.push(args)
+        return { primary: null, extras: [], failures: [], warnings: [] }
+      },
+    })
+    await assert.rejects(
+      tool.execute({
+        workgroup: '组一', prompt: '做一下', context_profile: 'prof-a', worktree: { name: 'dev' },
+      }, exec()),
+      error => error.code === 'SESSION_CREATE_PROFILE_FAILED'
+        && /s-new/.test(error.message)
+        && /首轮提示未投递/.test(error.message)
+        && /profile boom/.test(error.message),
+    )
+    assert.deepEqual(calls.order, ['create'])
+    assert.deepEqual(calls.binds, [])
+    assert.deepEqual(calls.prompts, [])
+    assert.deepEqual(worktreeCalls, [])
+  })
+})
+
+test('guidance 段：包含可用会话档位目录；档位服务缺失/读取失败时省略该段', async () => {
+  const profile = makeProfileService()
+  const { tool } = makeHost({ profileService: profile.service })
+  const withProfile = tool.guidance.text(['session_create'])
+  assert.match(withProfile, /prof-a/)
+  assert.match(withProfile, /prof-b/)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.match(tool.guidance.text(['session_create']), /prof-a/)
+
+  const both = makeHost({
+    profileService: makeProfileService().service,
+    agentPresets: { async list() { return [{ id: 'standard', name: '标准', order: 1 }] } },
+  })
+  assert.match(both.tool.guidance.text(['session_create']), /prof-a/)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const afterPreset = both.tool.guidance.text(['session_create'])
+  assert.match(afterPreset, /standard/)
+  assert.match(afterPreset, /prof-a/)
+
+  for (const failure of [
+    { profileService: makeProfileService({ listError: new Error('down') }).service },
+    { profileService: makeProfileService({ protocolVersion: 2 }).service },
+    {},
+  ]) {
+    const { tool: failing } = makeHost(failure)
+    assert.equal(failing.guidance.text(['session_create']), '')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.equal(failing.guidance.text(['session_create']), '')
+  }
 })

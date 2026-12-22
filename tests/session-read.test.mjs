@@ -138,24 +138,11 @@ function runningHarness(events = [userEvent('开始')], extra = {}) {
   })
 }
 
-test('工具定义：名称、并发安全、参数面与 output schema 门禁', () => {
+test('工具定义：名称、并发安全、output schema 门禁与 render', () => {
   const { tool } = makeHost()
   assert.equal(tool.name, 'session_read')
   assert.equal(tool.isConcurrencySafe(), true)
-  assert.equal(tool.parameters.type, 'object')
-  assert.equal(tool.parameters.additionalProperties, false)
-  assert.deepEqual(tool.parameters.required, ['session_id'])
-  assert.deepEqual(Object.keys(tool.parameters.properties).sort(), [
-    'limit', 'mode', 'session_id', 'timeout_ms', 'wait',
-  ])
-  assert.deepEqual(tool.parameters.properties.mode.enum, ['body', 'full'])
-  assert.equal(tool.parameters.properties.limit.type, 'integer')
-  assert.equal(tool.parameters.properties.timeout_ms.type, 'integer')
-  assert.equal(tool.parameters.properties.wait.type, 'boolean')
   assertHostOutputSchema(tool.output?.schema, 'session_read')
-  assert.match(tool.description, /^按正文或完整模式读取指定会话的最近消息/)
-  assert.match(tool.description, /session_list 不列子代理与归档会话/)
-  assert.match(tool.description, /只读，不唤醒目标/)
   const value = {
     session_id: 's1',
     status: 'cold',

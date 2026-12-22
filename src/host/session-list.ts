@@ -1,80 +1,33 @@
 /**
  * 会话列表工具（`session_list`）的 Host 半边。
  *
- * 模型要调用 `session_send` 就得先知道有哪些会话 id。宿主的 `sessionQuery.listSessions`
- * 能列出 live 与持久化的会话头，本工具在它的基础上补两样 `session_recall` /
- * `session_create` 给不了的信息：**最近活动时间**与**当前是否在跑**。两者分别来自
- * 会话列表元数据（最近一次人类 prompt）与 Agent 状态，都不需要读取会话正文。
+ * 模型要调用 `session_send` / `session_status` / `session_stop` / `session_update` 就得先
+ * 知道有哪些会话 id。宿主 `sessionQuery.listSessions` 能列出 live 与持久化的会话头，本工具
+ * 在它的基础上补上最近活动时间、四态状态、待处理输入与是否有 live Agent：标题/活动时间
+ * 来自会话投影（live 快照、冷缓存零 I/O 读），状态与待处理输入来自 `agents` / `sessions` /
+ * `typertGateway`（统一口径在 `session-info.ts`），都不读取会话正文。
  *
  * 取舍：
- * - 只列主会话，跳过子代理会话（子代理走 `subagent` / `send_message`）。
- * - 默认排除已归档会话；归档判定读工作区注册表的只读集合，不打开会话。
- * - 冷会话的标题与活动时间可能缺失：标题回退 `null`，活动时间回退创建时间，与宿主
- *   自带的 `list_session` 口径一致；不为了补字段去读取日志。
- * - 状态三态：`running`（有 Agent 且在跑）、`idle`（有 Agent 但空闲）、`cold`（未加载）。
+ * - 默认只列主会话，`include_subagents: true` 才带上子代理会话。
+ * - 恒排除已归档会话（没有 `include_archived`；归档会话只能按 id 用 `session_status` 查）。
+ * - `live_only` 只保留 `status !== 'cold'`（有 live Agent 或 live Session），与统一状态口径一致。
+ * - 冷会话标题、活动时间从投影缓存读：优先宿主 `sessionProjections.getProjectionsFromCache`
+ *   （rc.4 的真实 API），仅在它缺失时才回退旧的 `sessionProjectionCache.cachedSnapshot`；
+ *   缺值降级 null，不打开冷会话、不激活 Agent。
+ * - 排序按 `updated_at`（最近一次人类提示词时间，缺失回退创建时间）降序，再按 id 升序。
+ * - 摘要行固定 7 字段；完整字段与操作看 `session_status` / `session_stop` / `session_update`。
  * @module host/session-list
  */
 import { fail } from './tool-errors.ts'
 import type { ToolDefinition, ToolExecution } from './recall/types.ts'
-
-/** 工具用到的宿主 ctx 最小面：只读 `get`，缺失服务返回 undefined。 */
-export interface SessionListHost {
-  get(service: string): unknown
-}
-
-/** 宿主会话头的只读子集。 */
-interface SessionHeaderLike {
-  id?: unknown
-  origin?: unknown
-  createdAt?: unknown
-}
-
-/** `sessionQuery.listSessions` 返回的一条记录（只取 header）。 */
-interface SessionRecordLike {
-  header?: SessionHeaderLike | null
-}
-
-/** `sessionQuery` 的最小面。 */
-interface SessionQueryLike {
-  listSessions?(signal?: AbortSignal): Promise<SessionRecordLike[]>
-  getListMetadata?(session: unknown): { lastPromptAt?: unknown } | undefined
-}
-
-/** `agents` 注册表的最小面：有 Agent 且能读 status。 */
-interface AgentsLike {
-  get?(id: string): { status?: unknown } | undefined
-}
-
-/** `sessions` 注册表的最小面：拿 live Session 交给投影与元数据服务。 */
-interface SessionsLike {
-  get?(id: string): unknown
-}
-
-/** 会话投影注册表的最小面。 */
-interface ProjectionsLike {
-  snapshot?(session: unknown, keys: readonly string[]): { values?: Record<string, unknown> } | undefined
-}
-
-/** 冷会话投影缓存（可选服务）。 */
-interface ProjectionCacheLike {
-  cachedSnapshot?(header: unknown, keys: readonly string[]): { values?: Record<string, unknown> } | undefined
-}
-
-/** 工作区注册表的最小面：只读归档集合。 */
-interface WorkspaceRegistryLike {
-  readonly archivedSessionIds?: unknown
-}
-
-/** 会话的当前状态：正在跑 / 活着但空闲 / 未加载。 */
-export type SessionStatus = 'running' | 'idle' | 'cold'
-
-/** 返回给模型的一行。 */
-export interface SessionListItem {
-  session_id: string
-  title: string | null
-  updated_at: string
-  status: SessionStatus
-}
+import {
+  buildSessionSummary,
+  createSessionInfoContext,
+  type SessionInfoHost,
+  type SessionListQueryLike,
+  type SessionRecordLike,
+  type SessionSummary,
+} from './session-info.ts'
 
 /** 每次调用默认返回条数（模型可见 schema 的一部分）。 */
 export const SESSION_LIST_DEFAULT_LIMIT = 20
@@ -105,59 +58,24 @@ function readInt(
 }
 
 /**
- * 读一条会话的标题与最近活动时间：live 走投影元数据，冷会话走可选的投影缓存。
- * @param host - 宿主服务面。
- * @param header - 会话头。
- * @param liveSession - live Session（冷会话为 undefined）。
- * @returns 标题（可能为 null）与最近活动时间（可能为 undefined）。
- */
-function readMetadata(
-  host: SessionListHost,
-  header: SessionHeaderLike,
-  liveSession: unknown,
-): { title: string | null; lastPromptAt: number | undefined } {
-  const query = host.get('sessionQuery') as SessionQueryLike | undefined
-  if (liveSession !== undefined) {
-    const projections = host.get('sessionProjections') as ProjectionsLike | undefined
-    const title = projections?.snapshot?.(liveSession, ['title'])?.values?.['title']
-    const meta = query?.getListMetadata?.(liveSession)
-    return {
-      title: typeof title === 'string' ? title : null,
-      lastPromptAt: typeof meta?.lastPromptAt === 'number' ? meta.lastPromptAt : undefined,
-    }
-  }
-  const cache = host.get('sessionProjectionCache') as ProjectionCacheLike | undefined
-  const snapshot = cache?.cachedSnapshot?.(header, ['title', 'sessionListMetadata'])
-  const values = snapshot?.values
-  const title = values?.['title']
-  const metadata = values?.['sessionListMetadata']
-  const lastPromptAt = typeof metadata === 'object' && metadata !== null
-    ? (metadata as { lastPromptAt?: unknown }).lastPromptAt
-    : undefined
-  return {
-    title: typeof title === 'string' ? title : null,
-    lastPromptAt: typeof lastPromptAt === 'number' ? lastPromptAt : undefined,
-  }
-}
-
-/**
  * 执行一次会话列表。
- * @param host - 宿主服务面（sessionQuery / agents / sessions / 投影 / 工作区注册表）。
- * @param args - `limit` / `offset` / `live_only`。
+ * @param host - 宿主服务面（sessionQuery / agents / sessions / 投影 / 工作区注册表 / gateway）。
+ * @param args - `limit` / `offset` / `live_only` / `include_subagents`。
  * @param exec - 工具执行上下文（取消信号）。
- * @returns 按最近活动倒序、再按 id 升序的会话行。
+ * @returns 按最近一次人类提示词时间倒序、再按 id 升序的会话摘要行。
  */
 export async function executeSessionList(
-  host: SessionListHost,
+  host: SessionInfoHost,
   args: Record<string, unknown> | undefined,
   exec: ToolExecution | undefined,
-): Promise<SessionListItem[]> {
+): Promise<SessionSummary[]> {
   exec?.signal?.throwIfAborted()
   const limit = readInt(args?.['limit'], 'limit', 1, SESSION_LIST_MAX_LIMIT, SESSION_LIST_DEFAULT_LIMIT)
   const offset = readInt(args?.['offset'], 'offset', 0, Number.MAX_SAFE_INTEGER, 0)
   const liveOnly = args?.['live_only'] === true
+  const includeSubagents = args?.['include_subagents'] === true
 
-  const query = host.get('sessionQuery') as SessionQueryLike | undefined
+  const query = host.get('sessionQuery') as SessionListQueryLike | undefined
   if (typeof query?.listSessions !== 'function') {
     throw fail('这个 Host 不能列出会话（sessionQuery 缺失）', 'SESSION_LIST_UNAVAILABLE')
   }
@@ -165,57 +83,38 @@ export async function executeSessionList(
   try {
     records = await query.listSessions(exec?.signal)
   } catch (error) {
+    exec?.signal?.throwIfAborted()
     throw fail(`列出会话失败：${error instanceof Error ? error.message : String(error)}`, 'SESSION_LIST_FAILED')
   }
   exec?.signal?.throwIfAborted()
+  if (!Array.isArray(records)) records = []
 
-  const agents = host.get('agents') as AgentsLike | undefined
-  const sessions = host.get('sessions') as SessionsLike | undefined
-  const registry = host.get('workspaceRegistry') as WorkspaceRegistryLike | undefined
-  const archived = new Set(
-    Array.isArray(registry?.archivedSessionIds)
-      ? registry.archivedSessionIds.filter((id): id is string => typeof id === 'string')
-      : [],
-  )
-
-  const items: Array<Omit<SessionListItem, 'updated_at'> & { updatedAt: number }> = []
+  const context = createSessionInfoContext(host, records)
+  const items: Array<{ summary: SessionSummary; updatedAt: number }> = []
   for (const record of records) {
     const header = record?.header
-    if (header === undefined || header === null) continue
+    if (header === undefined || header === null || typeof header !== 'object') continue
     const id = header.id
     if (typeof id !== 'string' || id === '') continue
-    if (header.origin === 'subagent') continue
-    if (archived.has(id)) continue
-    const agent = agents?.get?.(id)
-    if (liveOnly && agent === undefined) continue
-    const status: SessionStatus = agent === undefined
-      ? 'cold'
-      : agent.status === 'running' ? 'running' : 'idle'
-    const liveSession = sessions?.get?.(id)
-    const metadata = readMetadata(host, header, liveSession)
-    const createdAt = typeof header.createdAt === 'number' ? header.createdAt : 0
-    items.push({
-      session_id: id,
-      title: metadata.title,
-      status,
-      updatedAt: Math.max(createdAt, metadata.lastPromptAt ?? 0),
-    })
+    if (!includeSubagents && header.origin === 'subagent') continue
+    if (context.archived.has(id)) continue
+    const summary = buildSessionSummary(host, header, context)
+    if (liveOnly && summary.status === 'cold') continue
+    items.push({ summary, updatedAt: Date.parse(summary.updated_at) })
   }
   items.sort((left, right) => right.updatedAt - left.updatedAt
-    || (left.session_id < right.session_id ? -1 : 1))
-  return items.slice(offset, offset + limit).map(({ updatedAt, ...item }) => ({
-    ...item,
-    updated_at: new Date(updatedAt).toISOString(),
-  }))
+    || (left.summary.session_id < right.summary.session_id
+      ? -1
+      : left.summary.session_id > right.summary.session_id ? 1 : 0))
+  return items.slice(offset, offset + limit).map(item => item.summary)
 }
 
 // 描述只留 schema 表达不了的东西（规范见 docs/session-tools.md「工具定义描述规范」）：
-// 条数与翻页归 limit / offset，「冷会话可被唤醒」归 session_send，「先过滤后排序」「不打开冷会话」是实现。
-// 排序口径必须写「最近一次人类提示词时间」：本工具的 updatedAt 取 max(createdAt, lastPromptAt)，
-// 指的是最后一次人类 prompt 而不是最新 step 活动（宿主同一口径，见根 _docs/host-client-pitfalls.md §3）。
+// 条数与翻页归 limit / offset，子代理按开关归 include_subagents，「冷会话可被唤醒」归 session_send，
+// 「先过滤后排序」「不打开冷会话」是实现；完整字段与单会话详情路由到 session_status。
 const SESSION_LIST_DESCRIPTION = [
-  '列出本 profile 中的主会话（不含子代理会话，默认排除已归档会话），按最近一次人类提示词时间倒序。',
-  '每行给会话 id、标题（可能为空）、ISO 时间与状态：running 正在执行、idle 已加载但空闲、cold 未加载。',
+  '列出本 profile 中的主会话（默认不含子代理与已归档会话），按最近一次人类提示词时间倒序。',
+  '返回摘要：会话 id、标题、更新时间、最近活动时间、状态（waiting/running/idle/cold）、待处理输入与是否有 live Agent；单会话详情用 session_status。',
 ].join('')
 
 /**
@@ -223,7 +122,7 @@ const SESSION_LIST_DESCRIPTION = [
  * @param host - 宿主面；执行期才取服务。
  * @returns 宿主 tools.register 接受的工具定义。
  */
-export function createSessionListTool(host: SessionListHost): ToolDefinition<SessionListItem[]> {
+export function createSessionListTool(host: SessionInfoHost): ToolDefinition<SessionSummary[]> {
   return {
     name: 'session_list',
     description: SESSION_LIST_DESCRIPTION,
@@ -241,7 +140,11 @@ export function createSessionListTool(host: SessionListHost): ToolDefinition<Ses
         },
         live_only: {
           type: 'boolean',
-          description: '只返回当前已加载（running 或 idle）的会话；默认包含冷会话。',
+          description: '只返回当前已加载（状态非 cold）的会话；默认包含冷会话。',
+        },
+        include_subagents: {
+          type: 'boolean',
+          description: '同时列出子代理会话；默认 false，只列出主会话。',
         },
       },
     },
@@ -255,9 +158,23 @@ export function createSessionListTool(host: SessionListHost): ToolDefinition<Ses
             session_id: { type: 'string' },
             title: { oneOf: [{ type: 'string' }, { type: 'null' }] },
             updated_at: { type: 'string', description: 'ISO 8601 最近人类提示词时间；缺失时回退创建时间。' },
-            status: { type: 'string', enum: ['running', 'idle', 'cold'] },
+            last_activity_at: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+            status: { type: 'string', enum: ['waiting', 'running', 'idle', 'cold'] },
+            pending_input: {
+              type: 'array',
+              items: { type: 'string', enum: ['approval', 'question', 'other'] },
+            },
+            agent_available: { type: 'boolean' },
           },
-          required: ['session_id', 'title', 'updated_at', 'status'],
+          required: [
+            'session_id',
+            'title',
+            'updated_at',
+            'last_activity_at',
+            'status',
+            'pending_input',
+            'agent_available',
+          ],
         },
       },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],

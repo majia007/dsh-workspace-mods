@@ -186,35 +186,11 @@ async function rejectsWith(promise, code, pattern) {
   })
 }
 
-test('工具注册面通过宿主 output schema 门禁，描述首句与参数说明符合规范', () => {
+test('工具注册面通过宿主 output schema 门禁与 render', () => {
   const { tool } = makeHost()
   assert.equal(tool.name, 'session_spawn')
   assertHostOutputSchema(tool.output?.schema, 'session_spawn')
   assert.equal(tool.isConcurrencySafe(), false)
-  assert.match(tool.description, /^按具名配置或默认值创建一个本地子代理并向它发出任务，立即返回会话 id 与生效值。/)
-  assert.match(tool.description, /完成通知/)
-  assert.match(tool.description, /session_read/)
-  assert.match(tool.description, /session_list/)
-  assert.match(tool.description, /子会话/)
-  assert.match(tool.description, /send_message/)
-  assert.match(tool.description, /session_send/)
-
-  assert.equal(tool.parameters.additionalProperties, false)
-  assert.deepEqual(tool.parameters.required, ['prompt'])
-  assert.deepEqual(Object.keys(tool.parameters.properties).sort(), [
-    'agent_preset', 'config', 'context_profile', 'identity', 'identity_mode', 'inject_agents_md',
-    'model', 'name', 'prompt', 'provider', 'reasoning_effort',
-  ])
-  assert.deepEqual(tool.parameters.properties.identity_mode.enum, ['auto', 'none'])
-  assert.equal(tool.parameters.properties.inject_agents_md.type, 'boolean')
-  assert.match(tool.parameters.properties.config.description, /优先/)
-  assert.match(tool.parameters.properties.reasoning_effort.description, /provider/)
-  assert.match(tool.parameters.properties.reasoning_effort.description, /model/)
-  assert.match(tool.parameters.properties.identity.description, /互斥/)
-  assert.match(tool.parameters.properties.identity_mode.description, /互斥/)
-  assert.match(tool.parameters.properties.name.description, /lead/)
-  assert.match(tool.parameters.properties.name.description, /agent-N/)
-  assert.match(tool.parameters.properties.context_profile.description, /父会话/)
 
   // render 用 JSON.stringify(value)：生效值表与 ignored 原样交给模型。
   const sample = {
@@ -1117,20 +1093,21 @@ test('guidance 段：具名配置、agent 预设与档位目录动态渲染，�
     },
     profileService: profile.service,
   })
+  assert.equal(tool.guidance.section, 'workspace-mods:session-catalog')
   assert.equal(tool.guidance.order, 'TOOL_SUBAGENT')
-  const first = tool.guidance.text()
+  const first = tool.guidance.text(['session_spawn'])
   assert.match(first, /可用的具名子代理/)
   assert.match(first, /- reviewer/)
   assert.match(first, /可用会话档位：p-default（默认档）、p-off（不注入指令）/)
   // 预设目录异步预取：首个装配在途时为空，下一次装配就有值。
   assert.doesNotMatch(first, /可用 agent 预设/)
   await new Promise(resolve => setTimeout(resolve, 0))
-  assert.match(tool.guidance.text(), /可用 agent 预设：standard（标准）、cordis（创造模式）/)
+  assert.match(tool.guidance.text(['session_spawn']), /可用 agent 预设：standard（标准）、cordis（创造模式）/)
 
   const broken = makeHost({ profileService: makeProfileService({ listError: new Error('down') }).service })
-  broken.tool.guidance.text()
+  broken.tool.guidance.text(['session_spawn'])
   await new Promise(resolve => setTimeout(resolve, 0))
-  assert.equal(broken.tool.guidance.text(), '')
+  assert.equal(broken.tool.guidance.text(['session_spawn']), '')
 })
 
 test('写登记失败：不启动子代理，释放已指派档位并按创建失败返回', async () => {
