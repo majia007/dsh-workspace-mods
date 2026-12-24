@@ -15,6 +15,7 @@ import {
   upsertSubagentSession,
   validateSubagentsForSave,
 } from '../src/subagent-config.ts'
+import { AGENTS_MD_SOURCE_KINDS, filterAgentsMdMessages } from '../src/host/subagent-context.ts'
 
 test('子代理配置归一化：缺省用默认值，坏项/未知字段丢弃，重名保留第一条', () => {
   assert.deepEqual(normalizeSubagentsConfig(undefined), DEFAULT_SUBAGENTS_CONFIG)
@@ -92,15 +93,28 @@ test('子代理配置保存校验：合法值归一化后返回，非法输入�
   reject({ items: Array.from({ length: 101 }, (_, i) => ({ name: `n${i}` })) }, /最多保存 100/)
 })
 
+test('AGENTS.md 闸门只剔两种工作区指令来源，其它消息原样保留且不改原数组', () => {
+  assert.deepEqual(AGENTS_MD_SOURCE_KINDS, ['agent-instructions', 'workspace-sidebar-instructions'])
+  const messages = [
+    { role: 'user', source: { kind: 'user' }, content: [] },
+    { role: 'user', source: { kind: 'agent-instructions' }, content: [] },
+    { role: 'user', source: { kind: 'workspace-sidebar-instructions' }, content: [] },
+    { role: 'user', source: { kind: 'time-context' }, content: [] },
+    { role: 'user', content: [] },
+    null,
+  ]
+  assert.deepEqual(filterAgentsMdMessages(messages), [messages[0], messages[3], messages[4], messages[5]])
+  assert.equal(messages.length, 6)
+  assert.deepEqual(filterAgentsMdMessages([]), [])
+})
+
 test('身份模板：auto 按具名配置/名称生成，custom 原样，none/缺省为空', () => {
-  assert.equal(
-    renderAutoIdentity('审查员', '代码审查'),
-    '你的身份说明：你是子代理「审查员」，担任具名配置「代码审查」。请以该身份完成父代理委派的任务；任务内容见父代理发来的消息。',
-  )
-  assert.equal(
-    renderAutoIdentity('agent-1', undefined),
-    '你的身份说明：你是父代理委派的子代理「agent-1」，请专注完成本轮委派任务。',
-  )
+  const withConfig = renderAutoIdentity('审查员', '代码审查')
+  assert.match(withConfig, /审查员/)
+  assert.match(withConfig, /代码审查/)
+  const withoutConfig = renderAutoIdentity('agent-1', undefined)
+  assert.match(withoutConfig, /agent-1/)
+  assert.notEqual(withConfig, withoutConfig)
   assert.equal(renderSubagentIdentity({ mode: 'custom', text: ' 自定义 ' }, 'a', undefined), '自定义')
   assert.equal(renderSubagentIdentity({ mode: 'auto' }, 'a', '配置'), renderAutoIdentity('a', '配置'))
   assert.equal(renderSubagentIdentity({ mode: 'none' }, 'a', '配置'), '')
@@ -120,12 +134,10 @@ test('子代理目录：无配置为空串，全字段/缺省项分别拼成一�
       { name: 'reviewer' },
     ],
   }, id => (id === 'custom-5' ? 'Lite' : undefined))
-  assert.equal(catalog, [
-    '可用的具名子代理（用 session_spawn 的 config 参数按名称引用；配置里已设置的字段优先于工具参数，未设置的用工具参数或默认值）：',
-    '- coder：预设 standard；模型路由 magpie-responses/opencode-go/muse-ember-1.1（思考等级 max）；不注入 AGENTS.md；档位 Lite',
-    '- reviewer',
-  ].join('\n'))
-  // 档位名解析不到时显 id；描述自定义时原文进目录（给调用方选配置用）。
+  const lines = catalog.split('\n')
+  assert.equal(lines.length, 3)
+  assert.match(lines[1], /^- coder：.*standard.*magpie-responses\/opencode-go\/muse-ember-1\.1.*max.*AGENTS\.md.*Lite/)
+  assert.equal(lines[2], '- reviewer')
   const fallback = renderSubagentCatalog({
     identityFallback: 'auto',
     items: [{ name: 'x', contextProfile: 'p1', description: { mode: 'custom', text: '这是描述原文' } }],

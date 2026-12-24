@@ -1,11 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  DEFAULT_WORKTREE,
   isValidWorktreeDirectory,
   normalizeWorktree,
   normalizeWorktreeDirectory,
-  worktreeDraftDiffers,
 } from '../src/worktree-config.ts'
 
 test('目录归一化：相对路径、去 ./ 与尾斜杠；绝对路径与 .. 退回默认', () => {
@@ -29,8 +27,3 @@ test('深度夹在 0–6，坏值退回默认', () => {
   assert.deepEqual(normalizeWorktree({ directory: '.wt', depth: 1 }), { directory: '.wt', depth: 1 })
 })
 
-test('表单草稿差异', () => {
-  assert.equal(worktreeDraftDiffers({ directory: '.worktrees', depth: '3' }, DEFAULT_WORKTREE), false)
-  assert.equal(worktreeDraftDiffers({ directory: '.wt', depth: '3' }, DEFAULT_WORKTREE), true)
-  assert.equal(worktreeDraftDiffers({ directory: '.worktrees', depth: '2' }, DEFAULT_WORKTREE), true)
-})

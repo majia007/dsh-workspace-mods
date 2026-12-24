@@ -207,16 +207,41 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
   }
 
   /**
-   * 只取宿主已按 header.cwd 校验的工作区成员关系，不从可变的工作目录投影猜归属。
+   * 只取宿主已按工作区登记表记录的成员关系，不从可变的工作目录投影猜归属。
    * 单会话命中即停，快照与编辑冲突检查才遍历整张表。
+   * 新宿主（0.4+）的 Workspace 记录不再带 `path`，目录改经 `registry.environments.mainDirectory(defaultEnvironmentId)` 读取。
    */
   function* workspaces(): Generator<{ path: string; ids: readonly unknown[] }> {
     try {
       const registry = ctx.get('workspaceRegistry') as
-        { list?: () => Array<{ path?: unknown; sessionIds?: unknown }> } | undefined
+        | {
+            list?: () => Array<{ path?: unknown; defaultEnvironmentId?: unknown; sessionIds?: unknown }>
+            environments?: { mainDirectory?: (id: string) => string }
+          }
+        | undefined
+      const environments = typeof registry?.environments?.mainDirectory === 'function'
+        ? registry.environments
+        : undefined
       for (const entry of registry?.list?.() ?? []) {
         const ids = entry.sessionIds
-        if (Array.isArray(ids) && typeof entry.path === 'string' && entry.path !== '') yield { path: entry.path, ids }
+        if (!Array.isArray(ids)) continue
+        let path: string | undefined
+        if (typeof entry.path === 'string' && entry.path !== '') {
+          path = entry.path
+        } else if (
+          environments !== undefined
+          && typeof entry.defaultEnvironmentId === 'string'
+          && entry.defaultEnvironmentId !== ''
+        ) {
+          try {
+            // 必须挂在 environments 上调用：Environments.mainDirectory 内部走 this.require(id)，
+            // 解构成裸函数会丢 this 抛 TypeError。
+            path = environments.mainDirectory!(entry.defaultEnvironmentId)
+          } catch {
+            path = undefined
+          }
+        }
+        if (typeof path === 'string' && path !== '') yield { path, ids }
       }
     } catch (error) {
       note('workspaceRegistry', error)

@@ -2,7 +2,7 @@
 
 模块内部名与文件名仍是 `quick-archive` / 快速归档；用户可见的菜单项与弹窗标题是「按时间归档」——与宿主自带的「归档所有会话」是两条不同能力的入口，改文案是为了让用户分得清（见「菜单」节）。
 
-范围：`src/host/archive.ts`、`src/host/routes.ts` 的 `archive` 动作、`src/client/archive/`、`src/client/index.ts` 的菜单贡献、`src/client/rows/WorkspaceBrowser.tsx` 的标题栏「管理项目」菜单、`tests/{host-archive,client-archive}.test.mjs`。全局约定、构建与样式契约见 `../AGENTS.md`；侧栏 fork 见 `sidebar-fork.md`，工作组见 `workgroups.md`。
+范围：`src/host/archive.ts`、`src/host/routes.ts` 的 `archive` 动作、`src/client/archive/`、`src/client/index.ts` 的菜单贡献、`src/client/rows/WorkspaceBrowser.tsx` 的标题栏「管理项目」菜单、`tests/client-archive.test.mjs`。全局约定、构建与样式契约见 `../AGENTS.md`；侧栏 fork 见 `sidebar-fork.md`，工作组见 `workgroups.md`。
 
 功能：在工作区行与工作组行的「...」菜单里点「按时间归档…」，或在标题栏「管理项目」菜单里对整个侧栏归档；输入一个「x 天」，确认后把该目标（工作区 / 工作组 / 整个侧栏）的成员会话里**最后活动早于 x 天且未置顶**的那些归档（置顶会话除外，见「设计要点」）。归档是宿主的工作区注册表集合（会话不删除，视图选项切到「全部对话（显示已归档）」即可恢复）。
 
@@ -41,9 +41,7 @@
 | `src/client/index.ts` | 菜单贡献：工作区行 `order: 200`、工作组行目标族；`contextMenu.icon` 两个具名图标；`inject` 加 `contextMenus` |
 | `src/client/rows/Rows.tsx` | 工作组行：`...` 菜单触发器（`renderFactorySlot('contextMenu.button', …)`）、右键目标、`menuOpen` 高亮也认 `workgroup` 目标；行内编辑按钮已移除 |
 | `src/client/rows/WorkspaceBrowser.tsx` | `archiveSessionsOf(target)`：从快照算出成员与最后活动时间（排除已归档与列表里还没有摘要的，置顶会话带 `pinned` 标记交筛选层排除；`all` 取三份名单的并集）；标题栏「管理项目」菜单（`ManageMenu`）的归档入口；挂载 `ArchiveDialog` |
-| `tests/host-archive.test.mjs` | 逐条归档/失败隔离/注册表缺失/路由校验与回包 |
 | `tests/client-archive.test.mjs` | 阈值解析与候选筛选（边界、无效输入、顺序） |
-| `tests/client-artifact.test.mjs` | 产物断言：候选循环对缺摘要的会话跳过 |
 
 ## 已知限制
 

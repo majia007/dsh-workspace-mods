@@ -9,7 +9,7 @@
 `src/subagent-config.ts`、`src/host/subagent-options.ts`、`src/messaging.ts`、
 `src/host/worktree.ts`（实现按职责拆在 `src/host/worktree/`）、`src/host/tool-errors.ts`、
 `scripts/read-session.mjs`、
-`tests/{recall,session-list,session-info,session-status,session-stop,session-update,session-send,session-create,session-catalog,worktree,worktree-route,worktree-config,session-read,subagent-create,subagent-context,subagent-config,subagent-options,subagent-routes,subagent-integration,runtime-subagents,messaging,config-page-model}.test.mjs`。
+`tests/{recall,session-list,session-info,session-stop,session-update,session-send,session-create,session-catalog,worktree,worktree-config,session-read,subagent-create,subagent-config,messaging,config-page-model}.test.mjs`。
 全局约定、构建、装载与热重载见 `../AGENTS.md`；工作组绑定规则见 `workgroups.md`；限流与默认读取
 配置见 `display-config.md`；子代理的配置模型、运行时上下文、AGENTS.md 闸门与配置页「子代理」页签见
 `subagent-profiles.md`（同目录）。
@@ -1053,75 +1053,15 @@ DSH 升级后按 checkout 复核这些形状；对不上时按各工具错误码
   子仓库检出缺失不标跟随）与客户端旧响应归一化、`session_worktree` 工具（子代理放行）与
   `session_create` 的 worktree 参数。
   都用假 ctx，只证明调用时机与顺序（子仓库、创建、退出与清理用例直接跑 git）；
-  `tests/worktree-route.test.mjs` / `tests/worktree-config.test.mjs` 覆盖路由与配置归一化。
-- `tests/session-list.test.mjs` 钉住 7 字段摘要（无 `detail`）、子代理/归档过滤
-  （`include_subagents`、归档恒排除、注册表缺失不过滤）、`live_only` 新口径（排除 `cold`、
-  含 `waiting` / 仅 live Session 的 `idle`）、四态与 `pending_input` 映射、排序分页与参数
-  错误、冷投影优先 `getProjectionsFromCache` 且仅方法缺失时回退 `cachedSnapshot`、列表期间
-  中止与 output schema 门禁。
-- `tests/session-info.test.mjs` 钉住四态优先级、`normalizePendingInput`（`agentId` 过滤、
-  映射、去重、坏形状）、`normalizeLastError`、`toIsoOrNull`（含越界）、完整 `SessionInfo`
-  字段与来源（模型 `current()`/投影 `next`、队列、任务与直接子代理计数、档位、归档）、
-  可选服务缺失/抛错降级、`running_subagents` 只计直接子代理、`session_summary` 7 字段。
-- `tests/session-status.test.mjs` 钉住工具定义与 schema 门禁、只读并行、参数校验零触达、
-  取消信号、服务不可用/列表失败/未知会话错误码、主会话/子代理/冷/归档完整状态返回。
-- `tests/session-stop.test.mjs` 钉住参数与 `timeout_ms` 恒校验（默认值/越界/类型）、禁停自己、
-  目标存在性与中止、空闲无排队不动、空闲排队 `cancel` 清队列（只传 cause、无 keepInbox）、
-  运行中 `cancel` + `whenIdle` 等待与异步完成后重读、`timeout_ms` 超时返回仍在 running
-  （无操作结果字段）、等待中止、`whenIdle` 缺失轮询退路与 reject/同步抛错、`cancel` 缺失/抛错、
-  冷主会话不动、冷子代理 `subagents.interrupt` 兜底（缺失跳过、`UNAUTHORIZED` 忽略、其它错报
-  `SESSION_STOP_FAILED`）、live 子代理直接 `agent.cancel`、空闲会话也停止名下全部 job（含
-  `stopping`/已结束 job，其他会话与无主 job 不动）、`jobs.list` 抛错与单个 `jobs.kill` 抛错继续
-  其余 job 并报 `SESSION_STOP_FAILED`。
-- `tests/session-update.test.mjs` 钉住工具定义/参数与 schema 门禁（无 `also_set_default`）、
-  参数校验零触达、目标/服务错误码、标题三条路径（根 `sessionController.rename`、冷根、live
-  子代理 `sessionTitle.rename`、冷子代理与缺服务 `TITLE_UNSUPPORTED`）、模型预检与写入
-  （`model.select` 保留 `this`、绝不调 `sessionController.selectModel`、成对/空串省略/effort
-  string 与 null/只给 effort 三层当前模型来源与回退、冷根 `resolveAgent` 成功与 not-found/失败
-  映射、`llm`/`agents`/目录/组合失败零写入、`model.select` 失败）、子代理 `selectModel` 参数
-  （含冷子代理、`{ kind: 'user' }` 与 signal、缺失/失败）、档位（根 `setRootProfile` 与 null
-  → `'none'`、子代理 assign/release、预检失败零写入、缺 `setRootProfile`、未知/none、失败包装
-  与 unknown 映射）、固定应用顺序与部分失败消息、返回对象同形。
-- `tests/session-read.test.mjs` 钉住工具定义与 output schema 门禁、参数校验与边界
-  （`limit` 1/200、`timeout_ms` 1000/600000）、省略 `mode` / `limit` 取配置默认与坏值回落
-  `body` / 20、未知会话映射与串会话拒绝、其它错误透传、`body` / `full` 内容差异（思考、
-  原始参数、结果文本、description 与三种工具状态、附件/未知块与安全 JSON 有界）、条数口径
-  （正文模式工具结果不计条、完整模式单独计条、切片不算截断）、单条 8000 与总量 50000
-  截断、等待语义（冷/idle/running、`turn/end` 延时复查、排队下一轮、超时返回且清理订阅、
-  `signal` 中止、目标被销毁提前结束、无可选 disposed 订阅时仍能收尾）与
-  `last_assistant_text` 口径。
-- `tests/subagent-create.test.mjs` 钉住参数校验与互斥（`provider` / `model` 成对、
-  `reasoning_effort`、`identity` / `identity_mode`、`name` 与 `lead`、未知字段）、调用方
-  会话（`MISSING_AGENT`）、`exec.agent` 原样作 `parent` 与 `signal` 透传、全未设置默认值、
-  空白 `config` 视同未传、未知具名配置报错并列出名称、具名配置覆盖工具参数并逐项记
-  `ignored`（含身份对象序列化、route 无思考等级写「未设置」）、身份解析（config / tool /
-  fallback 与 `injected`）、`subagents` 服务与 `spawn` 后端缺失、`agentPreset` /
-  `agentPresets` 与 `agentOptions` / `llm` 预检、深度能力 `depthLimit`、档位指派成功与
-  `workspaceInstructionsOff` 关掉注入、显式 `inject=false` 与显式 `true` 叠加档位、指派
-   抛错/缺失/版本不匹配降级进 `ignored`（父会话回退指派失败同样记录）、无显式档位回退父会话、
-  路径的 `startActivation` 入参 / 先登记后启动 / 名称回填 / 不 await `result`、名称回退与
-  `label`、启动或写登记失败时的 `forgetSession` + 档位 `release` 回滚与错误包装。
-- `tests/subagent-context.test.mjs` 钉住闸门只剔 `agent-instructions` 与
-  `workspace-sidebar-instructions` 两种来源、身份上下文文本（custom 原文 / auto 模板 /
-  none 空串）与使用说明文本；`tests/subagent-config.test.mjs` 钉住配置归一化/保存校验、
-  身份模板、会话登记归一化与有界淘汰、选项归一化；`tests/subagent-options.test.mjs`
-  钉住快照选项三类独立降级；`tests/subagent-routes.test.mjs` 钉住快照带 `version` /
-  `subagents` / 选项降级原因与 `action: 'subagents'` 的 400/成功回包；
-  `tests/subagent-integration.test.mjs` 钉住 `apply` 注册两个子代理上下文（`required`、
-  紧跟 `SUBAGENT_DELEGATION`）、闸门只为登记且 `injectAgentsMd === false` 的子代理注册
-  （过滤两种来源、dispose 撤销、resume 重注册）、`session_read` 与 `session_spawn` 经
-  Host 注册并可执行（含配置覆盖、档位指派与落盘）；`tests/runtime-subagents.test.mjs`
-  钉住 `saveSubagents` 落盘/非法不覆盖、会话登记立即落盘/`forget`/`setName`/跨实例可见/
-  有界上限与 v4 归一化；`tests/messaging.test.mjs` 钉住限流归一化、表单脏检查与滑动窗口，
-  `tests/config-page-model.test.mjs` 钉住草稿派生（含 `readMode` / `readLimit` 与子代理段）、
-  脏判定与各页签保存载荷（工作组页签无保存载荷）。
-- `tests/host-apply.test.mjs` 钉住 `apply` 按固定顺序注册全部 10 个会话工具
-  （`session_recall` / `session_list` / `session_status` / `session_send` / `session_worktree` /
-  `session_create` / `session_spawn` / `session_read` / `session_stop` / `session_update`）、
-  `tools` 缺失时诊断列出全部 10 个名字、卸载后一并注销、同时注册新路由
-  `/workspace-mods/api/profiles` 与旧路径过渡别名，以及检出消失时退出 worktree 模式（主检出
-  没了降级为「只有附加检出」并留提示，附加检出消失只摘记录）、归档后清理检出的接线
-  （假 `tools.register` 走 `tests/host-schema.mjs` 的 output schema 门禁）。
+  `tests/worktree-config.test.mjs` 覆盖配置归一化。
+- `tests/session-list.test.mjs` 钉住子代理/归档/`live_only` 过滤、按 `updated_at` 倒序、分页切片与 `limit`/`offset` 校验。
+- `tests/session-info.test.mjs` 钉住四态优先级、`normalizePendingInput`、`normalizeLastError`、`toIsoOrNull`、`running_subagents` 直接子代理计数、7 字段摘要与 `session_status` 参数校验。
+- `tests/session-stop.test.mjs` 钉住参数校验、禁停自己、`cancel({kind:'user'})` 清队列不传 `keepInbox`、空闲无排队不动、冷子代理 `subagents.interrupt` 兜底、按 owner 强杀名下全部 job（单个失败不阻断其余），以及等待超时返回当前状态。
+- `tests/session-update.test.mjs` 钉住参数校验（`null` 清除 vs 空串拒绝、至少改动一项、无 `also_set_default`）、绝不调 `sessionController.selectModel`、根会话与子代理写路径分离、预检零写入、固定应用顺序 `title → model → context_profile` 与部分失败即停。
+- `tests/session-read.test.mjs` 钉住 `deriveSessionMessages`（`body`/`full` 内容、description 归一化、附件与未知块、单条 8000 / 总量 50000 截断、`last_assistant_text`）、参数校验与配置默认值，以及等待不变量（排队 `nextTurn` 不早退、`signal` 中止清理监听、超时返回当前消息）。
+- `tests/subagent-create.test.mjs` 钉住参数校验与互斥（`name` 与保留名 `lead`、成对路由、`identity` XOR `identity_mode`）、具名配置覆盖与 `ignored`（含清 `reasoningEffort: undefined`、`workspaceInstructionsOff` 覆盖 `inject_agents_md`、摘要不可读 fail-closed）、能力预检零副作用，以及登记/启动失败回滚（`forgetSession` + 档位 `release`）。
+- `tests/subagent-config.test.mjs` 钉住配置归一化/保存校验、身份模板、会话登记归一化与有界淘汰、选项归一化与 `filterAgentsMdMessages` 闸门过滤；`tests/messaging.test.mjs` 钉住滑动窗口限流；`tests/config-page-model.test.mjs` 钉住多页签状态机与模型路由联动。
+- `tests/host-apply.test.mjs` 钉住 `apply` 挂载/卸载干净、全部已注册工具通过 `tests/host-schema.mjs` output schema 门禁、DSH 0.4 `workspaceRegistry.environments.mainDirectory`（含 `this` 绑定）工作区解析，以及子代理 `AGENTS.md` pre-step 闸门的注册/过滤/dispose 撤销/resume 重挂。
 - 真机核对（安装后）：
   - `session_recall` 用 `current` 与一个已结束会话各调一次，看首行声明、`source` /
     `workspace` 头部与未知 id 的报错；

@@ -1,6 +1,6 @@
 # 侧栏浏览区 fork（模块文档）
 
-范围：`src/client/index.ts`、`src/client/{rows,tree,stores,drafts,aborts,contract,vendor}/`、`src/client/width-preference.ts`、`src/client/WorkspacePicker.tsx`、`src/client/WorkspacePicker.module.css`、`src/client/path-suffix.ts`、`src/activity.ts`、`src/host/activity.ts`、`upstream.json`、`scripts/upstream-check.mjs`、`tests/{group-status,session-recency,drafts,aborts,sidebar-width}.test.mjs`。全局约定、构建、样式与模块表见 `../AGENTS.md`；工作组见 `workgroups.md`。
+范围：`src/client/index.ts`、`src/client/{rows,tree,stores,drafts,aborts,contract,vendor}/`、`src/client/width-preference.ts`、`src/client/WorkspacePicker.tsx`、`src/client/WorkspacePicker.module.css`、`src/client/path-suffix.ts`、`src/activity.ts`、`src/host/activity.ts`、`upstream.json`、`scripts/upstream-check.mjs`、`tests/{group-status,session-recency}.test.mjs`。全局约定、构建、样式与模块表见 `../AGENTS.md`；工作组见 `workgroups.md`。
 
 把宿主 `sidebar.workspaces` 槽的注册项**就地替换**成上游 `ui-workspace` 浏览区的 fork，并补下面的有意行为改动。`rows/` 五文件必须与上游保持 1:1 结构（方便 diff 与跟进），不按域重拆、不重命名；任何新增行为改动要同步下面的清单。
 
@@ -44,7 +44,7 @@
 - 没有它（0.2.2）：回退 `useContextMenuTarget` 按目标对象判等——会话行比 `kind==='session'` 且 sessionId 为本行，组行比 workspace id / 工作组 profileId。同一目标从别处打开会点亮本行，这是旧宿主上游的原口径。
 - `contextMenu.button` 的 owner props 双传 `{ className, size: 'row', opener }`：0.3.0 只认 size/opener（几何由 `size` 定，`row` = 24px 命中框 / 16px 布局足迹，与 `Rows.module.css` 的 `.iconButton` 同值），0.2.2 只认 className（size 留着不碍事，它只判 `'sm'`）；多传的入参被两版结构解构忽略。fork 的 `.iconButton` 服务旧宿主按钮与自绘按钮（新建会话等）。
 - **拿错钩子的后果是「插件像没生效」**（双向）：注入面里没有的那个钩子被当函数调用，分叉在行渲染首帧抛 `TypeError`，被换组件外层的 error boundary 兜住并静默回退宿主原件——侧栏照旧，只有浏览器控制台一条 `workspace-sidebar: shadow failed…`。锚点：`src/client/rows/Rows.tsx` 的 `menuOpener`（两处）与 `src/client/contract/slots.ts` 的 `contextMenuOpener`/`contextMenuTarget`。
-- 旧宿主的目标判据是纯函数 `src/client/menu-open.ts`（`projectMenuOpen` / `sessionMenuOpen`），由 `tests/menu-open.test.mjs` 守护：命中与不命中、两个目标族不串门、`null`/`undefined` 不点亮。两版钩子都缺席时（将来宿主再改）判定恒为「未打开」，行照常渲染——宁可菜单打开态不亮，也不许抛错把整块侧栏顶回宿主原版。
+- 旧宿主的目标判据是纯函数 `src/client/menu-open.ts`（`projectMenuOpen` / `sessionMenuOpen`）。两版钩子都缺席时（将来宿主再改）判定恒为「未打开」，行照常渲染——宁可菜单打开态不亮，也不许抛错把整块侧栏顶回宿主原版。
 
 ## 工作区行的成员状态汇总
 
@@ -144,7 +144,7 @@
 - **为什么官方优先**：插件被禁用/卸载期间用户拖过宽度时只有官方键在前进，此时拿旧插件键写回 store 会把用户更新的宽度覆盖掉。官方键不是正数（0.3.0 折叠会把它写成 0，宿主恢复时按默认宽度处理）或 JSON 坏掉时按「没有」处理，回落插件键。
 - **为什么插件键照写、挂载时还对齐一次**：折叠后官方键是 0，下一次启动只能靠插件键恢复宽度；挂载时把最终采用的正数宽度（`setSidebar` 被 clamp 之后的读数）同步写回插件键，插件键才不会停在「禁用前的旧值」。
 - **两版都保留折叠/重开的拦截**：0.3.0 虽然持久化宽度，`toggleSidebar` 重开仍写回契约默认值（checkout 的 `packages/client/ui-layout/src/client/stores.ts`），所以「收起只记关着、重开后第一个正向宽度换回记住的宽度」这段逻辑两版都需要，不能因为「官方已经持久化」而删掉。
-- 取值是纯函数，`tests/sidebar-width.test.mjs` 直读；宿主改存档键或形状时按 checkout 复核。
+- 取值是纯函数（`src/client/width-preference.ts`）；宿主改存档键或形状时按 checkout 复核。
 
 ## 滚动归属：只有列表滚
 
@@ -178,7 +178,7 @@
 | 文件 | 职责 |
 |---|---|
 | `src/client/index.ts` | 换组件 + nudge + 错误边界回退 + locale 命名空间 `workspace-sidebar`（`ctx.locale.bind` 活翻译）+ 侧栏宽度持久化（经 `root` 槽 entry 的 layout store 读写；取值官方存档 `dsh.layout.widths` 优先、插件键兜底，见 `width-preference.ts` 与「侧栏宽度」条；宽度 0=折叠不持久化，收起后重开来回记住的宽度——宿主重开会把宽度写回契约默认值，不能当普通变化记录）+ `ctx.inject(['sessions'])` 装分叉继承（`profiles/fork-inherit.ts`，机制见 `workgroups.md`）+ 菜单贡献（工作区行 `order: 200` 的「按时间归档…」、自注册目标族 `workgroup` 的编辑/归档两条）与两个菜单图标键 |
-| `src/client/width-preference.ts` | 侧栏宽度取值顺序（纯函数）：0.3.0 官方存档优先、插件键兜底（插件被禁用期间只有官方键在前进）；`tests/sidebar-width.test.mjs` 直读 |
+| `src/client/width-preference.ts` | 侧栏宽度取值顺序（纯函数）：0.3.0 官方存档优先、插件键兜底（插件被禁用期间只有官方键在前进） |
 | `src/client/rows/WorkspaceBrowser.tsx` | fork 主组件（浏览区）；视图选项菜单（`ViewOptionsMenu`：分组/排序/归档过滤/空项目过滤）与「隐藏空项目」在派生前的项目过滤（`dropEmptyProjectGroups`）；悬停冻结排序；异常中止与已完成两份本机已读记录的写入口（组行一键已读）；`useAvailableHeight` 让列表成为唯一滚动体；会话模式传 `sessionWorkspace`/`sessionTitleOf` 给工作组对话框；`archiveSessionsOf` 给快速归档算成员与最后活动时间（排除已归档；`all` 取三份名单的并集）；标题栏「管理项目」菜单（`ManageMenu`）；挂载 `ArchiveDialog` |
 | `src/client/rows/Rows.tsx` | 工作区行/会话行（待答 chip「待回答/待审批/计划待审」、折叠组转圈/后台图标与计数徽标、行首异常中止红点与角标、工作组行图标、「...」菜单触发器/右键目标、组行「已读」文本按钮（空心灰边胶囊）） |
 | `src/client/tree.ts` | 树派生（分组/排序/搜索，含工作组组 `profileGroupKey()`/`owningGroupKeyWithProfiles()`）+ `sessionUpdatedAt()`（行时间唯一口径）+ `sessionAbortOf()` 与已读过滤 + `newestGroupRecency()`（组间名次只按本组自己的行）+ `dropEmptyProjectGroups()`（空项目过滤，调用方给行可见性）+ 悬停冻结快照 + `GroupStatusSummary`（含两类已读条目） |
@@ -198,7 +198,6 @@
 | `upstream.json` + `scripts/upstream-check.mjs` | fork 基线清单与对账脚本 |
 | `tests/group-status.test.mjs` | 工作区行状态汇总（running/后台/waiting/已完成/异常中止/归档排除/折叠形状） |
 | `tests/session-recency.test.mjs` | `foldActivity`/`parseActivity`/`abortFromTurnEnd` 与 `sessionUpdatedAt`/`sessionAbortOf`/`deriveGroups`/`orderByRecency`/`newestGroupRecency`（组间名次与未分组归属都不认被工作组认领的会话）/`dropEmptyProjectGroups`（空项目过滤）+ 冻结快照 |
-| `tests/drafts.test.mjs` / `tests/aborts.test.mjs` / `tests/completions.test.mjs` / `tests/hide-empty.test.mjs` | 草稿判定、异常中止已读、已完成已读与「隐藏空项目」开关（直读客户端模块，覆盖坏值/无存储/集合比较/删键往返） |
 
 ## 已知限制
 

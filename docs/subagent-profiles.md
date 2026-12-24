@@ -23,7 +23,7 @@
 | `src/host/routes.ts` | 快照 `version` / `subagents` / `subagentOptions` 与 `subagents` POST 动作 |
 | `src/index.ts` | 会话工具注册、两个上下文注册、`agent/created` 闸门、`agent/disposed` 撤销、子代理登记接入工具 |
 | `src/client/config/ConfigPage.tsx` + `page-model.ts` + `ConfigPage.module.css` | 配置页（含「子代理」页签及其余页签）的渲染、草稿/校验/保存与选项联动 |
-| `tests/subagent-config.test.mjs` / `subagent-options.test.mjs` / `subagent-context.test.mjs` / `subagent-create.test.mjs` / `subagent-routes.test.mjs` / `runtime-subagents.test.mjs` / `subagent-integration.test.mjs` / `session-read.test.mjs` / `config-page-model.test.mjs` | 本模块的单测与接线测试 |
+| `tests/subagent-config.test.mjs` / `subagent-create.test.mjs` / `session-read.test.mjs` / `config-page-model.test.mjs` / `host-apply.test.mjs` | 本模块的单测与接线测试 |
 
 ## 配置模型
 
@@ -486,15 +486,7 @@ interface SubagentOptions {
 
 ## 验证
 
-- 单测（直读 `src`，无需先 build）：`tests/subagent-config.test.mjs`（归一化/校验/身份模板/登记/
-  选项）、`tests/subagent-options.test.mjs`（三类选项与降级）、`tests/subagent-context.test.mjs`（闸门
-  过滤与上下文文本）、`tests/subagent-create.test.mjs`（参数/覆盖/预检/档位/回滚/回执）、
-  `tests/subagent-routes.test.mjs`（快照与 `subagents` 动作）、`tests/runtime-subagents.test.mjs`
-  （`saveSubagents`、登记落盘与有界、v4 归一化）、`tests/subagent-integration.test.mjs`（上下文与闸门
-  接线、会话工具经 Host 注册并可执行）、`tests/session-read.test.mjs`（读取/等待/截断）、
-  `tests/config-page-model.test.mjs`（子代理草稿/脏判定/保存输入/状态机）。
-- 构建与门禁：`pnpm build` → `pnpm run typecheck` → `pnpm test`（默认门禁层，含 `scripts/harness.mjs`；本模块测试跑 `pnpm run test:subagent`，全量跑 `pnpm run test:all`）；产物断言
-  在 `tests/client-artifact.test.mjs`（`ConfigPage.module.css` 在 `CSS_SHEET_ORDER`、`configPage*` 类名、
-  `subagents.item.` 等字段锚点、旧配置槽与旧路由不再出现）。
+- 单测（直读 `src`，无需先 build）：`tests/subagent-config.test.mjs`（归一化/校验/身份模板/登记/选项与 `AGENTS.md` 闸门过滤）、`tests/subagent-create.test.mjs`（参数/覆盖/预检/档位/回滚）、`tests/host-apply.test.mjs`（`AGENTS.md` 闸门注册/撤销/恢复重挂与工具 schema 门禁）、`tests/session-read.test.mjs`（读取/等待/截断）、`tests/config-page-model.test.mjs`（多页签草稿状态机与模型路由联动）。
+- 构建与门禁：`pnpm build` → `pnpm run typecheck` → `pnpm test`（默认门禁层，含 `scripts/harness.mjs`；本模块测试跑 `pnpm run test:subagent`，全量跑 `pnpm run test:all`）。
 - scc 侧回归（提供方）：`tests/profiles-service.test.mjs`、`tests/routes.test.mjs`、
-  `tests/baseline-runtime.test.mjs`、`tests/auto-continue.test.mjs`（以 scc 仓库为准）。
+  `tests/baseline-runtime.test.mjs`、`tests/max-tokens-continue.test.mjs`（以 scc 仓库为准）。

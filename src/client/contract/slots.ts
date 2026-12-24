@@ -65,12 +65,13 @@ declare module '@deepseek-ai/dsh-client-ui-context-menu/client' {
   }
 }
 
-/** One request for the existing Workspace rename or delete dialog. */
+/** One request for the existing Workspace rename (legacy hosts) or delete dialog. */
 export type WorkspaceActionRequest = {
   readonly action: 'rename' | 'delete'
   readonly workspaceId: WorkspaceId
   readonly displayTitle: string
-  readonly storedTitle: string
+  /** 旧宿主 rename 请求携带；0.4+ 的 delete 请求不再提供。 */
+  readonly storedTitle?: string
 }
 
 /**
@@ -300,8 +301,11 @@ export type WorkspaceBrowserInjected = {
   requestSessionRename: (sessionId: SessionId, currentTitle: string) => void
   /** Tell the user an archived row cannot be opened (a click on it). */
   notifyArchivedNotOpenable: () => void
-  /** Rename a Host Workspace (rejects on name conflict; resolves on durability). */
-  renameWorkspace: (workspaceId: WorkspaceId, title: string) => Promise<void>
+  /**
+   * Rename a Host Workspace (legacy hosts only).
+   * DSH 0.4+ moved rename into `EditProjectDialog` and removed this injected action.
+   */
+  renameWorkspace?: (workspaceId: WorkspaceId, title: string) => Promise<void>
   /** Delete only a Host Workspace registration; directory and Session logs remain. */
   deleteWorkspace: (workspaceId: WorkspaceId) => Promise<void>
   /**

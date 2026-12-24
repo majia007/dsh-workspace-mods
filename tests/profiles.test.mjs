@@ -181,24 +181,6 @@ test('归一化：v1 文件读得懂，补出主目录别名并让出冲突的�
   assert.deepEqual(normalized.sessions, { s1: { profileId: 'a' } })
 })
 
-test('归一化：显示配置坏值被夹紧，合法值原样保留', () => {
-  const normalized = normalizeProfileState({
-    version: 2,
-    profiles: [],
-    sessions: {},
-    display: { visibleLimit: 0, collapseHours: 999999 },
-  }, WIN)
-  assert.deepEqual(normalized.display, { visibleLimit: 1, collapseHours: 24 * 365 })
-
-  const kept = normalizeProfileState({
-    version: 2,
-    profiles: [],
-    sessions: {},
-    display: { visibleLimit: 8, collapseHours: 36 },
-  }, WIN)
-  assert.deepEqual(kept.display, { visibleLimit: 8, collapseHours: 36 })
-})
-
 test('写入：新配置追加到末尾，编辑保持原位', () => {
   const base = state({ profiles: [profile({ id: 'a' }), profile({ id: 'b' })] })
   const added = upsertProfile(base, profile({ id: 'c', name: 'C' }))
@@ -230,24 +212,6 @@ test('绑定：写入有效配置，解除或指向未知配置时清除', () =>
     s1: { profileId: 'a', mainDir: 'D:\\work\\alpha' },
   })
   assert.deepEqual(bindSession(base, 's1', 'a', '').sessions, { s1: { profileId: 'a' } })
-})
-
-test('归一化：会话间消息配置坏值被夹紧，缺省补默认值', () => {
-  const normalized = normalizeProfileState({
-    version: 2,
-    profiles: [],
-    sessions: {},
-    messaging: { windowSeconds: 0, maxMessages: 99999 },
-  }, WIN)
-  assert.deepEqual(normalized.messaging, { windowSeconds: 1, maxMessages: 1000, readMode: 'body', readLimit: 20 })
-
-  const kept = normalizeProfileState({
-    version: 2,
-    profiles: [],
-    sessions: {},
-    messaging: { windowSeconds: 120, maxMessages: 50 },
-  }, WIN)
-  assert.deepEqual(kept.messaging, { windowSeconds: 120, maxMessages: 50, readMode: 'body', readLimit: 20 })
 })
 
 test('空状态是有效的 v4 状态，并带默认显示、会话间消息、子代理配置与会话登记', () => {

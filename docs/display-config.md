@@ -242,29 +242,16 @@
 ## 验证
 
 - 单测（直读 `src`）：
-  - `tests/display.test.mjs`：显示配置归一化、条数、时间折叠、注意力豁免、展开后恢复、两种规则叠加；
-  - `tests/messaging.test.mjs`：`windowSeconds` / `maxMessages` / `readMode` / `readLimit` 归一化、表单
-    脏检查、滑动窗口的放行/拒绝/逐条过期/方向独立/配置热更新；
+  - `tests/display.test.mjs`：显示条数、时间折叠、7 种注意力豁免与两种规则叠加；
+  - `tests/messaging.test.mjs`：滑动窗口限流的放行/拒绝/逐条过期/方向独立/配置热更新；
   - `tests/worktree-config.test.mjs`：工作树配置默认值、目录归一化与深度夹取；
-  - `tests/profiles.test.mjs`：v4 空状态、三个配置段的旧文件补默认与坏值夹紧、子代理段/会话登记；
+  - `tests/profiles.test.mjs`：v4 空状态、旧文件补默认与归一化、子代理段/会话登记；
   - `tests/state-store.test.mjs`：旧 `workspace-sidebar.json` 自动迁移、`.migrated` 改名、损坏保护、
     跨实例跟盘；
-  - `tests/profile-runtime.test.mjs`：`saveDisplay` / `saveMessaging` / `saveWorktree` 保留工作组/绑定；
-  - `tests/host-archive.test.mjs`：路由 `display` / `messaging` / `worktree-config` 动作与快照回包；
-   - `tests/config-page-model.test.mjs`：各页签草稿派生（工作组恒为空草稿）、脏判定、保存载荷、子代理草稿转换、状态机
-     （保存/还原/重新读取/快照跟随）、下拉选项与联动、宿主快照版本守卫；
-   - `tests/profiles-quiet-refresh.test.mjs`：后台重读与并发保存回包乱序时只合入本次配置段；
-  - `tests/subagent-routes.test.mjs`：快照 `version` / `subagents` / `subagentOptions` 与 `subagents`
-    动作（400/200）；
-  - `tests/runtime-subagents.test.mjs`：`saveSubagents` 落盘与非法值拒绝、登记有界、v4 归一化。
-- 产物与离线激活：`pnpm build && pnpm test`（默认门禁层；本模块测试跑 `pnpm run test:config`）；`tests/client-artifact.test.mjs` 断言 12 张样式表含
-  `config/ConfigPage.module.css`、`configPage*` 类名、旧 `ConfigSection` 类名不再出现、页面锚点
-  （`data-config-page`、`data-tab`、`data-dirty`、`data-field`、`display.visibleLimit`、
-  `messaging.readMode`、`worktree.directory`、`subagents.item.`）与旧配置槽/旧路由字符串不出现；
-  `scripts/harness.mjs` 断言 12 张样式表按 `CSS_SHEET_ORDER` 注入、`sidebar.panellist`（
-  `workspace-mods`、order 50、label「工作台配置」、图标渲染 SVG）与 `main`（key `workspace-mods`、
-  `presentation: 'panel'`、`closePanel` 调 `selectPanel(null)`）、无 layout 服务时不传 `closePanel`、
-  以及旧 `plugins.bundle.config` / `plugins.row.config` 注册已删除。
+  - `tests/profile-runtime.test.mjs`：运行时绑定、可写根、冲突解绑与对外服务；
+  - `tests/config-page-model.test.mjs`：版本守卫、脏判定、多页签草稿状态机（保存/还原/重新读取/快照跟随）与模型路由联动；
+  - `tests/profiles-quiet-refresh.test.mjs`：后台重读与并发保存回包乱序时只合入本次配置段。
+- 产物与离线激活：`pnpm build && pnpm test`（默认门禁层；本模块测试跑 `pnpm run test:config`）；`tests/client-artifact.test.mjs` 与 `scripts/harness.mjs` 守 loader factory、5 外部模块表、样式表注入与有/无 `layout` 装配。
 - 真机（由用户执行，**以下均为待真机核对，未实测**）：
   1. 侧栏全局面板列表出现「工作台配置」入口；点击后主区域打开配置页（页头 + 页签行 + 卡片流 +
      页脚），关闭钮可用；若宿主没有 layout 服务则页头无关闭钮、入口仍可切换。
@@ -311,8 +298,8 @@
 | `src/client/index.ts` | `sidebar.panellist`（`workspace-mods` / order 50 / 「工作台配置」）与 `main`（key `workspace-mods`）注册、可选 layout 与 `closePanel` |
 | `src/client/rows/WorkspaceBrowser.tsx` | 基线水位、时间阈值、展开按钮、配置变更重置 |
 | `tests/display.test.mjs` / `tests/messaging.test.mjs` / `tests/worktree-config.test.mjs` | 纯函数规则 |
-| `tests/profiles.test.mjs` / `tests/profile-runtime.test.mjs` / `tests/state-store.test.mjs` / `tests/host-archive.test.mjs` | 状态、迁移、运行时、路由 |
-| `tests/config-page-model.test.mjs` / `tests/subagent-routes.test.mjs` / `tests/runtime-subagents.test.mjs` | 配置页状态机、子代理路由与运行时 |
+| `tests/profiles.test.mjs` / `tests/profile-runtime.test.mjs` / `tests/state-store.test.mjs` | 状态、迁移与运行时 |
+| `tests/config-page-model.test.mjs` | 配置页多页签状态机与模型路由联动 |
 
 ## 已知限制
 

@@ -1,6 +1,6 @@
 # 工作组（模块文档）
 
-范围：`src/host/{profiles,state-store,prompt,runtime,routes,reference-index,reference-completion,instructions}.ts`、`src/client/profiles/`、`tests/{profiles,profile-runtime,profiles-paths,state-store,reference-completion,fork-inherit,start-inherit,workspace-adopt,binding-settle,hero-workgroup-chip,profiles-quiet-refresh,host-instructions,subagent-routes}.test.mjs`。全局约定、构建、样式与模块表见 `../AGENTS.md`；浏览区 fork 见 `sidebar-fork.md`；配置页页签与子代理机制见 `display-config.md` 与 [subagent-profiles.md](subagent-profiles.md)。
+范围：`src/host/{profiles,state-store,prompt,runtime,routes,reference-index,reference-completion,instructions}.ts`、`src/client/profiles/`、`tests/{profiles,profile-runtime,profiles-paths,state-store,reference-completion,fork-inherit,start-inherit,workspace-adopt,profiles-quiet-refresh,worktree-dialog,host-instructions,filter-select}.test.mjs`。全局约定、构建、样式与模块表见 `../AGENTS.md`；浏览区 fork 见 `sidebar-fork.md`；配置页页签与子代理机制见 `display-config.md` 与 [subagent-profiles.md](subagent-profiles.md)。
 
 DSH 的工作区是一目录一记录（`packages/workspace/workspace/src/types.ts`），会话头没有供插件保存多目录归属的扩展字段。**工作组由本插件管理**：自定组名、每条目录一个别名，状态存 `$DSH_HOME/workspace-mods.json`（当前 v4；首次加载时新文件不存在而旧 `workspace-sidebar.json` 存在，读入归一化后写新文件并把旧文件改名 `.migrated` 留作回滚备份，见下）。界面叫「工作组」，代码沿用 `profiles` 命名。
 
@@ -26,7 +26,7 @@ DSH 的工作区是一目录一记录（`packages/workspace/workspace/src/types.
 - **主目录 chip**：会话头 `conversation.session.header.actions` 的只读标记（order -20，排在宿主「模式」标签 -10 之前的最左位；工作树 chip 仍在 `conversation.session.header.utilities`，order 40），只认本槽会话 id 和有效绑定，不借用另一视图的选择。切会话时静默补读，复用工作树标记的在途请求。显示目录别名（查不到退路径末段），`title` 给别名、完整路径与工作组名。
 - **分叉继承**：行菜单、聊天切点和快捷键都走客户端 `sessions.fork`，子会话没有已有归属时，复制父会话的组和有效主目录。普通分叉不在会话头记录父 id（`session-controller/src/commands.ts` 只给 `origin: 'side'` 填 `parentSession`），不能按目录推断。宿主 `onCreated` 早于标题递增，改名失败仍有孩子；工作区附着失败也会触发回调，不能据此直接绑定。保留宿主原返回值和异常；继承失败只撤认领、记诊断。
 - **无参新会话**：左上角按钮、侧栏头部、「新会话」快捷键及无草稿预设入口都调 `uiWorkspace.startSession`。没有显式工作区、也没有草稿初始化需求时，按当前会话主目录找工作区，沿用 `openWorkspace` 的认领和绑定流程。补建期间由宿主导航信号取消过期请求；查询或补建失败回退原调用，已交给 `openWorkspace` 后失败不再建一次。显式工作区或有 `prompt` / 草稿替换策略时透传，不能绕过宿主的草稿准备。
-- **跨页面绑定自愈**：绑定的真源在 Host，但侧栏归属读的是本页内存里的快照。别的页面（远程 web UI、另一个标签页）从工作组新建会话时，绑定是那个页面写的；本页只会因「会话数量变化」重读一次，而那次 GET 可能先于绑定 POST 抵达 Host，快照里没有这条绑定，行被画回工作区行且之后再没有触发点。浏览区因此对「列表里出现、快照里还没绑定」的会话延迟重读快照（`profiles/settle.ts`）：每个会话最多 `BINDING_SETTLE_ATTEMPTS` 次（间隔 `BINDING_SETTLE_MS`，远程页面跨网络时也够），多个会话共用一个定时器，真的未绑定只多两次 GET（页面刚加载时，列表里所有未归属的会话也会各用掉这两次——换来不依赖「会话是何时出现」的推断）。重读走 `profiles/ui.ts` 的后台刷新通道：只更新快照、不占面板的 loading/error 席位（面板正显示一条错误时不会被后台刷新清掉），面板读取在途时让位，面板读取也不与它并发（`tests/profiles-quiet-refresh.test.mjs`）。核对：在远程 web UI 从工作组行「+」新建会话，桌面那页约 1–3s 内把行挪进工作组；`tests/binding-settle.test.mjs` 守判定与记账。
+- **跨页面绑定自愈**：绑定的真源在 Host，但侧栏归属读的是本页内存里的快照。别的页面（远程 web UI、另一个标签页）从工作组新建会话时，绑定是那个页面写的；本页只会因「会话数量变化」重读一次，而那次 GET 可能先于绑定 POST 抵达 Host，快照里没有这条绑定，行被画回工作区行且之后再没有触发点。浏览区因此对「列表里出现、快照里还没绑定」的会话延迟重读快照（`profiles/settle.ts`）：每个会话最多 `BINDING_SETTLE_ATTEMPTS` 次（间隔 `BINDING_SETTLE_MS`，远程页面跨网络时也够），多个会话共用一个定时器，真的未绑定只多两次 GET（页面刚加载时，列表里所有未归属的会话也会各用掉这两次——换来不依赖「会话是何时出现」的推断）。重读走 `profiles/ui.ts` 的后台刷新通道：只更新快照、不占面板的 loading/error 席位（面板正显示一条错误时不会被后台刷新清掉），面板读取在途时让位，面板读取也不与它并发（`tests/profiles-quiet-refresh.test.mjs`）。核对：在远程 web UI 从工作组行「+」新建会话，桌面那页约 1–3s 内把行挪进工作组。
 - **worktree 迁移不改归属**：`workingDirectory.set` 只追加 `workspace-root/change`，不改 `header.cwd`，所以工作区成员资格、会话主目录与组行位置都不变。默认源与主检出按「有效会话主目录 → 所属工作区 → 会话头 cwd」，不能取目录数组首项。同仓去重也优先留会话主目录。检出完成时复查可用源和主目录，只有仍为主目录才切 cwd；其余只登记到 `extras`，不触发目录切换通知。既有记录不随改绑或编辑自动搬迁。可写根、`@` 补全、工作组说明和 `workspaceGroups.directoriesFor` 读**有效目录**：已检出的源换成检出路径，顺序不变，别名表标明源路径；`enter`/`exit` 同路通知消费者重扫。上下文只追加一行工作树状态（主分支与共享 `.git`、附加检出数，或不在检出里且任一目录已有检出池时的绕开提示：绑定工作组时只说池在各目录各自的配置池名下，不单列某一条的绝对路径；未绑定时给出工作区池的绝对路径），操作说明留在工具定义。
 - **worktree 的三个入口共用一个对话框**：会话行菜单「Git 工作树…」（`sidebar.workspaces.session.menu.item`，order 410）、新会话 hero 的「工作树」按钮（`conversation.hero.options`，order 12）、会话顶部的分支 chip（`conversation.session.header.utilities`，order 40，只在有记录时渲染）。对话框按会话现算 `worktree-info`：绑定工作组时逐条列出工作组的目录，每行直接给「当前分支」（源目录自己的分支）+「工作树」（本会话该目录检出的分支；未创建写「未创建」；不显示长路径，路径放悬停提示；复制按钮只挂在工作树分支上），右侧标 `当前工作目录 / 附加检出 / 可创建工作树 / 子仓库 / 非 Git 仓库`；只有还没有工作树的 Git 目录有 checkbox（已有工作树的不能重复创建，换分支先退出），默认不预选；底部填统一分支名（可留空）→ 只记一条**引导意图**（页面内存）：下一条消息发出前把指引追加进该轮，由模型先建好同名分支、再逐个仓库调 `session_worktree` 进入（一次一个目录；分支名留空时指引改为让会话先向用户确认）；列表下方按勾选提示本次会不会切换会话工作目录。三个入口（行菜单 / hero / chip）同走引导，不再预建迁移；入口 chip 在没有记录但有待建意图时显示 `<分支> · 待建` / `工作树 · 待确认`。顶部摘要是即时写动作（`退出工作树` / `清除检出记录`，走 `restore`，不发送消息）：有主检出时显示「会话正在 <目录> 的工作树 <分支> 中」+「退出工作树」，只有附加检出时显示已登记条数 +「清除检出记录」，没有记录时只留一行「尚未进入工作树」。主目录的检出成为会话 cwd，其余登记为附加检出（有效目录口径进可写根与 `@` 补全，见上一条）；不同源目录可以用各自的分支名。工作组的目录下递归发现的独立仓库（默认 3 层、可配置；如 `dsh-plugins` 下每个插件）只列出来、不单独勾选（跟在父目录下面，工作树列显示「<分支>（随 <父别名> 检出）」/「未创建（随 <父别名>）」）：它们随父检出一并建出（须事先有同名分支），直接检出到父检出里的同一相对路径（目录名与层级都和源树一致，不用 junction）。记录落 `workspace-mods.json` 的 `worktrees` 段，只认本插件建的检出；池目录默认 `.worktrees`、子仓库递归深度默认 3，均在「工作台配置」全页配置页的「Git 工作树」页签里改（入口见下）。**未绑定工作组的会话也能建**：可用目录退回它所属的工作区（再退当前目录），对话框列出的就是那条，进入侧走同一个例程——不要额外要求先建工作组。进入统一由 Host 直接跑 git（不经会话沙箱；只用已存在分支）；归档时清理干净且没人引用的检出（分支保留）。
 - **`@` 补全把工作目录之外的目录并进来**：宿主的补全服务（`ctx.fileReferences`，协作面见 checkout `docs/subsystems/session-reference.md`）按「一个会话一棵 cwd 索引」工作，没有加根入口，同名服务也不能由第二个插件重新 provide（cordis 对已注册的服务直接抛），所以本插件**包装**它的 `list`：先跑宿主自己的结果，再并上 `runtime.completionRoots` 给出的目录——与提示、可写根同一口径，取目录集合里落在工作目录之外的每一条。候选路径一律**绝对路径**（提及语法里相对路径按工作目录解析，跨目录只能用绝对路径）、分隔符统一 `/`；空查询列每条目录的第一层（按目录均分配额），绝对路径查询列该目录（从工作组的目录行钻进去就是这种形态），带 `/` 的相对查询仍交给宿主（那是工作目录内的钻取），其余裸片段在一棵按补全范围缓存、无 TTL 的索引上模糊排序（绑定同一工作组的多个会话共享这一棵；陈旧只由工具结果、会话结束、会话创建/恢复标记：旧值继续应答、重建放后台，整棵重扫不挡在光标前面；外部程序对工作组的目录所做的改动，要等下一次标记才可见，与宿主对非本会话改动的处理一致；某条目录包含工作目录时，工作目录那一支整棵跳过——同一文件不重复出现）。两批候选合并后统一截到 20 条（只并入工作组的目录候选时才截，未归属会话保持宿主原样）。任一侧抛错只丢那一侧并记诊断——`@` 补全是每敲一个字符跑一次的路径，工作组的目录读不了不能连带工作目录里的补全一起消失。`file-reference-local` 缺失时（精简组合）动态 inject 不触发，静默跳过。
@@ -76,7 +76,7 @@ DSH 的工作区是一目录一记录（`packages/workspace/workspace/src/types.
 | `src/client/profiles/workspace-adopt.ts` + `adopt.ts` | 包装 `uiWorkspace.openWorkspace`，按实际调用方和原会话过滤；`beforeOpen` 内同步认领、绑定入队、透传宿主回调和异常 |
 | `src/client/profiles/unbinding.ts` | 同一会话的在途解绑意图：各视图共享忙态，旧请求不能提前清掉下一次标记 |
 | `src/client/profiles/main-dir.ts` + `MainDirChip.tsx` + `MainDirChip.module.css` | 会话顶部的只读主目录 chip：`mainDirView` 从快照的 `mainDirs` 取名（别名反查失败退路径末段），只在绑定会话渲染；样式独立（`dsws-mainDirChip*`），注册在 `conversation.session.header.actions`（order -20） |
-| `src/client/profiles/ProfilesDialog.tsx` + `profiles-dialog-model.ts` | 对话框：会话模式筛选/已归属只留解除/新建预填/冲突二次确认；列表、目录编辑器、会话归属行；样式在 `ProfilesDialog.module.css`。纯草稿模型（建草稿、目录增删、保存载荷）在 `profiles-dialog-model.ts`，供 `tests/profiles-dialog.test.mjs` 直读 |
+| `src/client/profiles/ProfilesDialog.tsx` + `profiles-dialog-model.ts` | 对话框：会话模式筛选/已归属只留解除/新建预填/冲突二次确认；列表、目录编辑器、会话归属行；样式在 `ProfilesDialog.module.css`。纯草稿模型（建草稿、目录增删、保存载荷）在 `profiles-dialog-model.ts` |
 | `src/client/ui/FilterSelect.tsx` + `FilterSelect.module.css` + `filter-select.ts` | 带关键词筛选的单选下拉（公共组件）：触发器 + portal 到 `document.body` 的浮层（宿主 `MenuSurface` 当卡片）、关键词筛选、combobox 键盘走位；`filter-select.ts` 是筛选项/高亮走位/浮层定位的纯函数（`tests/filter-select.test.mjs` 直读） |
 | `src/client/profiles/WorktreeChip.tsx` + `WorktreeDialog.tsx` + `WorktreeMenuEntry.tsx` + `worktree-ui.ts` + `worktree-dialog-model.ts` | worktree 三个入口与共用对话框：chip 读快照的 `worktrees` 段、hero 按钮、菜单条目；对话框按会话读 `worktree-info`、建/迁回走 `worktree` 动作；状态在模块单例里（不乐观更新）。纯展示模型（目录分组、展示名、动态提示与主按钮文案）在 `worktree-dialog-model.ts`，供 `tests/worktree-dialog.test.mjs` 直读。样式 `WorktreeChip.module.css` / `WorktreeDialog.module.css` |
 | `src/client/profiles/SessionMenuEntry.tsx` | 会话行菜单条目（`MenuItemButton` + 双文件夹图标），把 sessionId 与标题交给对话框 |
@@ -88,14 +88,11 @@ DSH 的工作区是一目录一记录（`packages/workspace/workspace/src/types.
 | `tests/host-instructions.test.mjs` | 附加目录指令：首次触碰才发现、与工作目录有包含关系时跳过、按附加目录自己的项目根发现、预算（先省略宽泛 / 只剩最具体才截断 / 截在字符边界 / 只剩标记 / 不限制 / 禁用、只随结果变化下发一次、省略的下次补发、变更文件被省略不报移除）、压缩后按可见性补发、白空白改动不重发、整份读过同一份内容不注入（长行截断与字节/行数上限前段按已读内容匹配；显式 limit/offset、前段变化、未读尾部增删行、读完又改照常注入；压缩后照常注入）、读不到会话面时退回记账、相对路径解析、变更与删除通知、loader 预算读取 |
 | `tests/reference-completion.test.mjs` | `@` 补全包装：空/模糊/绝对/相对查询、越界目录不放行、失败隔离、取消不记诊断、还原与重复安装、按范围共享缓存与作废（作废先答旧值、后台重建，同范围多会话共享一棵）、不重复收录工作目录、合并后统一截取、各目录配额、排除目录、候选上限与缓存淘汰，以及 `runtime.completionRoots` 的口径 |
 | `tests/profiles-paths.test.mjs` | 客户端路径比较与「包含」判定（尾分隔符/大小写/分隔符归一） |
-| `tests/profiles-dialog.test.mjs` + `tests/worktree-dialog.test.mjs` | 对话框纯模型：草稿构造/目录增删/默认主目录调整/保存载荷，工作树目录分组/展示名/摘要/动态提示与主按钮文案 |
-| `tests/fork-inherit.test.mjs` | 分叉继承：包装与透传、还原只撤自己的、父会话未归属不写、已有归属不重写、绑定失败（返回错误或直接抛）撤回认领、认领表幂等、主目录随父会话复制 |
-| `tests/start-inherit.test.mjs` | 新会话继承：判定口径（显式工作区/草稿初始化/无归属透传、`initializeDraft` 同判定直测）、落点为当前会话主目录（缺省默认主目录）、主目录补建、补建失败回退原调用、openWorkspace 失败不回退、绑定失败撤认领、还原与 live 标记、选择键只读解析 |
-| `tests/binding-settle.test.mjs` | 跨页面绑定自愈的判定：新出现的未绑定会话被取出、已绑定跳过、每个会话最多重试两次、输入顺序保持、记账不因重复输入漏项 |
-| `tests/profiles-quiet-refresh.test.mjs` | 后台重读通道：只更新快照不碰面板的 loading/error、同一时刻只跑一份、面板读取在途时让位、面板读取等后台读取落地后再发、失败静默且不卡死下一次 |
-| `tests/hero-workgroup-chip.test.mjs` | 组名判定、复用空白时新认领先于旧快照、解绑中保留点击对象、动效和圆形状态约束 |
-| `tests/workspace-adopt.test.mjs` | 导航双包装、主视图与嵌入入口、在途卸载或解绑、宿主回调失败撤销、原异常与返回值透传；主目录标签、写队列串行与跨会话乱序回包 |
-| `tests/subagent-routes.test.mjs` | 路由面：GET 快照带 `version`、`subagents`、`messaging` 的 `readMode`/`readLimit` 与 `subagentOptions`（三类选项可用/降级原因）；`action: 'subagents'` 成功落盘回快照、被拒返回 400 原文且不回成功快照；缺省运行时回落默认子代理配置与不可用选项 |
+| `tests/worktree-dialog.test.mjs` | 工作树对话框纯模型：子仓库归属最深包含组目录与当前未检出源目录选择 |
+| `tests/fork-inherit.test.mjs` | 分叉继承：`onCreated` 改名失败仍继承 vs `workspace-attach-failed` 不继承、绑定失败撤认领与 `claims` 代际令牌防旧请求/旧快照误撤 |
+| `tests/start-inherit.test.mjs` | 新会话继承：无参落当前会话主目录、显式工作区/草稿透传、补建失败回退 vs `openWorkspace` 失败不回退、在途卸载或导航取消 |
+| `tests/profiles-quiet-refresh.test.mjs` | 后台重读通道与并发保存竞态：并发重读去重、面板读取与后台重读互斥排序、失败不卡死下一次、乱序分段保存合入不回滚 |
+| `tests/workspace-adopt.test.mjs` | 换工作区保留归属与绑定写入串行化：`beforeOpen` 抛错回滚、异步打开期间状态变化取消、同会话严格串行与跨会话并发乱序回包保护 |
 
 ## 已知限制
 
@@ -155,7 +152,7 @@ DSH 的工作区是一目录一记录（`packages/workspace/workspace/src/types.
 
 1. 先判断改的是纯逻辑（`profiles.ts`，单测直读）、运行时（`runtime.ts` 的绑定/登记/冲突）、分叉继承（`client/profiles/fork-inherit.ts`）、路由还是面板，按本文件锚点找落点。
 2. 按 `../AGENTS.md`「构建与验证」跑 typecheck → build → test；Host 不会自动热更，真机前按该文「装载、安装与热重载」用 `set_plugin` 关→开。
-3. 数据格式变更要同时处理归一化（当前 v4 兼容 v1–v3：v2 字符串绑定、v1 缺 `rootAlias`、缺 `subagents`/`subagentSessions` 的旧文件补空段）与既有文件；状态文件改名/迁移补 `tests/state-store.test.mjs`，快照或配置动作变更补 `tests/subagent-routes.test.mjs` 与 `tests/profile-runtime.test.mjs`；绑定判据、主目录口径或冲突流程变更要补 `tests/profile-runtime.test.mjs` / `tests/profiles.test.mjs` / `tests/workspace-adopt.test.mjs` 并更新本文件。
+3. 数据格式变更要同时处理归一化（当前 v4 兼容 v1–v3：v2 字符串绑定、v1 缺 `rootAlias`、缺 `subagents`/`subagentSessions` 的旧文件补空段）与既有文件；状态文件改名/迁移补 `tests/state-store.test.mjs`，运行时与绑定判据、主目录口径或冲突流程变更补 `tests/profile-runtime.test.mjs` / `tests/profiles.test.mjs` / `tests/workspace-adopt.test.mjs` 并更新本文件。
 4. 真机按本文件「真机核对」逐项复核，只清理测试时新增的数据，保留原有工作组与绑定。
 
 ## 维护规则
