@@ -3,7 +3,7 @@
  *
  * 配置页所有下拉（含子代理页签的预设/提供方/模型/思考等级/档位目录）统一用原生
  * `<select>`：本页不需要搜索，原生控件在无障碍与键盘行为上最稳；配置页之外的搜索型
- * 长列表（如工作组对话框的目录下拉）用公共 `FilterSelect`（规范见 AGENTS.md 样式约定）。
+ * 长列表（如工作组对话框的目录下拉）用公共 `FilterSelect`（规范见 docs/build-and-styles.md 样式约定）。
  * 页面壳与各页签共享这些小组件。
  * @module client/config/ConfigControls
  */

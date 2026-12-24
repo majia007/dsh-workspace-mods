@@ -273,8 +273,11 @@ interface SessionContextProfilesApi {
   release(sessionId: string): void                                         // 清 assignments 并撤销 live 非根 Agent 的运行时套用
   assignmentOf(sessionId: string): string | null                           // 只读 assignments，不回落根 sessions
   currentProfileOf(sessionId: string): ContextProfileSummary | null        // applied > assignments > 根 sessions，跳过空/none/未知档位
+  setRootProfile(sessionId: string, profileId: string): Promise<void>      // 同版增量方法：写根会话 sessions 档位并立即套用 live 根 Agent；对 live 非根子代理拒绝
 }
 ```
+
+- 同版增量方法 `setRootProfile` 按 `typeof service.setRootProfile === 'function'` 探测（协议版本号仍为 `1`）；旧版服务缺少该方法时 `session_create` 的显式档位参数与 `session_update` 改档位必须报不可用。
 
 - `assign` 先落盘持久指派，再对 live 子代理 `ensureChannelFilter` + `await applyTo`；`applyTo` 抛错
   **原样抛给调用方且不回滚**指派。空参数抛 `SESSION_CONTEXT_INVALID_ARGS`，未知档位或 `none` 抛
@@ -282,7 +285,7 @@ interface SessionContextProfilesApi {
 - `release` 只撤 live 非根 Agent 的运行时套用，不动根会话。
 - 持久指派只在 `release()` 或 LRU 淘汰时清除；`agent/disposed` 只释放运行时，同 id resume 时
   `agent/created` 重新套用。
-- scc 状态 `version: 5`，新增 `assignments`（sessionId → profileId，有界 500，读入丢弃空键/空值/`none`/
+- scc 状态 `version: 6`，含 `assignments`（sessionId → profileId，有界 500，读入丢弃空键/空值/`none`/
   未知档位）；`sessions` 仍是根会话记录，二者不互替。
 - 显式指派的子代理按该档位套用**工具表、人设、段/上下文开关、通道过滤与附加规则**；未指派子代理维持
   原状（附加规则沿 `parentSession` 跟随所属根会话，解析不到时回落顶层 `baseline`）。仍是根专属：工作区
@@ -295,7 +298,7 @@ interface SessionContextProfilesApi {
 
 - **可选服务**：不写进静态 `inject`，执行期 `ctx.get('sessionContextProfiles')`；校验对象、
   `protocolVersion === 1` 且 `listProfiles` / `assign` / `release` / `currentProfileOf` / `assignmentOf`
-  五个方法都是函数。缺失、版本不匹配、缺方法都不抛错，只降级。
+  五个基础方法都是函数（`setRootProfile` 按上节特性探测）。缺失、版本不匹配、缺方法都不抛错，只降级。
 - **候选优先级**：显式候选取 `contextProfile ?? context_profile`（配置优先）；没有显式候选且服务可用
   时回退父会话当前档位（`currentProfileOf(parentSessionId)`）。没有候选就不指派。
 - **指派时机**：在生成 `childId` 之后、`rememberSubagentSession` 与 `startActivation` **之前**调

@@ -19,7 +19,7 @@
 - 会话工具都在 `src/index.ts` 里按**可选服务**注册：`ctx.inject(['tools'], sctx => ...)`
   等 `tools` 服务出现再注册（`tools` 不写进 `export const inject`，否则单装/精简组合
   启动即失败；也不能在 `apply` 里同步 `ctx.get('tools')`——重启期 `tools` 的 fiber 尚未
-  ACTIVE 时取到 `undefined`，又因不在 inject 里不会重试，见 `../AGENTS.md` 坑库）；注册
+  ACTIVE 时取到 `undefined`，又因不在 inject 里不会重试，见 `pitfalls.md`）；注册
   顺序是 `session_recall` → `session_list` → `session_status` → `session_send` →
   `session_worktree` → `session_create` → `session_spawn` → `session_read` →
   `session_stop` → `session_update`，注册随服务/插件卸载（工具注册器缺 `register` 时

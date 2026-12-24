@@ -1,6 +1,6 @@
 /* worktree 的入口 chip（会话顶部标记 / hero 按钮）。
    局部类名一律带 `worktree` 前缀：类名映射是 `dsws-[local]`，跨文件的裸名（chip、chipLabel…）
-   会坍缩成同一个全局选择器（见 AGENTS.md 的样式约定）。
+   会坍缩成同一个全局选择器（见 docs/build-and-styles.md 的样式约定）。
    几何对齐宿主「工作区 / 模式」chip：28 高、8px 内边距、radius-sm、13/20。可点，所以
    底色用宿主通用交互填充；已建检出时额外用描边区分状态。 */
 .worktreeChip {

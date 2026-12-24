@@ -1,6 +1,6 @@
 # 侧栏浏览区 fork（模块文档）
 
-范围：`src/client/index.ts`、`src/client/{rows,tree,stores,drafts,aborts,contract,vendor}/`、`src/client/width-preference.ts`、`src/client/WorkspacePicker.tsx`、`src/client/WorkspacePicker.module.css`、`src/client/path-suffix.ts`、`src/activity.ts`、`src/host/activity.ts`、`upstream.json`、`scripts/upstream-check.mjs`、`tests/{group-status,session-recency}.test.mjs`。全局约定、构建、样式与模块表见 `../AGENTS.md`；工作组见 `workgroups.md`。
+范围：`src/client/index.ts`、`src/client/{rows,tree,stores,drafts,aborts,contract,vendor}/`、`src/client/width-preference.ts`、`src/client/WorkspacePicker.tsx`、`src/client/WorkspacePicker.module.css`、`src/client/path-suffix.ts`、`src/activity.ts`、`src/host/activity.ts`、`upstream.json`、`scripts/upstream-check.mjs`、`tests/{group-status,session-recency}.test.mjs`。全局约定、构建与危险区见 `../AGENTS.md`，样式与模块表见 `build-and-styles.md`；工作组见 `workgroups.md`。
 
 把宿主 `sidebar.workspaces` 槽的注册项**就地替换**成上游 `ui-workspace` 浏览区的 fork，并补下面的有意行为改动。`rows/` 五文件必须与上游保持 1:1 结构（方便 diff 与跟进），不按域重拆、不重命名；任何新增行为改动要同步下面的清单。
 
@@ -25,7 +25,7 @@
 15. 每组默认画出的会话条数与「自动折叠早于 N 小时」改为可在「工作台配置」配置页的「侧栏显示」页签配置（独立配置页，入口在侧栏「全局面板」列表；配置读写同一份 `$DSH_HOME/workspace-mods.json` 快照，保存走 `action: 'display'`）：超出条数、或行时间早于阈值且没有注意力标记的行，都收进同一个「展开其余 N 个会话」；点开后按同一条水位放出，不是归档。默认 5 条、不按时间折叠，与上游一致；运行中/等用户/有草稿/当前/被要求露出/异常中止/未读完成的行不受时间阈值影响。机制、数据、状态文件与真机核对见 `display-config.md`。
 16. 组行（工作区/工作组/未分组）有未读完成或异常中止徽标时多一枚「已读」文本按钮（徽标同款空心胶囊：灰边灰字，悬停填底；排在行操作最前，随行悬停与「...」、新建会话一起出现），点一次清掉本组两类通知：异常中止进第 7 条的本机已读记录，已完成未读另有一份按行时间记的本机已读记录（同一会话下次跑完行时间推进后重新亮起）。待答不算通知，不在清除范围；不写宿主阅读状态，与第 7 条同为「只记本机浏览器」。机制见「组行一键已读」。
 17. 视图选项菜单的「筛选会话」段多一枚可勾选的「隐藏空项目」（插件自己的浏览器存储键）：勾上后画不出任何会话行的项目行（工作区/工作组）不再列出；名称筛选框一有词就绕过它，空项目仍要能按名字被搜到。判据、取舍与真机核对见「空项目过滤（隐藏空项目）」。
-18. 目录选择器错误对话框的页脚按钮不再带上游的 `modalAction` `min-width` 下限：Modal 页脚动作统一用 `Button` 默认尺寸（约定见 `../AGENTS.md`「样式约定」），宽度随文案与内距走。
+18. 目录选择器错误对话框的页脚按钮不再带上游的 `modalAction` `min-width` 下限：Modal 页脚动作统一用 `Button` 默认尺寸（约定见 `build-and-styles.md`「样式约定」），宽度随文案与内距走。
 
 ## 换组件机制
 
@@ -224,7 +224,7 @@
 
 ## 维护规则
 
-只记本模块的设计为什么、坑、锚点与上游同步义务；通用规则、构建、样式契约与危险区在 `../AGENTS.md`，不在此复制。新增坑按「症状 → 根因 → 正解（+验证指针）」入本文件；锚点先 grep 验证可命中、唯一、稳定。读到本文件与代码矛盾时以代码为准当场修。
+只记本模块的设计为什么、坑、锚点与上游同步义务；通用规则、构建与危险区在 `../AGENTS.md`，样式契约与模块表在 `build-and-styles.md`，不在此复制。新增坑按「症状 → 根因 → 正解（+验证指针）」入本文件；锚点先 grep 验证可命中、唯一、稳定。读到本文件与代码矛盾时以代码为准当场修。
 
 ## 真机核对
 
