@@ -9,7 +9,7 @@
  * occupant's own create-folder affordance already covers creating one.
  */
 import type { ReactNode, RefObject } from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import {
   Button, IconFolderCloseRegular, IconPlusOutlineRegular, Menu, Modal, type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -23,6 +23,17 @@ import { distinguishingPathSuffixes } from './path-suffix.ts'
 import css from './WorkspacePicker.module.css'
 
 const ADD_WORKSPACE = '::add-workspace'
+const VISIBLE_WORKSPACE_ROWS = 6
+
+/** 选择流程句柄：供浏览区标题栏动作槽位复用目录接纳与错误弹窗。 */
+export interface WorkspacePickFlowHandle {
+  /**
+   * 接纳调用方自己取得的目录（与目录流选中的路径走同一套创建与错误展示）。
+   * @param path - 宿主绝对路径。
+   * @returns 成功选中工作区为 true；失败已展示或与进行中的流程冲突被拒为 false。
+   */
+  adopt: (path: string) => Promise<boolean>
+}
 
 /** Core flow props: the owner supplies popover control and pick semantics. */
 export interface WorkspacePickFlowProps {
@@ -57,9 +68,10 @@ export interface WorkspacePickFlowProps {
 /**
  * Render the pick menu plus the adoption error dialog.
  * @param props - owner-controlled flow props.
+ * @param ref - optional handle letting the surrounding surface adopt a directory obtained outside the flow.
  * @returns menu + dialog elements.
  */
-export function WorkspacePickFlow({
+export const WorkspacePickFlow = forwardRef<WorkspacePickFlowHandle, WorkspacePickFlowProps>(function WorkspacePickFlow({
   t,
   open,
   anchorRef,
@@ -73,13 +85,15 @@ export function WorkspacePickFlow({
   onBusyChange,
   side = 'bottom',
   selectedId,
-}: WorkspacePickFlowProps) {
+}, ref) {
   // Without an owner-provided anchor, the menu remains hidden.
   const absentAnchor = useRef<HTMLElement>(null)
   const workspaceSnapshot = useWorkspaces(state => state)
   const workspaces = workspaceSnapshot.items
   const [errorOpen, setErrorOpen] = useState(false)
   const [modalError, setModalError] = useState<string | null>(null)
+  // 「重新选择」会重开目录流：只有目录流选出的路径失败才提供它（外部传入的目录重选不回来）。
+  const [errorRetryable, setErrorRetryable] = useState(true)
   const [flowOpen, setFlowOpen] = useState(false)
   const [pickingFolder, setPickingFolder] = useState(false)
   // One picking interaction at a time: while the flow is open (native chooser
@@ -88,6 +102,8 @@ export function WorkspacePickFlow({
   // selection or adoption.
   const flowBusy = flowOpen || pickingFolder
   useEffect(() => { onBusyChange?.(flowBusy) }, [flowBusy, onBusyChange])
+  // 与请求同时置位：第二次请求可能在「第一次已显示为 busy」的渲染之前到达。
+  const adopting = useRef(false)
 
   // The occupied hole gates the picking affordance: with no composed flow the
   // entry simply is not there (the seam's documented no-flow default). The
@@ -142,23 +158,41 @@ export function WorkspacePickFlow({
   // Nothing listed and nothing to add with (a composition that mounts this
   // package without any directory-picker): an empty popover would claim a
   // choice that does not exist, so the anchor gesture shows nothing at all.
-  const menuIsEmpty = items.length === 0
+  const menuIsEmpty = !pinAdd && addEntries.length === 0
 
-  const closeModal = (): void => {
+  const closeModal = useCallback((): void => {
     setErrorOpen(false)
     setModalError(null)
-  }
+  }, [])
 
-  /** Adopt a picked directory; failures land in the folder-error dialog (Choose again reopens the flow). */
-  const adoptDirectory = (path: string): Promise<void> =>
-    createWorkspace({ path }).then((workspace) => {
+  /**
+   * 接纳一个目录：Host 应答前维持 busy；失败落进目录错误弹窗，只有目录流选出的
+   * 路径失败才允许「重新选择」。
+   * @param path - 宿主绝对路径。
+   * @param pickedInFlow - 该目录是否由目录流选出。
+   * @returns 是否选中了工作区。
+   */
+  const adoptDirectory = (path: string, pickedInFlow: boolean): Promise<boolean> => {
+    adopting.current = true
+    setPickingFolder(true)
+    return createWorkspace({ path }).then((workspace) => {
       setFlowOpen(false)
       onPick(workspace.workspaceId)
+      return true
     }).catch((reason: unknown) => {
       setModalError(reason instanceof Error ? reason.message : String(reason))
+      setErrorRetryable(pickedInFlow)
       setFlowOpen(false)
       setErrorOpen(true)
+      return false
+    }).finally(() => {
+      adopting.current = false
+      setPickingFolder(false)
     })
+  }
+  useImperativeHandle(ref, () => ({
+    adopt: path => flowOpen || adopting.current ? Promise.resolve(false) : adoptDirectory(path, false),
+  }))
 
   const openDirectoryFlow = useCallback((): void => {
     onClose()
@@ -187,14 +221,12 @@ export function WorkspacePickFlow({
   const flowOwner: DirectoryFlowOwnerProps = {
     open: flowOpen,
     busy: pickingFolder,
-    onPicked: (path) => {
-      setPickingFolder(true)
-      void adoptDirectory(path).finally(() => { setPickingFolder(false) })
-    },
+    onPicked: (path) => { void adoptDirectory(path, true) },
     onCancel: () => { setFlowOpen(false) },
     onError: (message) => {
       setFlowOpen(false)
       setModalError(message)
+      setErrorRetryable(true)
       setErrorOpen(true)
     },
   }
@@ -215,6 +247,7 @@ export function WorkspacePickFlow({
         items={items}
         {...pinAdd ? { footer: addEntries } : {}}
         selectedId={selectedId}
+        maxVisibleRows={pinAdd ? VISIBLE_WORKSPACE_ROWS : undefined}
         onSelect={handleSelect}
         onClose={onClose}
         side={side}
@@ -231,9 +264,12 @@ export function WorkspacePickFlow({
         footer={(
           <>
             <Button variant="outline" onClick={closeModal}>{t('cancel')}</Button>
-            {/* Retrying needs an occupant to serve the flow; without one the
-              * button would open a flow nobody can answer or cancel. */}
-            <Button variant="primary" disabled={!flowAvailable} onClick={openDirectoryFlow}>{t('folderError.retry')}</Button>
+            {/* Retrying needs an occupant to serve the flow and a failure of
+              * the flow itself; a directory obtained elsewhere cannot be re-picked
+              * by reopening the flow. */}
+            {errorRetryable && (
+              <Button variant="primary" disabled={!flowAvailable} onClick={openDirectoryFlow}>{t('folderError.retry')}</Button>
+            )}
           </>
         )}
       >
@@ -241,7 +277,7 @@ export function WorkspacePickFlow({
       </Modal>
     </>
   )
-}
+})
 
 /**
  * The conversation empty-state registration: adapts the owner share to the

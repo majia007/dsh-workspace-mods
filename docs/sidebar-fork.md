@@ -159,7 +159,7 @@
 
 ## 为什么不能改成插槽形式（上游 0.2.2-rc.3 的槽位清单）
 
-上游 `ui-workspace` 的扩展点只有：三个 directoryFlow 洞、行 `leading`/`trailing`/`hover` 装饰、行 hover 按钮、会话菜单项；`ui-sidebar` 另有 brand / panellist / footer / `sidebar.session.action`。**没有**槽位能改排序、筛选、行时间、行首状态、折叠组汇总或标题栏按钮；`sidebar.workspaces` 是 single 槽且被 ui-workspace 占用，再注册不能并列。所以这些行为只能就地替换组件；唯一能走插槽的只有工作区入口（当前已是会话行菜单项）。上游若新增排序/行装饰/标题栏动作槽位，再评估收敛。
+上游 `ui-workspace` 的扩展点只有：三个 directoryFlow 洞、行 `leading`/`trailing`/`hover` 装饰、行 hover 按钮、会话菜单项；`ui-sidebar` 另有 brand / panellist / footer / `sidebar.session.action`。**没有**槽位能改排序、筛选、行时间、行首状态、折叠组汇总或标题栏按钮；`sidebar.workspaces` 是 single 槽且被 ui-workspace 占用，再注册不能并列。所以这些行为只能就地替换组件；唯一能走插槽的只有工作区入口（当前已是会话行菜单项）。上游若新增排序/行装饰/标题栏动作槽位，再评估收敛。0.3.0-rc.3 起上游只新增了 `sidebar.workspaces.header.action`（标题栏追加一个添加工作区方式的一枚按钮）、`workspace.picker` Factory 的目录流洞和编辑工作区对话框的目录流洞，没有排序/筛选/组行/头部工具槽位，结论不变。
 
 ## 上游同步（fork 基线）
 
@@ -172,6 +172,15 @@
 - **backlog 是唯一缺口清单**：Host 阅读状态、模糊搜索、picker Factory、session-status 拆分都在 `upstream.json` 里；不要在文档或会话里另抄一份，避免两边漂移。
 - **升级 DSH 后**：确认 checkout 已更新再跑检查；「文件落后表」里上游有改动、`fork↔HEAD` 同时变大的文件就是要人工合并的文件。合并时保持 `src/client/rows/` 与上游 1:1 结构，fork 行为改动仍只允许清单里列出的那些。
 - **不持有未接线的实现副本**：菜单、会话操作对话框、toast、快捷键命令都在宿主 `ui-workspace` 里运行，本 fork 只留 `contract/` 的类型面（`contract/workspace.ts` 是上游 `navigation.ts`/`shortcuts.ts` 的裁剪版；本地实现副本已删）。要自己接其中一块时，从 checkout 重新 vendor **当时**的版本（`git -C <checkout> show <sha>:packages/client/ui-workspace/src/client/session-actions/context-menus.tsx` 等），不要恢复历史副本——旧副本既落后于上游、又会被 grep 当成活代码；这些上游文件不参与对账，但它们的变动仍会出现在 `upstream:check` 的未复核提交列表里。界面文案同理：本 fork 的字典是 `src/client/index.ts` 里的 `FILTER_NS`（只做 zh/en，其余语言回退 en），上游 `workspace` namespace 的多语言字典不再持有。
+
+### 0.3.0–0.4.0-alpha.1 合并记录
+
+- 上游侧栏相关改动（`39163dd30f..dsh-v0.4.0-alpha.1`）已按取舍并入 fork：`tree.ts` 跟 `currentRowSessionId`（子代理/side 会话落到父行）、`sessionVisible` 排除 `origin='side'`、`sessionNode.cwd` 改用 `listedWorkingDirectory`（`vendor/workspace-path.ts` 同步新增该工具）；`WorkspaceBrowser` 三处主行判定同口径，`searchRoot.contains(event.target as Node)` 去掉跨 realm 的 `instanceof Node`。
+- 拖拽协议跟上游：会话行 `draggable` 不再要求可重排，`dataTransfer` 带 `application/x-dsh-session`，可重排行 `effectAllowed='copyMove'` 且保留 `text/plain` + `drag.start()`，其余只 copy 拖出；`RowDragProps.end(claimed)` 在投放目标按副本接收时丢弃插入标记。fork 的手动排序提交逻辑不变。`Rows.module.css` 的标题右边距 12px、`.rowActions` 12px + `.sessionRow .rowActions` 左 1px、`.iconButton > svg` 14px 与 touch 显隐规则同步。
+- 标题栏动作槽位 `sidebar.workspaces.header.action`（0.3.0-rc.3+）：契约补槽位与 `headerActionCount`，`WorkspaceBrowser` 按占用数渲染 `.headerActionList`（无注册项不占位、rail 不渲染、搜索展开时收起）；`WorkspacePickFlow` 增 `WorkspacePickFlowHandle.adopt`（外部目录走同一创建/错误弹窗，冲突与失败返回 false）、`errorRetryable`（外部传入目录失败不提供「重新选择」）与 `menuIsEmpty` 修正；旧宿主没有 `useHeaderActionCount` 钩子时按 `typeof` 兜底。`dsh.client.inject` 补 `@deepseek-ai/dsh-client-ui-session-status`。
+- 上游 `ui-workspace` 自身新增的编辑工作区对话框、环境模型与 `workspace.edit` 菜单不复制进 fork（独立 overlay/服务）；0.4 的 rename 请求改由上游接管，fork 的 `WorkspaceDialogs` 只留旧宿主兼容分支。
+- 暂未跟（见 `upstream.json` backlog）：选择器搜索（需 vendor `TextSearchIndex`，含 `fuzzysort`）、共享 `MarqueeText`/`useHoverMarquee`（0.2.2 宿主无此导出）、useCallback/react-perf lint、delete 弹窗视觉。
+- `engines.dsh` 仍是 `>=0.2.2-rc.1 <0.4.0`：0.4.0-alpha.1 作为预发布在宿主的 `includePrerelease` 判定下通过，0.4.0 正式版发布前需评估放宽。
 
 ## 组件锚点
 
@@ -204,7 +213,7 @@
 - **待答 chip 与后台图标切换已实测，计数徽标仍未核对**：行尾等待胶囊（警告色底 + 脉动圆点）、「回合结束、后台任务/子代理还在跑」那一帧的后台图标（`.dsws-backgroundGlyphWrap` + 呼吸动画）都已在真机出现；折叠组行上的待答/已完成计数徽标（`.dsws-pendingBadge` 等）与已完成计数仍只有 `tests/group-status.test.mjs` 的纯函数行为，位置与数字待真机核对。
 - **异常中止标记的渲染层**（行首红点、后台图标角标、`.abortedBadge`）只有纯函数与产物断言，尚无真机核对；核对时按上面的锚点复查。
 - **崩溃信号依赖宿主的节流 checkpoint**：崩溃本身不写事件，`openTurn` 只能来自崩溃前最后一次缓存行；回合刚开始就崩、或缓存写失败时，冷会话没有痕迹，要等该会话被打开、resume 补写 `turn/end {interrupted}` 后才有红点。
-- 三份 vendored 契约（`contract/slots.ts`、`contract/toast.ts`、`vendor/*`）与上游 `packages/client/ui-workspace` 有同步义务；宿主升级后观感或行为不对，先 diff 上游再决定是否跟进。`rows/` 五文件是上游的严格超集（`WorkspaceDialogs.tsx` 与上游逐字节一致）、无未跟进改动；一处签名联动点要留意——`WorkspaceBrowser.tsx` 对 `useSectionScroller` 的防御式调用（宿主壳不发布该钩子时也不报错）。
+- 三份 vendored 契约（`contract/slots.ts`、`contract/toast.ts`、`vendor/*`）与上游 `packages/client/ui-workspace` 有同步义务；宿主升级后观感或行为不对，先 diff 上游再决定是否跟进。`rows/` 五文件保持与上游 1:1 结构，当前已对齐 `dsh-v0.4.0-alpha.1` 的侧栏改动（见上「0.3.0–0.4.0-alpha.1 合并记录」）；`WorkspaceDialogs.tsx` **不是**上游逐字节副本——它保留旧宿主 rename 对话框（0.4 改名走上游 `EditProjectDialog`），删除弹窗的 `tone="warning"` 与 `t("delete")` 文案未跟（兼容旧宿主字典）。未跟进的项记在 `upstream.json` 的 backlog。一处签名联动点要留意——`WorkspaceBrowser.tsx` 对 `useSectionScroller` 的防御式调用（宿主壳不发布该钩子时也不报错）。
 
 ## 改动流程
 

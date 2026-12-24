@@ -6,9 +6,9 @@
     "baselineCommit": "adc9d1bf643ee1628f27b400e0d51b7c6aba978b",
     "baselineDescribe": "dsh-v0.2.2-rc.1-1326-gadc9d1bf64",
     "baselineDate": "2026-11-07",
-    "reviewedThrough": "39163dd30f703a79079e2d2446545cff3c453738",
-    "reviewedAt": "2026-11-16",
-    "reviewedAtDescribe": "dsh-v0.2.2-rc.3-608-g39163dd30f"
+    "reviewedThrough": "e018ed8b99eca2bef24dcd5299146e4e9ab002c4",
+    "reviewedAt": "2026-12-24",
+    "reviewedAtDescribe": "dsh-v0.4.0-alpha.1"
   },
   "watch": [
     "packages/client/ui-workspace/src",
@@ -27,9 +27,15 @@
   },
   "forkOnly": [
     "src/client/aborts.ts",
+    "src/client/archive/",
+    "src/client/completions.ts",
+    "src/client/config/",
     "src/client/contract/workspace.ts",
     "src/client/drafts.ts",
+    "src/client/hide-empty.ts",
+    "src/client/menu-open.ts",
     "src/client/tokens.module.css",
+    "src/client/ui/",
     "src/client/vendor/cx.ts",
     "src/client/width-preference.ts",
     "src/client/profiles/"
@@ -50,7 +56,7 @@
       "commit": "a39d44b5dcb5381935fca10a92737953427398dc",
       "title": "Host 阅读状态：会话标为已读/未读（含 completionFailed、Ctrl+Shift+U、行菜单与 toast）",
       "decision": "undecided",
-      "note": "post-rc.3；依赖 @deepseek-ai/dsh-client-ui-session-status 的 readingReady/mark 与 remote 端点 sessionStatus/mark；与本 fork 自算的异常中止红点语义重叠，合并前要先定「谁代表未读/失败」。"
+      "note": "post-rc.3；依赖 @deepseek-ai/dsh-client-ui-session-status 的 readingReady/mark 与 remote 端点 sessionStatus/mark；0.4 上游已按该状态在行首画 error/done 点（completionFailed/completionUnread），与本 fork 自算的异常中止红点与本机已读记录语义重叠，合并前要先定「谁代表未读/失败」；未决前仍用 fork 自算实现。"
     },
     {
       "commit": "a5bdc28238da273c006a560fa3715566aaef250e",
@@ -81,6 +87,60 @@
       "title": "实验包 tool-session-list / tool-session-query / tool-worktree 不作为本插件会话工具的替代",
       "decision": "rejected",
       "note": "前提是不安装实验包；且官方能力是本插件功能的子集：list_session 不返回 running/idle/cold，session_query 按工作区授权（本插件 session_recall 是任意会话只读），enter_worktree 只进调用方自己的检出池（本插件 session_worktree 支持任意会话、多仓库、子仓库跟随）。保留 session_list / session_recall / session_send / session_create / session_worktree 自有实现。"
+    },
+    {
+      "commit": "daa81220f0",
+      "title": "sidebar.workspaces.header.action：标题栏追加一个添加工作区动作的槽位",
+      "decision": "adopted",
+      "note": "已并入 fork：契约补槽位与 headerActionCount，WorkspaceBrowser 按占用数渲染（旧宿主没有该钩子时不渲染）；WorkspacePickFlow 新增 adopt 句柄与 errorRetryable，外部传入目录失败不提供「重新选择」。"
+    },
+    {
+      "commit": "5a7589bf89",
+      "title": "拖拽 Session 到右侧栏打开：行拖拽改用 application/x-dsh-session 与 copy 语义",
+      "decision": "adopted",
+      "note": "已并入 fork：Rows 行拖拽协议跟随上游（不可重排行只 copy、end(claimed) 丢弃插入标记），保留 fork 的手动排序提交逻辑；touch 下快捷动作显隐规则与行间距/14px 图标同步。"
+    },
+    {
+      "commit": "fa63faa0df,01f8ec78d1",
+      "title": "看子代理/side 会话时高亮父行；side 会话不进侧栏",
+      "decision": "adopted",
+      "note": "已并入：tree 新增 currentRowSessionId（沿 parentId 回溯到非 subagent/side 祖先），WorkspaceBrowser 四处主行判定改用它；sessionVisible 同时排除 origin=side。"
+    },
+    {
+      "commit": "54ceabba2d,8fd222b51f",
+      "title": "行目录取 Sessions 的工作目录投影（进入工作树后跟随）",
+      "decision": "adopted",
+      "note": "已并入：vendor/workspace-path 增 listedWorkingDirectory（与上游逐字同形），tree.sessionNode 的 cwd 改用它，原会话 cwd 作回退。"
+    },
+    {
+      "commit": "7093839bff,25e341619d,7dc3c562ce",
+      "title": "编辑工作区对话框（改名/多目录/工作区环境模型）",
+      "decision": "adopted",
+      "note": "上游 ui-workspace 自行注册 shell.overlay 与 workspace.edit 菜单，fork 不复制实现；fork 的 WorkspaceDialogs 保留旧宿主 rename 对话框（0.4 由 EditProjectDialog 接管、不再收到 rename 请求），删除弹窗的 tone 与 t(\"delete\") 文案未跟（兼容旧宿主字典）。环境目录可写根由上游 session-environment 生效，fork 读到的 workspace.path 已是主目录。"
+    },
+    {
+      "commit": "ad27c9e245",
+      "title": "工作区选择器搜索（TextSearchIndex + Menu search + 最多 6 行）",
+      "decision": "observe",
+      "note": "侧栏 addOnly 选择器需要搜索；上游依赖 @deepseek-ai/dsh-util-text-search（内含 fuzzysort），不在 client 模块表且本包无该依赖。本次并入 maxVisibleRows=6 与 adopt/retryable/menuIsEmpty 修正，搜索待后续 vendor TextSearchIndex（或上游提供模块表入口）再补。"
+    },
+    {
+      "commit": "de87d0b856,bc75e0ed84",
+      "title": "标题跑马灯改用共享 MarqueeText / useHoverMarquee",
+      "decision": "observe",
+      "note": "fork 仍保留本地 rAF 跑马灯与 mask CSS：0.2.2 宿主 primitives 没有这两个导出，直接换会让旧宿主标题渲染崩到 error boundary；等放弃 0.2.2 兼容或加双版本回退再跟。"
+    },
+    {
+      "commit": "02422c0133,a371904790,7b4340ecd9",
+      "title": "render 内回调包 useCallback / react-perf lint / 跨 realm DOM 判定",
+      "decision": "observe",
+      "note": "跨 realm 判定（searchRoot.contains(event.target as Node)）已并；useCallback 与 lint 纯性能改动未逐处跟，留待后续整理。"
+    },
+    {
+      "commit": "fc1c6dd227",
+      "title": "手动排序下 fork 子会话落在源会话正上方（store placeForkOrder）",
+      "decision": "observe",
+      "note": "运行时 viewStore 由上游 ui-workspace index 创建、已含 placeForkOrder 并由上游导航服务调用；fork 的 stores.ts 只是类型副本、不持有运行时实例，行为随宿主生效。"
     }
   ]
 }

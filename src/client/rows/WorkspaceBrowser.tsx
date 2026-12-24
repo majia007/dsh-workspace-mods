@@ -35,6 +35,7 @@ import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type { WorkspaceBrowserProps } from '../contract/slots.ts'
 import type { ArchivedFilter, GroupNode, GroupStatusSummary, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
 import {
+  currentRowSessionId,
   deriveFlat, deriveGroups, deriveSearchResults, dropEmptyProjectGroups, frozenRankLookup, newestGroupRecency, orderByRecency,
   orderGroupsByRecency, owningGroupKeyWithProfiles, owningParentFolder, pinCurrentBlank, profileGroupKey,
   reconcileManualOrder, sessionAbortOf, sessionMemberIds, sessionUpdatedAt, snapshotRecencyRanks,
@@ -43,7 +44,7 @@ import {
 } from '../tree.ts'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem, StackedFoldersIcon } from './Rows.tsx'
 import { FLAT_SESSION_ORDER_KEY, type SessionGroupBy } from '../stores.ts'
-import { WorkspacePickFlow } from '../WorkspacePicker.tsx'
+import { WorkspacePickFlow, type WorkspacePickFlowHandle } from '../WorkspacePicker.tsx'
 import { ProfilesDialog } from '../profiles/ProfilesDialog.tsx'
 import { WorktreeDialog } from '../profiles/WorktreeDialog.tsx'
 import { ensureProfilesLoaded, openProfiles, bindProfileSession, refreshProfilesQuietly, useProfilesUi } from '../profiles/ui.ts'
@@ -664,7 +665,7 @@ function SessionTree({
   const statuses = useSessionStatus(s => s)
   const current = panelActive
     ? undefined
-    : Object.values(list.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
+    : currentRowSessionId(list)
   const revealGroup = revealSessionId === undefined || !workspaceReady
     ? undefined
     : owningGroupKeyWithProfiles(workspaces, profiles, revealSessionId)
@@ -991,8 +992,8 @@ function SessionTree({
               if (drag === null) return
               commitSessionDrag(drag, { id: node.id, half: normalizeHalf(half) })
             },
-            end: () => {
-              if (drag?.over !== null && drag?.over !== undefined) commitSessionDrag(drag, drag.over)
+            end: (claimed: boolean) => {
+              if (!claimed && drag?.over !== null && drag?.over !== undefined) commitSessionDrag(drag, drag.over)
               else setDrag(null)
               sessionDropCommitted.current = false
             },
@@ -1111,7 +1112,7 @@ function FlatList({
   useNativeDragAcceptance(drag !== null)
   const currentId = panelActive
     ? undefined
-    : Object.values(list.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
+    : currentRowSessionId(list)
   const commitDrag = (activeDrag: DragState, over: NonNullable<DragState['over']>): void => {
     if (dropCommitted.current) return
     dropCommitted.current = true
@@ -1168,8 +1169,8 @@ function FlatList({
                 drop: (half) => {
                   if (drag !== null) commitDrag(drag, { id: node.id, half: normalizeHalf(half) })
                 },
-                end: () => {
-                  if (drag?.over !== null && drag?.over !== undefined) commitDrag(drag, drag.over)
+                end: (claimed) => {
+                  if (!claimed && drag?.over !== null && drag?.over !== undefined) commitDrag(drag, drag.over)
                   else setDrag(null)
                   dropCommitted.current = false
                 },
@@ -1255,7 +1256,7 @@ function SearchResults({
   const pending = currentRemote.status === 'loading'
   const currentId = panelActive
     ? undefined
-    : Object.values(list.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
+    : currentRowSessionId(list)
 
   return (
     <div className={clsx(css.treeBody, css.wide)}>
@@ -1333,6 +1334,7 @@ export function WorkspaceBrowser({
   searchSessions,
   searchResultLimit,
   useDirectoryFlow,
+  useHeaderActionCount,
   useHostInfo,
   useShortcuts,
   useWorkspaceShortcuts,
@@ -1372,9 +1374,8 @@ export function WorkspaceBrowser({
   const workspaceKey = storedWorkspaces.map(workspace => workspace.workspaceId).join('|')
   const sessionCount = list.ids.length
   useEffect(() => { ensureProfilesLoaded(true) }, [workspaceKey, sessionCount])
-  /** 主视图会话（`retainedBy.mainView`）：空白会话只有它是主视图时才画行。 */
-  const mainSessionId = Object.values(list.byId)
-    .find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
+  /** 主视图会话（`retainedBy.mainView`；子代理/side 会话落到其父行）：空白会话只有它是主视图时才画行。 */
+  const mainSessionId = currentRowSessionId(list)
   /** 在途认领由快照统一回收，浏览区只订阅。 */
   const claimedSessions = useProfileClaims()
   /** 正在创建、还没有会话 id 的那次工作组新建；创建期间只能按当前空白会话推断。 */
@@ -1485,6 +1486,9 @@ export function WorkspaceBrowser({
   // Live occupancy of this surface's directory-flow hole (the same source the
   // flow reads): a composition without a picking affordance can add nothing.
   const directoryFlowAvailable = useDirectoryFlow(occupied => occupied)
+  // 标题栏动作列表（0.3.0-rc.3+ 注入面才有这个钩子）：无注册项时不占位，rail 下不渲染。
+  const headerActionCount = typeof useHeaderActionCount === 'function' ? useHeaderActionCount(count => count) : 0
+  const headerActions = wide ? headerActionCount : 0
   const groupBy = useStore(s => s.groupBy)
   const orderBy = useStore(s => s.orderBy)
   // Persisted view blobs written before the archived filter existed rehydrate
@@ -1952,6 +1956,9 @@ export function WorkspaceBrowser({
   // action lives inside that menu now); same popover in wide and rail states.
   const wsPickerOpen = shortcutState.addRequested
   const manageButtonRef = useRef<HTMLButtonElement>(null)
+  const pickFlow = useRef<WorkspacePickFlowHandle>(null)
+  // 标题栏动作槽位取得目录后走选择流程的同一接纳路径；浏览区已卸载时加不来任何东西。
+  const addWorkspace = useCallback(async (path: string): Promise<boolean> => await pickFlow.current?.adopt(path) ?? false, [])
   const workspaceActionRequest = useWorkspaceActionRequest(value => value)
 
   const openSearchResult = (sessionId: SessionId): void => {
@@ -2028,7 +2035,7 @@ export function WorkspaceBrowser({
   useEffect(() => {
     if (!wide || !searchExpanded || searchOnExpand) return
     const onClick = (event: MouseEvent): void => {
-      if (!(event.target instanceof Node) || searchRoot.current?.contains(event.target) === true) return
+      if (searchRoot.current?.contains(event.target as Node) === true) return
       searchInput.current?.blur()
       if (normalizedQuery !== '') return
       changeSearchExpanded(false)
@@ -2235,6 +2242,15 @@ export function WorkspaceBrowser({
             buttonRef={manageButtonRef}
           />
         </div>
+        {/* 上游 0.3.0+ 的标题栏动作槽位：有注册项才渲染，位于标题栏动作簇之后。 */}
+        {headerActions > 0 && (
+          <div
+            className={clsx(css.headerActionList, searchExpanded && css.headerActionListHidden)}
+            style={{ '--workspace-header-action-count': headerActions } as CSSProperties}
+          >
+            {renderSlot('sidebar.workspaces.header.action', { busy: shortcutState.directoryBusy, addWorkspace })}
+          </div>
+        )}
         {/* Add flow + its error dialog (same package — direct composition). */}
         <WorkspacePickFlow
           t={t}
@@ -2245,6 +2261,7 @@ export function WorkspaceBrowser({
           useDirectoryFlow={useDirectoryFlow}
           renderDirectoryFlow={owner => renderSlot('sidebar.workspaces.directoryFlow', owner)}
           addOnly
+          ref={pickFlow}
           onBusyChange={setDirectoryBusy}
           side="right"
           onPick={(workspaceId) => {

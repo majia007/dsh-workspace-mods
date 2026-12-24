@@ -453,7 +453,7 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
     displayTitle: string
     cwd?: string
     parentId?: SessionId
-    origin?: 'subagent'
+    origin?: 'subagent' | 'side'
     formatStatus?: 'current' | 'migration-required'
     running: boolean
     readonly retainedBy: Readonly<Partial<Record<string, number>>>
@@ -1108,6 +1108,7 @@ declare module '@deepseek-ai/dsh-client-ui-primitives' {
     closeOnPointerLeave?: boolean
     dense?: boolean
     compact?: boolean
+    maxVisibleRows?: number | undefined
     selection?: 'check' | 'fill'
     anchorRef?: RefObject<HTMLElement | null> | undefined
     anchorPoint?: { readonly x: number; readonly y: number } | undefined

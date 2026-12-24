@@ -128,7 +128,7 @@
 }
 
 .sessionRow .title {
-  margin: 0 6px 0 var(--dsh-sidebar-label-gap);
+  margin: 0 12px 0 var(--dsh-sidebar-label-gap);
 }
 
 .slot {
@@ -276,7 +276,12 @@
   flex: none;
   display: none;
   align-items: center;
-  gap: 13px;
+  gap: 12px;
+}
+
+/* Keep 14px between the Session title and the first glyph, including its slot inset. */
+.sessionRow .rowActions {
+  margin-left: 1px;
 }
 
 @media (hover: hover) {
@@ -349,12 +354,19 @@
   /* Only update timestamps disappear; pending-interaction labels remain visible. */
   .sessionRow .timestamp,
   .sessionRow:has(.pinnedAction) .pinIndicator,
-  .sessionRow .rowQuickActions > :global([data-slot]) > :not(.pinnedAction),
   .projectRow[aria-expanded='false'] .rowActions {
     display: none;
   }
 
+  /* 无 hover 时行快捷动作里只有置顶按钮保留在「更多」旁边；条目的直接回退与
+     renderer 的 item 包装同样按变量决定显隐。 */
+  .sessionRow .rowQuickActions > :global([data-slot]) > *,
+  .sessionRow .rowQuickActions > :global([data-slot]) > :global([data-slot-item]) > * {
+    display: var(--workspace-touch-action-display, none);
+  }
+
   .sessionRow .pinnedAction {
+    --workspace-touch-action-display: inline-flex;
     /* Keep More aligned across rows. Tab order remains More, then Unpin. */
     order: -1;
   }
@@ -466,6 +478,11 @@
   background: transparent;
   cursor: pointer;
   color: var(--dsw-alias-label-tertiary);
+}
+
+.iconButton > svg {
+  width: 14px;
+  height: 14px;
 }
 
 /* Keep the focus ring on its original compact outline. */

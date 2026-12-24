@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { ACTIVITY_PROJECTION_KEY, abortOf, runningJobCount } from '../src/activity.ts'
 import { abortFromTurnEnd, activityProjectionDefinition, foldActivity, parseActivity } from '../src/host/activity.ts'
 import {
-  deriveGroups, dropEmptyProjectGroups, frozenRankLookup, newestGroupRecency,
+  currentRowSessionId, deriveFlat, deriveGroups, dropEmptyProjectGroups, frozenRankLookup, newestGroupRecency,
   orderByRecency, orderGroupsByRecency, sessionAbortOf, sessionUpdatedAt, snapshotRecencyRanks,
 } from '../src/client/tree.ts'
 
@@ -170,6 +170,45 @@ test('工作组认领、组间合排、空项目过滤与未分组隔离', () =>
     { key: 'w2', sessionIds: [] },
   ]
   assert.deepEqual(dropEmptyProjectGroups(projectGroups, id => id === 'kept').map(g => g.key), ['w1'])
+})
+
+test('侧栏行派生：side 会话隐藏、主视图落到父行、行目录跟随工作目录投影', () => {
+  // 主视图是子代理或 side 会话时高亮其父行；缺父时停在会话自身。
+  assert.equal(
+    currentRowSessionId(list([row('p'), row('c', { origin: 'subagent', parentId: 'p', retainedBy: { mainView: 1 } })])),
+    'p',
+  )
+  assert.equal(
+    currentRowSessionId(list([row('p'), row('s', { origin: 'side', parentId: 'p', retainedBy: { mainView: 1 } })])),
+    'p',
+  )
+  assert.equal(
+    currentRowSessionId(list([row('c', { origin: 'subagent', parentId: 'missing', retainedBy: { mainView: 1 } })])),
+    'c',
+  )
+
+  // side 会话与子代理会话都不进组行；行目录取工作目录投影，没有投影时回退会话头 cwd。
+  const groups = deriveGroups(
+    list([
+      row('p', { cwd: 'D:/orig', projectionValues: { workingDirectory: 'D:/checkout' } }),
+      row('s', { origin: 'side', parentId: 'p' }),
+    ]),
+    [workspace('w1', ['p', 's'])],
+    { pinnedSessionIds: [], archivedSessionIds: [], archivedFilter: 'default' },
+    new Map(),
+    { expandedGroups: ['w1'] },
+  )
+  assert.deepEqual(groups[0].sessions.map(session => session.id), ['p'])
+  assert.equal(groups[0].sessions[0].cwd, 'D:/checkout')
+  assert.equal(
+    deriveFlat(
+      list([row('p', { cwd: 'D:/orig' })]),
+      ['p'],
+      { pinnedSessionIds: [], archivedSessionIds: [], archivedFilter: 'default' },
+      new Map(),
+    )[0].cwd,
+    'D:/orig',
+  )
 })
 
 test('已读异常中止：回合号不小于故障回合时清除红点，新回合故障重新亮起', () => {

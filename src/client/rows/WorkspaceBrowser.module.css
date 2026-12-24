@@ -177,6 +177,59 @@
   transition-delay: 0s, 0s, 0s, 180ms;
 }
 
+/* 上游 0.3.0+ 的 sidebar.workspaces.header.action 槽位：有注册项才渲染的独立动作簇，
+   位于标题栏动作簇之后；按钮外观对齐标题栏自己的 28px 按钮，搜索展开时一起收起。 */
+.headerActionList {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(var(--workspace-header-action-count, 1) * 32px - 4px);
+  opacity: 1;
+  overflow: hidden;
+  visibility: visible;
+  transition:
+    max-width 180ms var(--ds-ease-in-out),
+    opacity 120ms var(--ds-ease-in-out),
+    transform 180ms var(--ds-ease-in-out),
+    visibility 0s linear;
+}
+
+.headerActionList button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.headerActionList button:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .headerActionList button:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.headerActionListHidden {
+  max-width: 0;
+  opacity: 0;
+  transform: translateX(4px);
+  visibility: hidden;
+  pointer-events: none;
+  transition-delay: 0s, 0s, 0s, 180ms;
+}
+
 /* Inline search always fills the room between the title and trailing actions;
    it grows farther right when the action cluster collapses. */
 .search {
@@ -649,7 +702,8 @@
   .search,
   .sectionLabel,
   .searchInput,
-  .headerActions {
+  .headerActions,
+  .headerActionList {
     transition: none;
   }
 }

@@ -92,6 +92,23 @@ export interface DirectoryFlowOwnerProps {
   onError: (message: string) => void
 }
 
+/**
+ * 侧栏浏览区标题栏动作的所有者共享：另一个包往膜头加一种添加工作区的方式，
+ * 动作自己取得目录后经 `addWorkspace` 走与目录选择流程相同的接纳路径。
+ */
+export interface WorkspaceHeaderActionOwnerProps {
+  /** 目录选择流程打开或正在接纳目录；动作据此禁用自身控件。 */
+  busy: boolean
+  /**
+   * 用动作自己取得的目录（宿主绝对路径）添加工作区：创建工作区（已存在则复用）并
+   * 打开其新会话。目录被 Host 拒绝或当前已有另一交互时返回 false，不抛错。
+   */
+  addWorkspace: (path: string) => Promise<boolean>
+}
+
+/** 拖拽 Session 行时 dataTransfer 携带的会话 id；拖到右侧栏等投放目标据此打开会话。 */
+export type SessionDragType = 'application/x-dsh-session'
+
 /** Owner share of one Session row action occurrence: the row the action belongs to. */
 export interface SessionRowOwnerProps {
   /** Session the row shows. */
@@ -143,6 +160,15 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     'conversation.hero.workspace.directoryFlow': { kind: 'single'; scope: 'root'; owner: DirectoryFlowOwnerProps }
     /** Directory-flow hole under the sidebar browsing region (declared by the WorkspaceBrowser entry). */
     'sidebar.workspaces.directoryFlow': { kind: 'single'; scope: 'root'; owner: DirectoryFlowOwnerProps }
+    /**
+     * 侧栏浏览区标题栏的动作列表（0.3.0-rc.3+ 宿主声明）：位于标题栏动作簇之后，
+     * 仅宽态且未展开搜索时渲染；没有注册项时标题栏布局与不存在的列表时相同。
+     */
+    'sidebar.workspaces.header.action': { kind: 'list'; scope: 'root'; owner: WorkspaceHeaderActionOwnerProps }
+    /** Directory-flow hole under every `workspace.picker` Factory occurrence. */
+    'workspace.picker.directoryFlow': { kind: 'single'; scope: 'root'; owner: DirectoryFlowOwnerProps }
+    /** Directory-flow hole under the Edit workspace dialog. */
+    'workspace.dialogs.directoryFlow': { kind: 'single'; scope: 'root'; owner: DirectoryFlowOwnerProps }
     /**
      * Leading decoration of one Session row, in the 16px cell before the title
      * that the row's own state dot otherwise occupies. A higher-priority state
@@ -223,6 +249,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 export type DirectoryFlowSlotName =
   | 'conversation.hero.workspace.directoryFlow'
   | 'sidebar.workspaces.directoryFlow'
+  | 'workspace.picker.directoryFlow'
+  | 'workspace.dialogs.directoryFlow'
 
 /**
  * Directory-picking share both trigger surfaces consume. Occupancy rides the
@@ -250,6 +278,8 @@ export type WorkspaceBrowserInjected = {
   /** Dismiss the settled Workspace dialog. */
   settleWorkspaceAction: () => void
   hooks: DirectoryPickingInjected['hooks'] & {
+    /** 标题栏动作列表的占用数（0.3.0-rc.3+）；没有注册项时为 0。 */
+    headerActionCount: HostObservable<number>
     workspaceActionRequest: HostObservable<WorkspaceActionRequest | null>
     /**
      * 触发当前菜单弹出层的元素实例 id（0.3.0 起；旧版注入面没有它）。
@@ -524,6 +554,7 @@ export type WorkspaceBrowserProps =
   & PropsRenderFactories
   & PropsRenderSlots<
     | 'sidebar.workspaces.directoryFlow'
+    | 'sidebar.workspaces.header.action'
     | 'sidebar.workspaces.session.row.action'
     | 'sidebar.session.row.trailing'
     | 'sidebar.session.row.leading'

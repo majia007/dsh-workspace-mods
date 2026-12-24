@@ -23,7 +23,7 @@ import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/cli
 import type { StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
 import { abbreviateHomePath } from '../vendor/workspace-path.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import type { WorkspaceBrowserProps } from '../contract/slots.ts'
+import type { SessionDragType, WorkspaceBrowserProps } from '../contract/slots.ts'
 import type { ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import { projectMenuOpen, sessionMenuOpen } from '../menu-open.ts'
 import type { TurnAbort } from '../../activity.ts'
@@ -36,6 +36,9 @@ const DRAG_PREVIEW_PROPERTIES = [
   '--dsh-sidebar-label-gap',
   '--dsh-sidebar-paint-inset',
 ] as const
+
+/** 拖拽会话行时 dataTransfer 携带的会话 id 类型；右侧栏等投放目标按它接收。 */
+const SESSION_DRAG_TYPE: SessionDragType = 'application/x-dsh-session'
 
 /** The standard locale seat, prop-passed from the browser root. */
 type RowTranslate = WorkspaceBrowserProps['t']
@@ -208,7 +211,11 @@ export interface RowDragProps {
   /** Report the hovered half while a compatible drag passes over this row. */
   hover: (half: 'before' | 'after') => void
   drop: (half: 'before' | 'after') => void
-  end: () => void
+  /**
+   * End the drag.
+   * @param claimed - 另一个投放目标已按副本接收该会话；本表丢弃插入标记。
+   */
+  end: (claimed: boolean) => void
 }
 
 /** Drag lifecycle owned by a workspace row; its enclosing group owns hit testing. */
@@ -864,8 +871,8 @@ export function SearchResultItem({
  * (`sidebar.workspaces.session.menu.item` / `sidebar.workspaces.session.row.action`),
  * its leading and trailing decorations, and its hover-card section.
  * @param props.onReveal - scroll this row into view after search navigation, then acknowledge it.
- * @param props.drag - optional row-drag target wiring; blank rows, and rows whose access excludes
- * `workspace/insertSessionBefore`, cannot start a drag.
+ * @param props.drag - optional row-drag target wiring; blank and archived rows cannot start a drag,
+ * and rows whose access excludes `workspace/insertSessionBefore` copy-drag out without reordering.
  * @param props.home - host account home for POSIX hover-path abbreviation.
  * @param props.useSessionAccess - the browser root's Session access Hook; the title double-click
  * renames only while it allows `session/rename`.
@@ -916,12 +923,14 @@ export function SessionNodeItem({
   // 草稿替换更新时间,但宿主待答仍在等用户:待答更急,优先显示。
   const draft = !waiting && draftLabel !== undefined
   const showStatus = primaryStatus.state !== 'idle'
-  // Archived rows hold their in-place grayed slot, so manual reorder cannot
-  // move them. Pinned rows drag within the pinned block: the browser gates
-  // their drop targets to fellow pinned rows.
+  // Archived rows hold their in-place grayed slot, so no drag starts there.
+  // Pinned rows reorder only within the pinned block: the browser gates their
+  // drop targets to fellow pinned rows. Rows whose access excludes reordering
+  // still copy-drag out (other surfaces open the dragged Session).
   const renamable = useSessionAccess(node.id, 'session/rename')
   const reorderable = useSessionAccess(node.id, 'workspace/insertSessionBefore')
-  const draggable = drag !== undefined && reorderable && !row.blank && !row.archived
+  const draggable = !row.blank && !row.archived
+  const reorderDraggable = draggable && drag !== undefined && reorderable
   // 菜单打开态与组行同口径（见 ProjectRow）。
   const menuOpener = useId()
   const openerMenuOpen = useContextMenuOpener?.(opener => opener === menuOpener)
@@ -972,12 +981,15 @@ export function SessionNodeItem({
       onDragStart={!draggable
         ? undefined
         : (e) => {
-          e.dataTransfer.effectAllowed = 'move'
-          e.dataTransfer.setData('text/plain', node.id)
-          drag.start()
+          e.dataTransfer.effectAllowed = reorderDraggable ? 'copyMove' : 'copy'
+          e.dataTransfer.setData(SESSION_DRAG_TYPE, node.id)
+          if (reorderDraggable) {
+            e.dataTransfer.setData('text/plain', node.id)
+            drag?.start()
+          }
           dragPreview.start(e)
         }}
-      onDragEnd={() => { if (dragPreview.clear()) drag?.end() }}
+      onDragEnd={(e) => { if (dragPreview.clear()) drag?.end(e.dataTransfer.dropEffect === 'copy') }}
       onDragOver={drag === undefined
         ? undefined
         : (e) => {

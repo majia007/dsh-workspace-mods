@@ -16,7 +16,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TurnAbort } from '../activity.ts'
 import { ACTIVITY_PROJECTION_KEY, abortOf, lastEventAt, runningJobCount } from '../activity.ts'
 import { assertNever } from './vendor/values.ts'
-import { workspaceTitleOf } from './vendor/workspace-path.ts'
+import { listedWorkingDirectory, workspaceTitleOf } from './vendor/workspace-path.ts'
 
 /** Group key for Sessions outside every Workspace. */
 export const UNGROUPED_KEY = ''
@@ -88,9 +88,22 @@ export function owningGroupKeyWithProfiles(
 export type SessionPendingInteractionStatus = 'approval' | 'plan-review' | 'question'
 type SessionStatuses = SessionStatusSnapshot
 
-function mainSessionId(list: SessionListState): SessionId | undefined {
-  return Object.values(list.byId)
-    .find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
+/**
+ * 主视图对应的浏览器行会话。主视图是子代理或 side 会话时，沿 parentId 取第一个
+ * 既非子代理也非 side 的祖先；缺父或成环时停在最后一个仍满足条件的会话。
+ * @param list - 会话列表快照；`mainView` 保留计数标出正在查看的会话。
+ * @returns 行代表的会话 id，没有主视图保留时 undefined。
+ */
+export function currentRowSessionId(list: SessionListState): SessionId | undefined {
+  let session = Object.values(list.byId).find(row => (row.retainedBy.mainView ?? 0) > 0)
+  const seen = new Set<SessionId>()
+  while ((session?.origin === 'subagent' || session?.origin === 'side') && session.parentId !== undefined && !seen.has(session.id)) {
+    seen.add(session.id)
+    const parent: SessionSummary | undefined = list.byId[session.parentId]
+    if (parent === undefined) break
+    session = parent
+  }
+  return session?.id
 }
 
 /** One top-level session row in a group or the flat list. */
@@ -498,7 +511,7 @@ function sessionVisible(
   archived: ReadonlySet<SessionId>,
   archivedFilter: ArchivedFilter,
 ): boolean {
-  if (session.origin === 'subagent') return false
+  if (session.origin === 'subagent' || session.origin === 'side') return false
   if (session.blank && session.id !== current) return false
   switch (archivedFilter) {
     case 'default':
@@ -610,7 +623,7 @@ function groupByWorkspace(
   ungroupedOrder: readonly string[] | undefined,
   claimed: ReadonlyMap<SessionId, string>,
 ): Group[] {
-  const current = mainSessionId(list)
+  const current = currentRowSessionId(list)
   const groups: Group[] = []
   const accounted = new Set<SessionId>()
   for (const workspace of workspaces) {
@@ -684,6 +697,8 @@ function sessionNode(
   const updatedAt = sessionUpdatedAt(s)
   const completed = unreadCompleted(status?.completionUnread === true, seenCompletions, s.id, updatedAt)
   const runningJobs = runningJobCount(s.projectionValues?.[ACTIVITY_PROJECTION_KEY])
+  // 行上显示会话实际工作的目录（进入工作树后跟着变）；分组仍按工作区归属。
+  const root = listedWorkingDirectory(list, s.id)
   return {
     id: s.id,
     title: sessionTitle(s),
@@ -695,7 +710,7 @@ function sessionNode(
     pinned: !archived.has(s.id) && pinned.has(s.id),
     archived: archived.has(s.id),
     updatedAt,
-    ...(s.cwd === undefined || s.cwd === '' ? {} : { cwd: s.cwd }),
+    ...(root === undefined || root === '' ? {} : { cwd: root }),
     ...(pendingInteraction === undefined ? {} : { pendingInteraction }),
     ...(abort === undefined ? {} : { abort }),
   }
@@ -767,7 +782,7 @@ export function deriveGroups(
   const archived = new Set(rowState.archivedSessionIds)
   const pinned = new Set(rowState.pinnedSessionIds)
   const expandedGroups = new Set(view.expandedGroups)
-  const current = mainSessionId(list)
+  const current = currentRowSessionId(list)
   // 会话 → 工作组（第一份声明胜出：同一会话不该被两份配置同时认领）。
   const claimed = new Map<SessionId, string>()
   for (const profile of profiles) {
@@ -877,7 +892,7 @@ export function visibleSessionIds(
   archivedFilter: ArchivedFilter,
 ): SessionId[] {
   const archived = new Set(archivedSessionIds)
-  const current = mainSessionId(list)
+  const current = currentRowSessionId(list)
   return list.ids.filter((id) => {
     const s = list.byId[id]
     return s !== undefined && sessionVisible(s, current, archived, archivedFilter)
@@ -901,7 +916,7 @@ export function deriveFlat(
 ): SessionNode[] {
   const archived = new Set(rowState.archivedSessionIds)
   const pinned = new Set(rowState.pinnedSessionIds)
-  const current = mainSessionId(list)
+  const current = currentRowSessionId(list)
   const members = sessionIds.flatMap((id) => {
     const session = list.byId[id]
     return session !== undefined && sessionVisible(session, current, archived, rowState.archivedFilter)
@@ -945,7 +960,7 @@ export function deriveSearchResults(
   const q = query.trim().toLowerCase()
   if (q === '') return { items: [], hasMore: false }
   const archived = new Set(archivedSessionIds)
-  const current = mainSessionId(list)
+  const current = currentRowSessionId(list)
 
   const workspaceBySession = new Map<SessionId, string>()
   for (const workspace of workspaces) {
