@@ -219,7 +219,7 @@ dsh plugin --profile <profile> add @jia-tools/dsh-workspace-mods
 pnpm install
 pnpm build        # tsc → tsdown，输出 lib/
 pnpm run typecheck
-pnpm test         # 默认门禁层：scripts/harness.mjs + 产物/装配/vendored 三道门禁（先 pnpm build）
+pnpm test         # 默认层（门禁 + 核心快测）：scripts/harness.mjs + 产物/装配/vendored 三道门禁 + 六份核心快测（门禁读 lib/，先 pnpm build）
 pnpm run test:all # 全量测试；模块测试另有 test:sidebar / test:workgroups / test:archive / test:session-tools / test:subagent / test:config，改哪个模块跑哪个
 ```
 

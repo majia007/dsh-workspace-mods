@@ -487,6 +487,6 @@ interface SubagentOptions {
 ## 验证
 
 - 单测（直读 `src`，无需先 build）：`tests/subagent-config.test.mjs`（归一化/校验/身份模板/登记/选项与 `AGENTS.md` 闸门过滤）、`tests/subagent-create.test.mjs`（参数/覆盖/预检/档位/回滚）、`tests/host-apply.test.mjs`（`AGENTS.md` 闸门注册/撤销/恢复重挂与工具 schema 门禁）、`tests/session-read.test.mjs`（读取/等待/截断）、`tests/config-page-model.test.mjs`（多页签草稿状态机与模型路由联动）。
-- 构建与门禁：`pnpm build` → `pnpm run typecheck` → `pnpm test`（默认门禁层，含 `scripts/harness.mjs`；本模块测试跑 `pnpm run test:subagent`，全量跑 `pnpm run test:all`）。
+- 构建与门禁：`pnpm build` → `pnpm run typecheck` → `pnpm test`（默认层：门禁 + 核心快测，含 `scripts/harness.mjs`；本模块测试跑 `pnpm run test:subagent`，全量跑 `pnpm run test:all`）。
 - scc 侧回归（提供方）：`tests/profiles-service.test.mjs`、`tests/routes.test.mjs`、
   `tests/baseline-runtime.test.mjs`、`tests/max-tokens-continue.test.mjs`（以 scc 仓库为准）。

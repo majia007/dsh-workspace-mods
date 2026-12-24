@@ -251,7 +251,7 @@
   - `tests/profile-runtime.test.mjs`：运行时绑定、可写根、冲突解绑与对外服务；
   - `tests/config-page-model.test.mjs`：版本守卫、脏判定、多页签草稿状态机（保存/还原/重新读取/快照跟随）与模型路由联动；
   - `tests/profiles-quiet-refresh.test.mjs`：后台重读与并发保存回包乱序时只合入本次配置段。
-- 产物与离线激活：`pnpm build && pnpm test`（默认门禁层；本模块测试跑 `pnpm run test:config`）；`tests/client-artifact.test.mjs` 与 `scripts/harness.mjs` 守 loader factory、5 外部模块表、样式表注入与有/无 `layout` 装配。
+- 产物与离线激活：`pnpm build && pnpm test`（默认层：门禁 + 核心快测；本模块测试跑 `pnpm run test:config`）；`tests/client-artifact.test.mjs` 与 `scripts/harness.mjs` 守 loader factory、5 外部模块表、样式表注入与有/无 `layout` 装配。
 - 真机（由用户执行，**以下均为待真机核对，未实测**）：
   1. 侧栏全局面板列表出现「工作台配置」入口；点击后主区域打开配置页（页头 + 页签行 + 卡片流 +
      页脚），关闭钮可用；若宿主没有 layout 服务则页头无关闭钮、入口仍可切换。
