@@ -181,7 +181,7 @@
    位于标题栏动作簇之后；按钮外观对齐标题栏自己的 28px 按钮，搜索展开时一起收起。 */
 .headerActionList {
   flex: none;
-  display: flex;
+  display: none;
   align-items: center;
   gap: 4px;
   max-width: calc(var(--workspace-header-action-count, 1) * 32px - 4px);
@@ -193,6 +193,21 @@
     opacity 120ms var(--ds-ease-in-out),
     transform 180ms var(--ds-ease-in-out),
     visibility 0s linear;
+}
+
+/* 槽位注册了条目但运行时渲染为空时列表不占位（不占标题栏 gap）；有内容才显示。 */
+.headerActionList:has(:global([data-slot-item]):not(:empty)) {
+  display: flex;
+}
+
+/* 有动作显示时，窄标题栏优先压缩标题（省略号）并保住搜索槽的最小宽度。 */
+.sectionLabel:has(~ .headerActionList :global([data-slot-item]):not(:empty)) {
+  flex-shrink: 1;
+  text-overflow: ellipsis;
+}
+
+.searchSlot:has(~ .headerActionList :global([data-slot-item]):not(:empty)) {
+  min-width: 28px;
 }
 
 .headerActionList button {

@@ -1374,8 +1374,12 @@ export function WorkspaceBrowser({
   const workspaceKey = storedWorkspaces.map(workspace => workspace.workspaceId).join('|')
   const sessionCount = list.ids.length
   useEffect(() => { ensureProfilesLoaded(true) }, [workspaceKey, sessionCount])
-  /** 主视图会话（`retainedBy.mainView`；子代理/side 会话落到其父行）：空白会话只有它是主视图时才画行。 */
-  const mainSessionId = currentRowSessionId(list)
+  /**
+   * 主视图会话（`retainedBy.mainView` 的原始 id）：已读确认、空白会话与在途认领推断都按
+   * 「真正打开的那个会话」算；行高亮在树/列表内部用 `currentRowSessionId`（子代理/side 落到父行）。
+   */
+  const mainSessionId = Object.values(list.byId)
+    .find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
   /** 在途认领由快照统一回收，浏览区只订阅。 */
   const claimedSessions = useProfileClaims()
   /** 正在创建、还没有会话 id 的那次工作组新建；创建期间只能按当前空白会话推断。 */
@@ -1624,14 +1628,14 @@ export function WorkspaceBrowser({
       currentBlank !== undefined && flatMemberIds.includes(currentBlank) ? currentBlank : undefined,
     )
   }, [currentBlank, flatMemberIds, list.byId, orderBy, orderState, rankOf, sessionOrderByAccount])
-  // 「最近更新」排序键是否算数：与工作区组同一口径——被归档过滤隐藏的会话、子代理会话、
+  // 「最近更新」排序键是否算数：与工作区组同一口径——被归档过滤隐藏的会话、子代理与 side 会话、
   // 非当前主视图的空白会话都不抬高所在组的名次。工作组组间顺序也用它，否则一个只绑了
   // 归档会话的工作组会凭看不见的时间排到最前。
   const ranksForRecency = useMemo(() => {
     const archived = new Set<SessionId>(archivedSessionIds)
     return (id: SessionId): boolean => {
       const session = list.byId[id]
-      if (session === undefined || session.origin === 'subagent') return false
+      if (session === undefined || session.origin === 'subagent' || session.origin === 'side') return false
       if (session.blank && session.id !== mainSessionId) return false
       switch (archivedFilter) {
         case 'only': return archived.has(id)
