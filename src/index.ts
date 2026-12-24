@@ -198,74 +198,76 @@ export function apply(ctx: Context): void {
     runtime.refresh(session)
   }
 
-  // 会话工具：跨会话召回（只读）与跨工作区/工作组创建。`tools` 是基础组合的必需
-  // 服务，但精简组合与单测假 ctx 可能没有；缺失时跳过注册，其余功能照常。
-  const tools = ctx.get('tools') as { register?: (definition: unknown) => () => void } | undefined
-  if (typeof tools?.register === 'function') {
-    const host = { get: (name: string) => ctx.get(name) }
-    // 创建类三工具共用一节目录 guidance（预设/档位/具名配置只注入一次、预设缓存一份）：
-    // 同一对象注入三个工厂，宿主对同名 section 只渲染一节，正文按在场工具分支拼行。
-    const sessionCatalogGuidance = createSessionCatalogGuidance({
-      get: (name: string) => ctx.get(name),
-      subagents: () => runtime.state().subagents,
-    })
-    // 限流配置每次判定现取：表单保存后下一次发送立即按新值计算，重载清零。
-    const limiter = createSendLimiter(() => runtime.state().messaging)
-    const disposers = [
-      tools.register(createRecallTool(host)),
-      tools.register(createSessionListTool(host)),
-      tools.register(createSessionStatusTool(host)),
-      tools.register(createSessionSendTool({
-        ...host,
-        checkLimit: (from, to) => limiter.check(from, to),
-      })),
-      tools.register(createSessionWorktreeTool(worktreeHost)),
-      tools.register(createSessionCreateTool({
-        ...host,
-        sessionCatalogGuidance,
-        workgroups: {
-          state: () => runtime.state(),
-          bind: (sessionId, profileId, mainDir) => runtime.bind(sessionId, profileId, mainDir, { strictMainDir: true }),
-        },
-        worktree: (sessionId, request, signal) => worktreeIntoMany(worktreeHost, sessionId, {
-          sources: request.source === undefined ? [] : [request.source],
-          name: request.name,
-        }, { signal }),
-      })),
-      tools.register(createSubagentCreateTool({
-        get: (name) => ctx.get(name),
-        sessionCatalogGuidance,
+  // 会话工具：跨会话召回（只读）与跨工作区/工作组创建。`tools` 不写进静态 inject（精简组合
+  // 与单测假 ctx 可能没有），经子 fiber 等它出现再注册；服务未到时其余功能照常。
+  ctx.inject(['tools'], (sctx: Context) => {
+    const tools = sctx.get('tools') as { register?: (definition: unknown) => () => void } | undefined
+    if (typeof tools?.register === 'function') {
+      const host = { get: (name: string) => ctx.get(name) }
+      // 创建类三工具共用一节目录 guidance（预设/档位/具名配置只注入一次、预设缓存一份）：
+      // 同一对象注入三个工厂，宿主对同名 section 只渲染一节，正文按在场工具分支拼行。
+      const sessionCatalogGuidance = createSessionCatalogGuidance({
+        get: (name: string) => ctx.get(name),
         subagents: () => runtime.state().subagents,
-        rememberSession: (sessionId, record) => { runtime.rememberSubagentSession(sessionId, record) },
-        forgetSession: (sessionId) => { runtime.forgetSubagentSession(sessionId) },
-        setSessionName: (sessionId, name) => { runtime.setSubagentSessionName(sessionId, name) },
-      })),
-      tools.register(createSessionReadTool({
-        get: (name) => ctx.get(name),
-        onSessionEvent: listener => ctx.on('session/event', ((...args: never[]) => {
-          listener(args[0] as { id?: unknown } | null | undefined, args[1] as { type?: unknown; data?: unknown } | null | undefined)
-        }) as never) as unknown as () => void,
-        onAgentDisposed: listener => ctx.on('agent/disposed', ((...args: never[]) => {
-          const agent = (args[0] as { agent?: { session?: { id?: unknown } | null } | null } | undefined)?.agent
-          listener(agent ?? null)
-        }) as never) as unknown as () => void,
-        defaults: () => runtime.state().messaging,
-      })),
-      tools.register(createSessionStopTool(host)),
-      tools.register(createSessionUpdateTool({ ...host, sessionCatalogGuidance })),
-    ]
-    ctx.effect(() => () => {
-      for (const dispose of disposers) {
-        try {
-          dispose()
-        } catch (error) {
-          note('session tools 卸载', error)
+      })
+      // 限流配置每次判定现取：表单保存后下一次发送立即按新值计算，重载清零。
+      const limiter = createSendLimiter(() => runtime.state().messaging)
+      const disposers = [
+        tools.register(createRecallTool(host)),
+        tools.register(createSessionListTool(host)),
+        tools.register(createSessionStatusTool(host)),
+        tools.register(createSessionSendTool({
+          ...host,
+          checkLimit: (from, to) => limiter.check(from, to),
+        })),
+        tools.register(createSessionWorktreeTool(worktreeHost)),
+        tools.register(createSessionCreateTool({
+          ...host,
+          sessionCatalogGuidance,
+          workgroups: {
+            state: () => runtime.state(),
+            bind: (sessionId, profileId, mainDir) => runtime.bind(sessionId, profileId, mainDir, { strictMainDir: true }),
+          },
+          worktree: (sessionId, request, signal) => worktreeIntoMany(worktreeHost, sessionId, {
+            sources: request.source === undefined ? [] : [request.source],
+            name: request.name,
+          }, { signal }),
+        })),
+        tools.register(createSubagentCreateTool({
+          get: (name) => ctx.get(name),
+          sessionCatalogGuidance,
+          subagents: () => runtime.state().subagents,
+          rememberSession: (sessionId, record) => { runtime.rememberSubagentSession(sessionId, record) },
+          forgetSession: (sessionId) => { runtime.forgetSubagentSession(sessionId) },
+          setSessionName: (sessionId, name) => { runtime.setSubagentSessionName(sessionId, name) },
+        })),
+        tools.register(createSessionReadTool({
+          get: (name) => ctx.get(name),
+          onSessionEvent: listener => ctx.on('session/event', ((...args: never[]) => {
+            listener(args[0] as { id?: unknown } | null | undefined, args[1] as { type?: unknown; data?: unknown } | null | undefined)
+          }) as never) as unknown as () => void,
+          onAgentDisposed: listener => ctx.on('agent/disposed', ((...args: never[]) => {
+            const agent = (args[0] as { agent?: { session?: { id?: unknown } | null } | null } | undefined)?.agent
+            listener(agent ?? null)
+          }) as never) as unknown as () => void,
+          defaults: () => runtime.state().messaging,
+        })),
+        tools.register(createSessionStopTool(host)),
+        tools.register(createSessionUpdateTool({ ...host, sessionCatalogGuidance })),
+      ]
+      sctx.effect(() => () => {
+        for (const dispose of disposers) {
+          try {
+            dispose()
+          } catch (error) {
+            note('session tools 卸载', error)
+          }
         }
-      }
-    }, 'workspace-mods: session tools')
-  } else {
-    note('tools', new Error('服务缺失，session_recall / session_list / session_status / session_send / session_worktree / session_create / session_spawn / session_read / session_stop / session_update 不注册'))
-  }
+      }, 'workspace-mods: session tools')
+    } else {
+      note('tools', new Error('服务缺失，session_recall / session_list / session_status / session_send / session_worktree / session_create / session_spawn / session_read / session_stop / session_update 不注册'))
+    }
+  })
 
   // `@` 补全：宿主的 fileReferences 只索引会话工作目录，组里其余目录由本插件并入它的
   // list 结果。服务由 `file-reference-local` 提供（精简组合里可能没有），等它出现再装；

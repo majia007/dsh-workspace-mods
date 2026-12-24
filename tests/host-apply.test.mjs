@@ -1,6 +1,7 @@
 // Host 装配冒烟：apply 挂载/卸载不抛、全部已注册工具过宿主 output schema 门禁、
 // DSH 0.4 workspaceRegistry.environments.mainDirectory（带 this 绑定）工作区解析、
-// 以及子代理 AGENTS.md pre-step 闸门的注册/过滤/卸载/恢复重挂。
+// 以及子代理 AGENTS.md pre-step 闸门的注册/过滤/卸载/恢复重挂、`tools` 服务晚到经
+// `ctx.inject` 等待后注册。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -113,6 +114,57 @@ test('apply 挂载/卸载干净：全部工具通过 output schema 门禁，无�
     } finally {
       console.warn = warn
       for (const dispose of minimal.effects) dispose()
+    }
+  })
+})
+
+test('tools 服务晚到：apply 先等它出现再注册会话工具，卸载清理干净', async () => {
+  await withHome(() => ({
+    version: 4,
+    profiles: [],
+    sessions: {},
+  }), async () => {
+    const deferrals = []
+    const ctx = makeContext({ tools: undefined })
+    ctx.inject = (names, callback) => {
+      deferrals.push({ names, callback })
+      return () => {}
+    }
+    const warn = console.warn
+    console.warn = () => {}
+    try {
+      apply(ctx)
+      assert.equal(ctx.tools.size, 0, 'tools 未就绪时不注册会话工具')
+      const pending = deferrals.find(entry => entry.names.includes('tools'))
+      assert.ok(pending, '应通过 ctx.inject 等待 tools 服务')
+
+      const toolRegistry = {
+        register(definition) {
+          assertHostOutputSchema(definition.output?.schema, definition.name ?? 'tool')
+          ctx.tools.set(definition.name, definition)
+          return () => ctx.tools.delete(definition.name)
+        },
+      }
+      const originalGet = ctx.get
+      ctx.get = name => name === 'tools' ? toolRegistry : originalGet(name)
+      pending.callback(ctx)
+      assert.deepEqual([...ctx.tools.keys()].sort(), [
+        'session_create',
+        'session_list',
+        'session_read',
+        'session_recall',
+        'session_send',
+        'session_spawn',
+        'session_status',
+        'session_stop',
+        'session_update',
+        'session_worktree',
+      ])
+
+      for (const dispose of ctx.effects) dispose()
+      assert.equal(ctx.tools.size, 0, '卸载后全部已注册工具应注销')
+    } finally {
+      console.warn = warn
     }
   })
 })

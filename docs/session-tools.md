@@ -16,12 +16,14 @@
 
 ## 设计要点
 
-- 会话工具都在 `src/index.ts` 里按**可选服务**注册：`const tools = ctx.get('tools')`，
-  缺失时跳过注册、其余功能照常（`tools` 不写进 `export const inject`，否则单装/精简组合
-  启动即失败）；注册顺序是 `session_recall` → `session_list` → `session_status` →
-  `session_send` → `session_worktree` → `session_create` → `session_spawn` → `session_read` →
-  `session_stop` → `session_update`，注册随插件 fiber 卸载（`tools` 缺失时只记一条列出全部
-  10 个工具名的诊断）。
+- 会话工具都在 `src/index.ts` 里按**可选服务**注册：`ctx.inject(['tools'], sctx => ...)`
+  等 `tools` 服务出现再注册（`tools` 不写进 `export const inject`，否则单装/精简组合
+  启动即失败；也不能在 `apply` 里同步 `ctx.get('tools')`——重启期 `tools` 的 fiber 尚未
+  ACTIVE 时取到 `undefined`，又因不在 inject 里不会重试，见 `../AGENTS.md` 坑库）；注册
+  顺序是 `session_recall` → `session_list` → `session_status` → `session_send` →
+  `session_worktree` → `session_create` → `session_spawn` → `session_read` →
+  `session_stop` → `session_update`，注册随服务/插件卸载（工具注册器缺 `register` 时
+  只记一条列出全部 10 个工具名的诊断）。
 - 工具执行期一律 `ctx.get(name)` 现取服务，缺失给明确错误码；假 ctx 只证明「在期望时机
   调了期望服务」，真实服务形状以 DSH checkout 为准，真机行为以安装后实测为准。
 - `session_recall` / `session_list` / `session_status` / `session_read` 只读、可与其他只读
@@ -41,14 +43,14 @@
 
 ## `src/index.ts` 接线
 
-`src/index.ts` 在 `tools` 服务可用时一次性注册全部会话工具，并装配子代理相关的上下文、闸门与
+`src/index.ts` 在 `tools` 服务出现后经 `ctx.inject(['tools'], ...)` 一次性注册全部会话工具，并装配子代理相关的上下文、闸门与
 登记接线：
 
 - **工具面**：各工具定义分别来自 `src/host/recall/tools.ts`、`src/host/session-list.ts`、
   `src/host/session-status.ts`、`src/host/session-stop.ts`、`src/host/session-update.ts`、
   `src/host/session-send.ts`、`src/host/session-worktree.ts`、`src/host/session-create.ts`、
   `src/host/subagent-create.ts`、`src/host/session-read.ts`；装配层只注入宿主面：
-  `session_send` 的限流器在 `apply` 里创建、配置每次现取 `runtime.state().messaging`；
+  `session_send` 的限流器在 `tools` 注入回调里创建、配置每次现取 `runtime.state().messaging`；
   `session_worktree` 与 `session_create` 共用 `host/worktree.ts` 的例程；
   `session_spawn` 注入 `runtime.state().subagents` 与 `rememberSession` /
   `forgetSession` / `setSessionName` 三个登记回调；`session_read` 注入 `onSessionEvent`
