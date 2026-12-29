@@ -469,6 +469,22 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
   }
   export type SessionListPhase = 'pending' | 'ready'
   export interface SessionSearchResultItem { sessionId: SessionId; snippet: string }
+  export type SessionSearchArchived = 'exclude' | 'include' | 'only'
+  export interface SessionSearchStreamRequest {
+    readonly query: string
+    readonly archived?: SessionSearchArchived
+    readonly expanded?: boolean
+    readonly seen?: readonly SessionId[]
+    readonly continuation?: boolean
+  }
+  export type SessionSearchFrame =
+    | { readonly type: 'matches'; readonly items: readonly SessionSearchResultItem[] }
+    | {
+      readonly type: 'done'
+      readonly hasMore: boolean
+      readonly available: boolean
+      readonly complete: boolean
+    }
   export interface SessionProjectionSnapshot {
     readonly values: Readonly<Partial<SessionProjectionViewValues>>
     readonly state: 'idle' | 'loading' | 'ready' | 'migration-required' | 'error'
@@ -530,7 +546,7 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
     subagentAddress(id: SessionId): SubagentAddress | undefined
     refreshProjections(sessionId: SessionId): Promise<void>
     refresh(): Promise<void>
-    search(query: string, signal: AbortSignal): Promise<RemoteResult<{ items: SessionSearchResultItem[]; hasMore: boolean }>>
+    searchStream(request: SessionSearchStreamRequest, signal: AbortSignal): AsyncIterable<SessionSearchFrame>
     fork(opts: {
       sessionId: SessionId
       atSeq?: number

@@ -2061,23 +2061,50 @@ export function WorkspaceBrowser({
       hasMore: false,
     })
     const timer = window.setTimeout(() => {
-      searchSessions(normalizedQuery, controller.signal).then((result) => {
-        if (controller.signal.aborted) return
-        setRemoteSearch({
-          query: normalizedQuery,
-          status: 'ready',
-          items: result.items,
-          hasMore: result.hasMore,
-        })
-      }).catch(() => {
-        if (controller.signal.aborted) return
-        setRemoteSearch({
-          query: normalizedQuery,
-          status: 'error',
-          items: [],
-          hasMore: false,
-        })
-      })
+      void (async () => {
+        const items: SessionSearchResultItem[] = []
+        let finished = false
+        try {
+          // DSH 0.4.0-alpha.2+ streams search hits; `archived: 'include'` preserves the
+          // previous unary `session/search` behavior of returning archived matches too.
+          for await (const frame of searchSessions({ query: normalizedQuery, archived: 'include' }, controller.signal)) {
+            if (controller.signal.aborted) return
+            if (frame.type === 'matches') {
+              items.push(...frame.items)
+              setRemoteSearch({
+                query: normalizedQuery,
+                status: 'loading',
+                items: [...items],
+                hasMore: false,
+              })
+            } else {
+              finished = true
+              setRemoteSearch({
+                query: normalizedQuery,
+                status: 'ready',
+                items: [...items],
+                hasMore: frame.hasMore,
+              })
+            }
+          }
+          if (!controller.signal.aborted && !finished) {
+            setRemoteSearch({
+              query: normalizedQuery,
+              status: 'ready',
+              items: [...items],
+              hasMore: false,
+            })
+          }
+        } catch {
+          if (controller.signal.aborted) return
+          setRemoteSearch({
+            query: normalizedQuery,
+            status: 'error',
+            items: [],
+            hasMore: false,
+          })
+        }
+      })()
     }, SEARCH_DEBOUNCE_MS)
     return () => {
       window.clearTimeout(timer)

@@ -180,7 +180,7 @@
 - 标题栏动作槽位 `sidebar.workspaces.header.action`（0.3.0-rc.3+）：契约补槽位与 `headerActionCount`，`WorkspaceBrowser` 按占用数渲染 `.headerActionList`（无注册项不占位、rail 不渲染、搜索展开时收起）；`WorkspacePickFlow` 增 `WorkspacePickFlowHandle.adopt`（外部目录走同一创建/错误弹窗，冲突与失败返回 false）、`errorRetryable`（外部传入目录失败不提供「重新选择」）与 `menuIsEmpty` 修正；旧宿主没有 `useHeaderActionCount` 钩子时按 `typeof` 兜底。`dsh.client.inject` 补 `@deepseek-ai/dsh-client-ui-session-status`。
 - 上游 `ui-workspace` 自身新增的编辑工作区对话框、环境模型与 `workspace.edit` 菜单不复制进 fork（独立 overlay/服务）；0.4 的 rename 请求改由上游接管，fork 的 `WorkspaceDialogs` 只留旧宿主兼容分支。
 - 暂未跟（见 `upstream.json` backlog）：选择器搜索（需 vendor `TextSearchIndex`，含 `fuzzysort`）、共享 `MarqueeText`/`useHoverMarquee`（0.2.2 宿主无此导出）、useCallback/react-perf lint、delete 弹窗视觉。
-- `engines.dsh` 仍是 `>=0.2.2-rc.1 <0.4.0`：0.4.0-alpha.1 作为预发布在宿主的 `includePrerelease` 判定下通过，0.4.0 正式版发布前需评估放宽。
+- `engines.dsh` 已更新为 `>=0.4.0-rc.1 <0.5.0`（0.4.0-alpha.2 起 `session/search` 单次端点移除并改为 `searchStream`，目标基线对齐 `0.4.0-rc.1`）。
 
 ## 组件锚点
 
