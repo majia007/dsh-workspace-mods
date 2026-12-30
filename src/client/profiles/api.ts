@@ -10,6 +10,7 @@
 import { normalizeDisplay, type DisplayConfig } from '../../display.ts'
 import { normalizeMessaging, type MessagingConfig } from '../../messaging.ts'
 import { normalizeWorktree, type WorktreeConfig } from '../../worktree-config.ts'
+import { normalizeReference, type ReferenceConfig } from '../../reference-config.ts'
 import {
   normalizeSubagentsConfig, normalizeSubagentOptions, type SubagentOptions, type SubagentsConfig,
 } from '../../subagent-config.ts'
@@ -120,6 +121,8 @@ export interface ProfilesSnapshot {
   readonly messaging: MessagingConfig
   /** Git 工作树配置（池目录 / 子仓库递归深度）。 */
   readonly worktree: WorktreeConfig
+  /** `@` 补全匹配目录配置（旧 Host 缺字段时回落空列表）。 */
+  readonly reference: ReferenceConfig
   /** 子代理配置段（旧 Host 缺字段时回落空配置）。 */
   readonly subagents: SubagentsConfig
   /** 子代理页签的选项目录（旧 Host 缺字段时回落不可用选项）。 */
@@ -215,6 +218,7 @@ function toSnapshot(record: Record<string, unknown> | null, status: number): Pro
     display: normalizeDisplay(record.display),
     messaging: normalizeMessaging(record.messaging),
     worktree: normalizeWorktree(record.worktree),
+    reference: normalizeReference(record.reference),
     // 旧 Host（HMR 错位窗口）缺这两段时回落默认值与「不可用」选项，页面显示原因而不是崩掉。
     subagents: normalizeSubagentsConfig(record.subagents),
     subagentOptions: normalizeSubagentOptions(record.subagentOptions),

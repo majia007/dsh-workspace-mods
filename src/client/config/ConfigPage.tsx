@@ -22,13 +22,14 @@ import {
 import {
   DEFAULT_WORKTREE, WORKTREE_DEPTH_MAX, WORKTREE_DEPTH_MIN,
 } from '../../worktree-config.ts'
+import { REFERENCE_DIRECTORIES_MAX } from '../../reference-config.ts'
 import {
   ensureProfilesLoaded, openProfiles, reloadProfiles, runProfileMutation, useProfilesUi,
 } from '../profiles/ui.ts'
 import {
   buildSaveAction, CONFIG_TABS, configDraftsReducer, HOST_OUTDATED_HINT, INITIAL_CONFIG_DRAFT_STATE,
   isHostSnapshotCompatible, isTabDirty,
-  type ConfigTab, type DisplayDraft, type MessagingDraft, type SelectOption,
+  type ConfigTab, type DisplayDraft, type MessagingDraft, type ReferenceDraft, type SelectOption,
   type SubagentsDraft, type TabMessage, type WorktreeDraft,
 } from './page-model.ts'
 import { Card, PanelActions, SelectControl, type PanelProps } from './ConfigControls.tsx'
@@ -44,6 +45,7 @@ export const CONFIG_PAGE_LABEL = '工作台配置'
 const EMPTY_MESSAGES: Record<ConfigTab, TabMessage | null> = {
   display: null,
   messaging: null,
+  reference: null,
   worktree: null,
   subagents: null,
   workgroups: null,
@@ -53,6 +55,7 @@ const EMPTY_MESSAGES: Record<ConfigTab, TabMessage | null> = {
 const EMPTY_SAVING: Record<ConfigTab, boolean> = {
   display: false,
   messaging: false,
+  reference: false,
   worktree: false,
   subagents: false,
   workgroups: false,
@@ -234,6 +237,77 @@ function MessagingPanel({ active, draft, dirty, saving, saveBlocked = false, mes
   )
 }
 
+/* ---------- @ 补全 ---------- */
+
+function ReferencePanel({ active, draft, dirty, saving, saveBlocked = false, message, onChange, onSave, onRestore }: PanelProps<ReferenceDraft>): ReactElement {
+  const updateDirectory = (index: number, value: string): void => {
+    onChange({ ...draft, directories: draft.directories.map((item, itemIndex) => (itemIndex === index ? value : item)) })
+  }
+  const removeDirectory = (index: number): void => {
+    onChange({ ...draft, directories: draft.directories.filter((_, itemIndex) => itemIndex !== index) })
+  }
+  const addDirectory = (): void => {
+    onChange({ ...draft, directories: [...draft.directories, ''] })
+  }
+  return (
+    <div
+      className={css.configPagePanel}
+      role="tabpanel"
+      id="workspace-mods-panel-reference"
+      aria-labelledby="workspace-mods-tab-reference"
+      hidden={!active}
+    >
+      <Card
+        title="@ 匹配目录"
+        description="在会话工作目录与工作组其余目录之外，再给 @ 补全加入这些相对子目录；目录名以 . 开头也能默认命中（不被隐藏规则过滤）。"
+      >
+        {draft.directories.length === 0 && (
+          <p className={css.configPageEmpty}>还没有配置 @ 匹配目录。点「添加目录」新建一个，例如 .agents。</p>
+        )}
+        {draft.directories.map((directory, index) => (
+          <div key={index} className={css.configPageReferenceRow}>
+            <input
+              className={`${css.configPageInput} ${css.configPageInputWide}`}
+              type="text"
+              value={directory}
+              aria-label={`第 ${index + 1} 个 @ 匹配目录`}
+              data-field={`reference.directory.${index}`}
+              placeholder="相对路径，例如 .agents"
+              onChange={event => { updateDirectory(index, event.target.value) }}
+            />
+            <button
+              type="button"
+              className={css.configPageRemoveItem}
+              data-action="remove-reference-directory"
+              data-index={index}
+              aria-label={`删除第 ${index + 1} 个 @ 匹配目录`}
+              onClick={() => { removeDirectory(index) }}
+            >
+              删除
+            </button>
+          </div>
+        ))}
+        <div className={css.configPageListActions}>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={draft.directories.length >= REFERENCE_DIRECTORIES_MAX}
+            onClick={addDirectory}
+          >
+            添加目录
+          </Button>
+        </div>
+        <p className={css.configPageHint}>
+          每条填相对路径（不能是绝对路径或包含 ..），会在每个搜索根——会话当前工作目录与工作组的各条目录——下查找同名子目录并并进 @ 补全；
+          例如填 .agents 时，敲 @ 或裸片段默认就能匹配各根下 .agents 里的文件，不再因为目录用 . 开头而被隐藏。目录内部的隐藏文件仍按原规则（片段以 . 开头才显示）。
+          最多 {REFERENCE_DIRECTORIES_MAX} 个；不配置时行为与之前一致。
+        </p>
+      </Card>
+      <PanelActions dirty={dirty} saving={saving} saveBlocked={saveBlocked} message={message} onSave={onSave} onRestore={onRestore} />
+    </div>
+  )
+}
+
 /* ---------- Git 工作树 ---------- */
 
 function WorktreePanel({ active, draft, dirty, saving, saveBlocked = false, message, onChange, onSave, onRestore }: PanelProps<WorktreeDraft>): ReactElement {
@@ -349,12 +423,13 @@ export function ConfigPage({ closePanel }: { readonly closePanel?: () => void } 
     ? {
         display: isTabDirty('display', drafts, baseline),
         messaging: isTabDirty('messaging', drafts, baseline),
+        reference: isTabDirty('reference', drafts, baseline),
         worktree: isTabDirty('worktree', drafts, baseline),
         subagents: isTabDirty('subagents', drafts, baseline),
         workgroups: isTabDirty('workgroups', drafts, baseline),
       }
-    : { display: false, messaging: false, worktree: false, subagents: false, workgroups: false }
-  const anySaving = savingTabs.display || savingTabs.messaging || savingTabs.worktree || savingTabs.subagents || savingTabs.workgroups
+    : { display: false, messaging: false, reference: false, worktree: false, subagents: false, workgroups: false }
+  const anySaving = savingTabs.display || savingTabs.messaging || savingTabs.reference || savingTabs.worktree || savingTabs.subagents || savingTabs.workgroups
   // 宿主快照版本必须是当前 v4：旧 Host 缺 version 时保存会把新字段静默归一成默认值。
   const hostOutdated = snapshot !== null && !isHostSnapshotCompatible(snapshot)
   const initialError = snapshot === null && ui.error !== null && !ui.loading ? ui.error : null
@@ -380,6 +455,10 @@ export function ConfigPage({ closePanel }: { readonly closePanel?: () => void } 
   function updateMessaging(next: MessagingDraft): void {
     dispatch({ type: 'edit-messaging', draft: next })
     clearMessage('messaging')
+  }
+  function updateReference(next: ReferenceDraft): void {
+    dispatch({ type: 'edit-reference', draft: next })
+    clearMessage('reference')
   }
   function updateWorktree(next: WorktreeDraft): void {
     dispatch({ type: 'edit-worktree', draft: next })
@@ -487,7 +566,7 @@ export function ConfigPage({ closePanel }: { readonly closePanel?: () => void } 
         <div className={css.configPageHeadText}>
           <h1 className={css.configPageTitle}>{CONFIG_PAGE_LABEL}</h1>
           <p className={css.configPageSubtitle}>
-            配置侧栏默认显示与自动折叠、会话间消息与读取默认值、Git 工作树检出池，以及具名子代理的描述信息、上下文提示与模型路由。
+            配置侧栏默认显示与自动折叠、会话间消息与读取默认值、@ 补全匹配目录、Git 工作树检出池，以及具名子代理的描述信息、上下文提示与模型路由。
           </p>
         </div>
         {closePanel !== undefined && (
@@ -550,6 +629,17 @@ export function ConfigPage({ closePanel }: { readonly closePanel?: () => void } 
               onChange={updateMessaging}
               onSave={() => { void saveTab('messaging') }}
               onRestore={() => { restoreTab('messaging') }}
+            />
+            <ReferencePanel
+              active={tab === 'reference'}
+              draft={drafts.reference}
+              dirty={dirtyByTab.reference}
+              saving={savingTabs.reference}
+              saveBlocked={hostOutdated}
+              message={messages.reference}
+              onChange={updateReference}
+              onSave={() => { void saveTab('reference') }}
+              onRestore={() => { restoreTab('reference') }}
             />
             <WorktreePanel
               active={tab === 'worktree'}

@@ -19,6 +19,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   bindSession, insideDirectory, normalizeProfileInput, newProfileId, profileContainsDirectory,
   profileDirectories, profileDirectoryOf, removeProfile, resolveProfile, upsertProfile, type WorkspaceProfile,
@@ -28,6 +29,7 @@ import { renderProfileContext } from './prompt.ts'
 import { normalizeDisplay } from '../display.ts'
 import { normalizeMessaging } from '../messaging.ts'
 import { normalizeWorktree } from '../worktree-config.ts'
+import { validateReferenceInput } from '../reference-config.ts'
 import {
   removeSubagentSession,
   upsertSubagentSession,
@@ -115,12 +117,18 @@ export interface ProfileRuntime {
   /** 该会话的运行时上下文文本（与可写根同一口径）。 */
   contextFor(session: SessionLike): string
   /**
-   * 该会话的 `@` 补全范围：实际工作目录（宿主自己的补全根）与目录集合里其余目录。
+   * 该会话的 `@` 补全范围：实际工作目录（宿主自己的补全根）、目录集合里其余目录，
+   * 以及 `reference.directories` 解析到工作目录 / 各条工作组目录下得到的匹配目录。
    *
-   * 与提示、可写根同一口径：落在工作目录里的目录不返回（宿主那份索引本来就覆盖它），
-   * 未归属工作组时 `roots` 为空——补全范围只由显式绑定决定。
+   * 与提示、可写根同一口径：落在工作目录里的普通目录不返回（宿主那份索引本来就覆盖它），
+   * 未归属工作组时 `roots` 为空；匹配目录不受此限——宿主默认会把隐藏目录从空/裸查询里
+   * 滤掉，配置过的点目录要能默认命中。没有配置匹配目录时不带 `matchRoots`。
    */
-  completionRoots(session: SessionLike): { readonly cwd?: string; readonly roots: readonly string[] }
+  completionRoots(session: SessionLike): {
+    readonly cwd?: string
+    readonly roots: readonly string[]
+    readonly matchRoots?: readonly string[]
+  }
   /** 刷新一个会话的可写根（幂等）。 */
   refresh(session: SessionLike): void
   /** 新会话：刷新可写根（绑定已由面板/客户端写入）。 */
@@ -152,6 +160,8 @@ export interface ProfileRuntime {
   saveMessaging(input: unknown): { ok: true; state: WorkspaceProfileState }
   /** 保存 Git 工作树配置（池目录 / 子仓库递归深度）。 */
   saveWorktree(input: unknown): { ok: true; state: WorkspaceProfileState }
+  /** 保存 `@` 补全匹配目录配置；严格校验，非法不落盘。 */
+  saveReference(input: unknown): { ok: true; state: WorkspaceProfileState } | { ok: false; error: string }
   /** 保存子代理配置（具名子代理列表、描述信息/上下文提示与默认描述信息）；严格校验，非法不落盘。 */
   saveSubagents(input: unknown): { ok: true; state: WorkspaceProfileState } | { ok: false; error: string }
   /** 登记一条子代理会话快照（创建前写盘；落盘失败抛出，调用方据此不启动）。 */
@@ -508,7 +518,25 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
       const profile = resolveFor(session)
       const base = profile === undefined ? [] : effectiveDirsOf(profile, sessionIdOf(session))
       const roots = base.filter(dir => cwd === undefined || !insideDirectory(dir, cwd))
-      return cwd === undefined ? { roots } : { cwd, roots }
+      const configured = store.state.reference?.directories ?? []
+      const matchRoots: string[] = []
+      if (configured.length > 0) {
+        const seen = new Set<string>()
+        for (const dir of cwd === undefined ? base : [cwd, ...base]) {
+          for (const relative of configured) {
+            const resolved = join(dir, relative)
+            const key = keyOf(resolved)
+            if (seen.has(key)) continue
+            seen.add(key)
+            matchRoots.push(resolved)
+          }
+        }
+      }
+      return {
+        ...(cwd === undefined ? {} : { cwd }),
+        roots,
+        ...(matchRoots.length === 0 ? {} : { matchRoots }),
+      }
     },
     refresh,
     attach,
@@ -560,6 +588,12 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
       if (!validated.ok) return { ok: false, error: validated.error }
       const current = currentForWrite()
       return commit({ ...current, subagents: validated.value }, current, 'none')
+    },
+    saveReference(input) {
+      const validated = validateReferenceInput(input)
+      if (!validated.ok) return { ok: false, error: validated.error }
+      const current = currentForWrite()
+      return commit({ ...current, reference: validated.value }, current, 'none')
     },
     rememberSubagentSession(sessionId, record) {
       if (typeof sessionId !== 'string' || sessionId.trim() === '') return

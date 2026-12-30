@@ -214,7 +214,7 @@ test('绑定：写入有效配置，解除或指向未知配置时清除', () =>
   assert.deepEqual(bindSession(base, 's1', 'a', '').sessions, { s1: { profileId: 'a' } })
 })
 
-test('空状态是有效的 v4 状态，并带默认显示、会话间消息、子代理配置与会话登记', () => {
+test('空状态是有效的 v4 状态，并带默认显示、会话间消息、@ 匹配目录、子代理配置与会话登记', () => {
   assert.deepEqual(defaultProfileState(), {
     version: 4,
     profiles: [],
@@ -223,9 +223,20 @@ test('空状态是有效的 v4 状态，并带默认显示、会话间消息、�
     display: { visibleLimit: 5, collapseHours: 0 },
     messaging: { windowSeconds: 60, maxMessages: 30, readMode: 'body', readLimit: 20 },
     worktree: { directory: '.worktrees', depth: 3 },
+    reference: { directories: [] },
     subagents: { identityFallback: 'auto', items: [] },
     subagentSessions: {},
   })
+})
+
+test('@ 匹配目录配置：旧文件缺段补默认，坏项丢弃、合法项去重保留', () => {
+  assert.deepEqual(normalizeProfileState({ profiles: [], sessions: {} }, WIN).reference, { directories: [] })
+  const state = normalizeProfileState({
+    profiles: [],
+    sessions: {},
+    reference: { directories: [' .agents/ ', '.agents', '/abs', '../x', 'docs\\.notes', 7, 'C:/x', ''] },
+  }, WIN)
+  assert.deepEqual(state.reference, { directories: ['.agents', 'docs/.notes'] })
 })
 
 test('worktree 记录：字段不完整的整条丢弃，合法记录原样保留', () => {

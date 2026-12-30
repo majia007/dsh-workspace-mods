@@ -1,7 +1,7 @@
-# 「工作台配置」配置页：侧栏显示、会话与消息、Git 工作树、子代理、工作组
+# 「工作台配置」配置页：侧栏显示、会话与消息、@ 补全、Git 工作树、子代理、工作组
 
 本插件的用户配置统一收在一张**独立全页配置页**「工作台配置」里：侧栏全局面板列表有一个入口，
-主区域打开多页签配置页——**侧栏显示**、**会话与消息**、**Git 工作树**、**子代理**、**工作组**。它取代了旧的
+主区域打开多页签配置页——**侧栏显示**、**会话与消息**、**@ 补全**、**Git 工作树**、**子代理**、**工作组**。它取代了旧的
 「组合包详情页内嵌表单 + 行配置页表单」两处入口（`plugins.bundle.config` / `plugins.row.config`
 与 `ConfigSection` 组件已删除）。
 
@@ -40,6 +40,9 @@
     "directory": ".worktrees", // 检出池目录（相对源仓库根，不能是绝对路径或含 ..）
     "depth": 3                // 子仓库递归层数：0..6，0 = 不自动检出子仓库
   },
+  "reference": {
+    "directories": []        // @ 补全匹配目录（相对搜索根，如 ".agents"，最多 20 条）
+  },
   "subagents": {            // 具名子代理配置（描述信息/上下文提示）+ 默认描述信息（见 subagent-profiles.md）
     "identityFallback": "auto",
     "items": []
@@ -57,14 +60,16 @@
   要回滚旧版本，把 `.migrated` 改回原名即可（新文件需要自行移走）。
 - 读入接受 v1–v4（不按 `version` 分支，缺字段补默认、未知字段丢弃），输出恒为 `version: 4`。
 - 缺字段、坏值、越界由 `src/display.ts` 的 `normalizeDisplay`、`src/messaging.ts` 的
-  `normalizeMessaging`、`src/worktree-config.ts` 的 `normalizeWorktree` 归一：条数夹到 `1..999`、
+  `normalizeMessaging`、`src/worktree-config.ts` 的 `normalizeWorktree`、`src/reference-config.ts` 的
+  `normalizeReference` 归一：条数夹到 `1..999`、
   小时夹到 `0..8760`、窗口夹到 `1..3600`、条数夹到 `1..1000`、`readMode` 非 `full` 一律 `body`、
   `readLimit` 夹到 `1..100`（非数字回落默认 `5 / 0`、`60 / 30`、`body / 20`）；工作树目录非法
-  （绝对路径、`..`、空段）回落 `.worktrees`，深度夹到 `0..6`、坏值回落 3。`subagents` 读入用宽松
+  （绝对路径、`..`、空段）回落 `.worktrees`，深度夹到 `0..6`、坏值回落 3；`reference.directories`
+  逐条按 `normalizeReferenceDirectory` 校验（坏项丢弃、去重、最多 20 条）。`subagents` 读入用宽松
   归一化（坏字段丢弃）；保存时用严格校验（非法值返回 400、不落盘）。
 - Host 与客户端各调一次（同一份 normalize / validate）：客户端提交前校验一次，Host 不信客户端再
   归一或校验一次。
-- 旧文件没有 `display` / `messaging` / `worktree` / `subagents` / `subagentSessions` 时读入补默认值；
+- 旧文件没有 `display` / `messaging` / `worktree` / `reference` / `subagents` / `subagentSessions` 时读入补默认值；
   `removeProfile` 等写操作保留这些配置段（写状态时 `{...state}` 而不是重建对象）。
 
 ### HTTP 路由与快照
@@ -74,15 +79,16 @@
   热更交错窗口可用）；客户端两处路由常量（`src/client/profiles/api.ts`、`src/client/archive/api.ts`）
   只认新路径。
 - 快照字段：`ok`、`version`、`profiles`、`sessions`（会话 → 有效绑定的工作组 id）、`mainDirs`
-  （同一批会话 → 有效主目录）、`worktrees`、`display`、`messaging`、`worktree`、`subagents`、
+  （同一批会话 → 有效主目录）、`worktrees`、`display`、`messaging`、`worktree`、`reference`、`subagents`、
   `subagentOptions`（`presets` / `models` / `profiles` 三类，各自 `available` / `reason` / `items`；
   `profiles.protocolVersion`）、`resolved`。客户端 `toSnapshot` 容忍旧 Host 缺 `version` 与新字段
   （缺省时页面显示不可用/默认，不崩）。
-- `POST` 动作：`save` / `delete` / `bind` / `display` / `messaging` / `worktree-config` / `subagents` /
-  `archive` / `worktree-info` / `worktree`。本文相关的四个配置动作：
+- `POST` 动作：`save` / `delete` / `bind` / `display` / `messaging` / `worktree-config` / `reference` / `subagents` /
+  `archive` / `worktree-info` / `worktree`。本文相关的五个配置动作：
   - `display`：`{ action: 'display', visibleLimit, collapseHours }`；
   - `messaging`：`{ action: 'messaging', windowSeconds, maxMessages, readMode, readLimit }`；
   - `worktree-config`：`{ action: 'worktree-config', directory, depth }`；
+  - `reference`：`{ action: 'reference', directories: string[] }`，严格校验，失败 400 且不写状态；
   - `subagents`：`{ action: 'subagents', subagents: <严格校验后的配置> }`，校验失败 400 且不写状态。
 - 全部动作共用 connection 信任栅栏（`admit` / 回退 `requestRejection`，失败 401/403 由栅栏决定）、
   POST 要求 `application/json`（否则 415）、非法 body 400；配置动作都不改绑定、不触发工作区登记刷新。
@@ -124,7 +130,7 @@
 
 - 每页签持有自己的草稿（数字保持输入框文本，下拉保持原始值；提交时才校验/转换）。基线是最近一份
   宿主快照；脏判定按页签比较归一化后的值（子代理条目去文本首尾空白、下拉值原样、`custom` 之外忽略
-  `descriptionText` / `contextPromptText`），所以「改过又还原」能判回干净。页签圆点、`保存` 与 `还原` 的禁用都看本页签脏判定。
+  `descriptionText` / `contextPromptText`；@ 匹配目录按项去首尾空白比较），所以「改过又还原」能判回干净。页签圆点、`保存` 与 `还原` 的禁用都看本页签脏判定。
 - `保存` 只提交**当前页签**的动作（`display` / `messaging` / `worktree-config` / `subagents`）；提交前
   客户端先校验（`buildSaveAction`），非法输入不发请求、错误写进本页签状态行。保存中该页签两个按钮
   都禁用（保存按钮文字「保存中…」），其余页签互不阻塞。
@@ -176,7 +182,21 @@
 - 提交动作：`{ action: 'messaging', windowSeconds, maxMessages, readMode, readLimit }`；校验四项整数
   区间且 `readMode` 只能 `body`/`full`。
 
-### 3. Git 工作树（`worktree`）
+### 3. @ 补全（`reference`）
+
+- 卡片「@ 匹配目录」：目录列表（每行一个宽输入框，`aria-label="第 N 个 @ 匹配目录"`、
+  `data-field="reference.directory.N"`，右侧「删除」按钮 `data-action="remove-reference-directory"`；
+  底部「添加目录」按钮，最多 20 条）。说明写：每条填相对路径，会在每个搜索根（会话当前工作目录与
+  工作组各条目录）下查找同名子目录并并进 `@` 补全；目录名以 `.` 开头也能默认命中（不被隐藏规则过滤），
+  目录内部的隐藏文件仍按原规则（片段以 `.` 开头才显示）；不配置时行为与之前一致。
+- 校验与归一化：`src/reference-config.ts` 的 `normalizeReferenceDirectory` 去首尾空白、反斜杠转 `/`、
+  去尾 `/` 与开头 `./`；空项、绝对路径、含空段/`.`/`..`、超 200 字符都拒绝，重复项报错。最多 20 条。
+- 提交动作：`{ action: 'reference', directories: [...] }`；客户端先校验（`validateReferenceDraft`），
+  非法不发请求并把错误写进页签状态行；Host 再调 `validateReferenceInput` 严格校验（非法 400、不落盘）。
+- 生效：Host 每次 `@` 补全查询时从 `runtime.state().reference` 现解析匹配目录（cwd + 工作组各条目录
+  下的相对路径，去重、不要求目录已存在），补全范围缓存键包含匹配目录，保存后下一次查询自动换用新索引。
+
+### 4. Git 工作树（`worktree`）
 
 - 卡片「Git 工作树」：检出池目录（`worktree.directory`，`aria-label="检出池目录（相对源仓库根）"`，
   宽输入框 `min(320px,100%)`）；子仓库递归深度（`worktree.depth`，`aria-label="子仓库递归层数"`，
@@ -185,7 +205,7 @@
 - 提交动作：`{ action: 'worktree-config', directory, depth }`；校验目录（`isValidWorktreeDirectory`：
   相对路径、无空段/`.`/`..`）与深度 0–6 整数，提交前用 `normalizeWorktreeDirectory` 归一。
 
-### 4. 子代理（`subagents`）
+### 5. 子代理（`subagents`）
 
 - 卡片「默认描述信息」：`subagents.identityFallback`（`aria-label="默认描述信息"`），选项
   「默认生成描述」（`auto`）/「不生成描述」（`none`）；说明具名子代理的「描述信息」选「跟随默认」时使用这里的设置，上下文提示选「使用描述信息」时注入也按同一设置渲染。
@@ -196,7 +216,7 @@
 - 提交动作：`{ action: 'subagents', subagents }`，配置先由客户端 `validateSubagentsForSave` 校验；
   字段细节、选项维度与降级、`ignored` 回执、闸门与档位联动见 [subagent-profiles.md](subagent-profiles.md)。
 
-### 5. 工作组（`workgroups`）
+### 6. 工作组（`workgroups`）
 
 - 卡片「工作组」：说明目录、别名与绑定都在独立的工作组管理对话框里维护，卡片正文只有一个
   「工作组管理…」按钮（`openProfiles()` 打开现有对话框）。本页签无草稿、无保存/还原，页签不显示
@@ -245,11 +265,12 @@
   - `tests/display.test.mjs`：显示条数、时间折叠、7 种注意力豁免与两种规则叠加；
   - `tests/messaging.test.mjs`：滑动窗口限流的放行/拒绝/逐条过期/方向独立/配置热更新；
   - `tests/worktree-config.test.mjs`：工作树配置默认值、目录归一化与深度夹取；
-  - `tests/profiles.test.mjs`：v4 空状态、旧文件补默认与归一化、子代理段/会话登记；
+  - `tests/profiles.test.mjs`：v4 空状态、旧文件补默认与归一化、@ 匹配目录归一化、子代理段/会话登记；
   - `tests/state-store.test.mjs`：旧 `workspace-sidebar.json` 自动迁移、`.migrated` 改名、损坏保护、
     跨实例跟盘；
-  - `tests/profile-runtime.test.mjs`：运行时绑定、可写根、冲突解绑与对外服务；
-  - `tests/config-page-model.test.mjs`：版本守卫、脏判定、多页签草稿状态机（保存/还原/重新读取/快照跟随）与模型路由联动；
+  - `tests/profile-runtime.test.mjs`：运行时绑定、可写根、冲突解绑、@ 匹配目录严格校验与对外服务；
+  - `tests/config-page-model.test.mjs`：版本守卫、脏判定、多页签草稿状态机（保存/还原/重新读取/快照跟随）、
+    @ 补全页签草稿/脏判定/校验/动作与 `reference-config.ts` 归一化、模型路由联动；
   - `tests/profiles-quiet-refresh.test.mjs`：后台重读与并发保存回包乱序时只合入本次配置段。
 - 产物与离线激活：`pnpm build && pnpm test`（默认层：门禁 + 核心快测；本模块测试跑 `pnpm run test:config`）；`tests/client-artifact.test.mjs` 与 `scripts/harness.mjs` 守 loader factory、5 外部模块表、样式表注入与有/无 `layout` 装配。
 - 真机（由用户执行，**以下均为待真机核对，未实测**）：
@@ -264,17 +285,22 @@
      进入「展开其余」；点展开后能看到，再点「收起」回到默认视图；改回 0 不再按时间折叠。
   5. 把限流窗口改成 10 秒、条数改成 2，保存；在两个会话间连续发 3 条消息，第 3 条应被拒绝并提示窗口
      与上限；等 10 秒后再发恢复。把 `session_read` 默认模式改成「完整」、默认条数改成 5，保存；在
-     未显式传 `mode`/`limit` 的 `session_read` 调用里确认按新默认读取。
+     未显式传 `mode`/`limit` 的 `session_read` 调用里确认按新默认读取。切到「@ 补全」页签，添加 `.agents`
+     并保存；回到会话输入 `@`，菜单应出现工作目录与工作组各目录下 `.agents` 里的文件（不因目录名以 `.`
+     开头被隐藏），裸片段也能命中；目录内部的 `.` 开头文件仍要输入 `.` 才出现；
+     `GET /workspace-mods/api/profiles` 的 `reference` 字段为 `{ "directories": [".agents"] }`。
   6. 在「Git 工作树」里把池目录改成 `.wt`、深度改成 2，保存；新建一个 worktree，检出应落在
      `<源仓库>/.wt/<编码分支>`（默认池目录是 `.worktrees`），父仓库下第 3 层的子仓库不再自动检出。
-  7. 重启桌面后配置仍在（`$DSH_HOME/workspace-mods.json` 的 `version: 4` 与四段字段）。若机器上只有
+  7. 重启桌面后配置仍在（`$DSH_HOME/workspace-mods.json` 的 `version: 4` 与五段配置字段）。若机器上只有
      旧 `workspace-sidebar.json`：首次启动后应生成 `workspace-mods.json`、旧文件改名
      `workspace-sidebar.json.migrated`，配置值不丢。
   8. `GET /workspace-mods/api/profiles` 无凭据应被栅栏拒绝（401 或 403，以栅栏判定为准），带浏览器
-     cookie 的快照里有 `version`、`subagents`、`subagentOptions` 与三个配置段；旧别名
+     cookie 的快照里有 `version`、`reference`、`subagents`、`subagentOptions` 与四个配置段；旧别名
      `/workspace-sidebar/api/profiles` 在过渡周期内同样可达。
   9. 边界：输入 0 / 1000 / 小数 / 空串，保存应拒绝或夹紧（条数最小 1、小时最小 0、窗口最小 1 秒、
      消息条数最小 1、默认条数 1–100）；工作树目录填绝对路径或 `..` 应拒绝，深度超出 0–6 应拒绝；
+     @ 匹配目录填绝对路径、`..`、空项或重复项应被客户端拦下（Host 也返回 400 且不落盘），填 `.agents`
+     应归一化保存；
      子代理页签的空名称/重名/路由不成对/自定义描述信息或上下文提示为空应被客户端拦下或 Host 返回 400；运行中/待答/
      草稿/当前会话即使很老也不应被时间阈值藏起来。
   10. 旧入口已消失：插件页里本组合包详情页不再有「工作台配置」配置分区，组件行不再有「配置」控件。
@@ -286,6 +312,7 @@
 | `src/display.ts` | 显示配置类型、默认值、归一化（Host/Client 共用）与 `visibleSessionRows` |
 | `src/messaging.ts` | 限流与 `session_read` 默认值（`readMode` / `readLimit`）配置类型、默认值、归一化、脏检查（Host/Client 共用）与相关常量 |
 | `src/worktree-config.ts` | 工作树配置类型、默认值（`.worktrees` / 3）、目录校验与归一化（Host/Client 共用） |
+| `src/reference-config.ts` | @ 补全匹配目录配置类型、默认值（空列表）、目录归一化/严格校验与脏检查（Host/Client 共用） |
 | `src/subagent-config.ts` | 具名子代理配置、描述信息与上下文提示、会话登记、选项结构的归一化/校验（Host/Client 共用） |
 | `src/host/send-limiter.ts` | 滑动窗口限流（纯逻辑，内存态） |
 | `src/host/profiles.ts` | `WorkspaceProfileState`（v4）的 `display` / `messaging` / `worktree` / `subagents` / `subagentSessions`、默认状态、读盘归一化、删除时保留 |

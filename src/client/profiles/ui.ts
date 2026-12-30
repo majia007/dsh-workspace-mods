@@ -250,7 +250,7 @@ function mergeBinding(current: ProfilesSnapshot, incoming: ProfilesSnapshot, id:
 /**
  * 配置页写回包晚于另一次写落地时，只合入本次动作对应的配置段。
  *
- * 四个配置动作各写各的段；若整份用旧回包覆盖，会把先前已落在 state.snapshot 的
+ * 五个配置动作各写各的段；若整份用旧回包覆盖，会把先前已落在 state.snapshot 的
  * 另一页签新值回滚。只取本次段（且以返回快照为准），其余字段保留当前快照。
  */
 function mergeConfigAction(current: ProfilesSnapshot, incoming: ProfilesSnapshot, action: string): ProfilesSnapshot {
@@ -259,6 +259,7 @@ function mergeConfigAction(current: ProfilesSnapshot, incoming: ProfilesSnapshot
     case 'messaging': return { ...current, messaging: incoming.messaging }
     case 'worktree-config': return { ...current, worktree: incoming.worktree }
     case 'subagents': return { ...current, subagents: incoming.subagents }
+    case 'reference': return { ...current, reference: incoming.reference }
     default: return incoming
   }
 }
@@ -288,7 +289,7 @@ export async function runProfileMutation(
     const action = typeof body.action === 'string' ? body.action : ''
     const snapshot = stale && action === 'bind' && typeof body.sessionId === 'string'
       ? mergeBinding(current, incoming, body.sessionId)
-      : stale && (action === 'display' || action === 'messaging' || action === 'worktree-config' || action === 'subagents')
+      : stale && (action === 'display' || action === 'messaging' || action === 'worktree-config' || action === 'subagents' || action === 'reference')
         ? mergeConfigAction(current, incoming, action)
         : incoming
     appliedMutations += 1

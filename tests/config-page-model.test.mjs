@@ -6,6 +6,7 @@ import {
   buildSaveAction, configDraftsReducer, draftsFromSnapshot, emptySubagentDraftItem,
   isHostSnapshotCompatible, isTabDirty, routeAfterModelChange, routeAfterProviderChange,
 } from '../src/client/config/page-model.ts'
+import { normalizeReference } from '../src/reference-config.ts'
 
 function snapshot(overrides = {}) {
   return {
@@ -18,6 +19,7 @@ function snapshot(overrides = {}) {
     display: { visibleLimit: 5, collapseHours: 0 },
     messaging: { windowSeconds: 60, maxMessages: 30, readMode: 'body', readLimit: 20 },
     worktree: { directory: '.worktrees', depth: 3 },
+    reference: { directories: [] },
     subagents: { identityFallback: 'auto', items: [] },
     subagentOptions: {
       presets: { available: false, items: [] },
@@ -102,6 +104,44 @@ test('configDraftsReducer：在途编辑不被保存回包吞掉；reset 丢弃�
   assert.deepEqual(state.drafts.display, { visibleLimit: '3', collapseHours: '2' })
   assert.deepEqual(state.drafts.subagents, { identityFallback: 'auto', items: [] })
   assert.equal(configDraftsReducer(state, { type: 'snapshot', snapshot: fresh }), state, '同快照不重建对象')
+})
+
+test('@ 补全页签：草稿、脏判定、校验与保存动作', () => {
+  const base = snapshot({ reference: { directories: ['.agents'] } })
+  let state = configDraftsReducer({ baseline: null, drafts: null }, { type: 'snapshot', snapshot: base })
+  assert.deepEqual(state.drafts.reference, { directories: ['.agents'] })
+  assert.equal(isTabDirty('reference', state.drafts, base), false)
+
+  state = configDraftsReducer(state, { type: 'edit-reference', draft: { directories: ['.agents', 'docs/.notes'] } })
+  assert.equal(isTabDirty('reference', state.drafts, base), true)
+  const action = buildSaveAction('reference', state.drafts)
+  assert.equal(action.ok, true)
+  assert.deepEqual(action.value, { action: 'reference', directories: ['.agents', 'docs/.notes'] })
+
+  const cleaned = buildSaveAction('reference', {
+    ...state.drafts,
+    reference: { directories: [' .agents/ ', 'docs\\.notes'] },
+  })
+  assert.equal(cleaned.ok, true)
+  assert.deepEqual(cleaned.value.directories, ['.agents', 'docs/.notes'])
+  for (const bad of [[''], ['/abs'], ['C:/x'], ['../x'], ['.agents', '.agents/']]) {
+    const result = buildSaveAction('reference', { ...state.drafts, reference: { directories: bad } })
+    assert.equal(result.ok, false, JSON.stringify(bad))
+  }
+  assert.deepEqual(normalizeReference({ directories: ['.agents', '.agents/', '/abs', 7, 'x/../y', 'docs/.notes'] }), {
+    directories: ['.agents', 'docs/.notes'],
+  })
+
+  const submitted = state.drafts
+  const saved = configDraftsReducer(state, {
+    type: 'saved',
+    tab: 'reference',
+    submitted,
+    snapshot: snapshot({ reference: { directories: ['.agents', 'docs/.notes'] } }),
+  })
+  assert.equal(isTabDirty('reference', saved.drafts, saved.baseline), false)
+  const restored = configDraftsReducer(state, { type: 'restore', tab: 'reference' })
+  assert.deepEqual(restored.drafts.reference, { directories: ['.agents'] })
 })
 
 test('routeAfterProviderChange 与 routeAfterModelChange 按目录联动清理不支持的下游字段', () => {

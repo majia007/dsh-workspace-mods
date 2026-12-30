@@ -108,7 +108,7 @@
   padding: 12px 22px 10px;
 }
 
-/* 轨道几何抄宿主 SegmentedTabs sm 档：2px 内距、md+2 圆角；4 个页签可横向滚动兜底。 */
+/* 轨道几何抄宿主 SegmentedTabs sm 档：2px 内距、md+2 圆角；页签过多时可横向滚动兜底。 */
 .configPageTabs {
   display: flex;
   gap: 2px;
@@ -471,6 +471,14 @@
 }
 
 .configPageListActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* `@` 匹配目录行：宽输入框 + 删除按钮。 */
+.configPageReferenceRow {
   display: flex;
   align-items: center;
   gap: 8px;

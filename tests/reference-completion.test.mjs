@@ -179,3 +179,97 @@ test('空查询多目录均分配额、合并总上限宿主优先、64 条缓�
     await rm(base, { recursive: true, force: true })
   }
 })
+
+test('配置的 @ 匹配目录：.agents 默认命中、cwd 相对展示、隐藏规则与宿主候选去重', async () => {
+  const { base, app, api } = await makeTree()
+  await mkdir(join(app, '.agents', 'skills', 'foo'), { recursive: true })
+  await writeFile(join(app, '.agents', 'skills', 'foo', 'SKILL.md'), 'skill')
+  await mkdir(join(app, '.agents', '.secret'), { recursive: true })
+  await writeFile(join(app, '.agents', '.secret', 'hidden.md'), 'hidden')
+  await mkdir(join(api, '.agents', 'skills'), { recursive: true })
+  await writeFile(join(api, '.agents', 'skills', 'api-skill.md'), 'api')
+  const matchRoots = [join(app, '.agents'), join(api, '.agents')]
+  const { service, restore } = mount(() => ({ cwd: app, roots: [api], matchRoots }))
+  const signal = () => new AbortController().signal
+  try {
+    // 空查询：cwd 下的匹配目录候选显示成相对 cwd（与宿主候选同形），工作组目录下的显示绝对路径
+    const empty = await service.list({ session: { id: 's1' } }, '', signal())
+    const paths = empty.map(r => r.path)
+    assert.ok(paths.includes('.agents/skills'))
+    assert.ok(paths.includes(slash(join(api, '.agents', 'skills'))))
+
+    // 点目录内部仍按原隐藏规则：裸片段看不到隐藏文件，查询以 . 开头才显示
+    const hidden = await service.list({ session: { id: 's1' } }, 'hidden', signal())
+    assert.equal(hidden.some(r => r.path.includes('.secret')), false)
+    assert.ok((await service.list({ session: { id: 's1' } }, '.secret', signal()))
+      .some(r => r.path === '.agents/.secret/hidden.md'))
+
+    // 裸片段默认命中 .agents 下的文件（不因路径含 .agents 段被过滤，普通根扫描与匹配根扫描去重后可见）
+    const fuzzy = await service.list({ session: { id: 's1' } }, 'skill', signal())
+    assert.ok(fuzzy.some(r => r.path === '.agents/skills/foo/SKILL.md'))
+    assert.ok(fuzzy.some(r => r.path === slash(join(api, '.agents', 'skills', 'api-skill.md'))))
+
+    // 绝对路径钻取：按查询写法展示，不被普通根的隐藏过滤清空
+    const drilled = await service.list({ session: { id: 's1' } }, `${slash(join(api, '.agents', 'skills'))}/`, signal())
+    assert.ok(drilled.some(r => r.path === slash(join(api, '.agents', 'skills', 'api-skill.md'))))
+
+    // 与宿主候选重复的相对路径只留一份
+    const duplicate = mount(() => ({ cwd: app, roots: [api], matchRoots }), async () => [{ path: '.agents/skills', kind: 'directory' }])
+    try {
+      const rows = await duplicate.service.list({ session: { id: 's1' } }, '', signal())
+      assert.equal(rows.filter(r => r.path === '.agents/skills').length, 1)
+    } finally {
+      duplicate.restore()
+    }
+  } finally {
+    restore()
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('搜索根自身以 . 开头的段不算隐藏（如 .worktrees 检出路径）', async () => {
+  const { base } = await makeTree()
+  const worktree = join(base, '.worktrees', 'fix')
+  await mkdir(join(worktree, 'src'), { recursive: true })
+  await writeFile(join(worktree, 'src', 'app.ts'), 'x')
+  const { service, restore } = mount(() => ({ roots: [worktree] }))
+  const signal = () => new AbortController().signal
+  try {
+    const rows = await service.list({ session: { id: 's1' } }, 'app', signal())
+    assert.ok(rows.some(r => r.path === slash(join(worktree, 'src', 'app.ts'))))
+  } finally {
+    restore()
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('runtime.completionRoots 把配置的匹配目录解析到 cwd 与工作组各条目录', () => {
+  const runtime = createProfileRuntime(
+    { get: () => undefined, sandboxPolicy: { registerWritableRoot: () => () => {} } },
+    {
+      state: {
+        version: 4,
+        profiles: [{ id: 'p1', name: '一号', root: 'D:\\work\\app', rootAlias: 'app', extras: [{ alias: 'api', path: 'D:\\work\\api' }] }],
+        sessions: { s1: { profileId: 'p1' } },
+        reference: { directories: ['.agents', 'docs/.notes'] },
+      },
+      persistSoon() {}, persistNow() {}, load() {}, syncFromDisk() {}, flush() {},
+    },
+    () => {},
+  )
+  const app = 'D:\\work\\app'
+  const api = 'D:\\work\\api'
+  assert.deepEqual(runtime.completionRoots({ id: 's1', header: { cwd: app } }), {
+    cwd: app,
+    roots: [api],
+    matchRoots: [
+      join(app, '.agents'), join(app, 'docs/.notes'),
+      join(api, '.agents'), join(api, 'docs/.notes'),
+    ],
+  })
+  assert.deepEqual(runtime.completionRoots({ id: 's9', header: { cwd: app } }), {
+    cwd: app,
+    roots: [],
+    matchRoots: [join(app, '.agents'), join(app, 'docs/.notes')],
+  })
+})

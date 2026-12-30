@@ -22,6 +22,9 @@ import {
   worktreeDraftDiffers, type WorktreeConfig,
 } from '../../worktree-config.ts'
 import {
+  referenceDraftDiffers, validateReferenceInput, type ReferenceConfig,
+} from '../../reference-config.ts'
+import {
   validateSubagentsForSave,
   type NamedSubagent,
   type SubagentModelEntry,
@@ -49,12 +52,13 @@ export function isHostSnapshotCompatible(snapshot: ProfilesSnapshot): boolean {
 }
 
 /** 各页签的 id（页签按钮的 `data-tab` 与面板锚点共用）。 */
-export type ConfigTab = 'display' | 'messaging' | 'worktree' | 'subagents' | 'workgroups'
+export type ConfigTab = 'display' | 'messaging' | 'reference' | 'worktree' | 'subagents' | 'workgroups'
 
 /** 页签顺序与显示名（工作组页签无草稿，其余页签有草稿）。 */
 export const CONFIG_TABS: readonly { readonly id: ConfigTab; readonly label: string }[] = [
   { id: 'display', label: '侧栏显示' },
   { id: 'messaging', label: '会话与消息' },
+  { id: 'reference', label: '@ 补全' },
   { id: 'worktree', label: 'Git 工作树' },
   { id: 'subagents', label: '子代理' },
   { id: 'workgroups', label: '工作组' },
@@ -87,6 +91,11 @@ export interface MessagingDraft {
 export interface WorktreeDraft {
   readonly directory: string
   readonly depth: string
+}
+
+/** `@ 补全` 页签的草稿：每条目录保持输入框原始文本，提交时才校验/归一化。 */
+export interface ReferenceDraft {
+  readonly directories: readonly string[]
 }
 
 /** 注入 AGENTS.md 的选择：空串 = 未配置（默认注入）。 */
@@ -129,6 +138,7 @@ export interface SubagentsDraft {
 export interface ConfigDrafts {
   readonly display: DisplayDraft
   readonly messaging: MessagingDraft
+  readonly reference: ReferenceDraft
   readonly worktree: WorktreeDraft
   readonly subagents: SubagentsDraft
   readonly workgroups: WorkgroupsDraft
@@ -151,6 +161,7 @@ export type ConfigDraftAction =
   | { readonly type: 'restore'; readonly tab: ConfigTab }
   | { readonly type: 'edit-display'; readonly draft: DisplayDraft }
   | { readonly type: 'edit-messaging'; readonly draft: MessagingDraft }
+  | { readonly type: 'edit-reference'; readonly draft: ReferenceDraft }
   | { readonly type: 'edit-worktree'; readonly draft: WorktreeDraft }
   | { readonly type: 'edit-subagents'; readonly draft: SubagentsDraft }
 
@@ -159,6 +170,7 @@ function baselineSliceOf(snapshot: ProfilesSnapshot, tab: ConfigTab): ConfigDraf
   switch (tab) {
     case 'display': return displayDraftFrom(snapshot.display)
     case 'messaging': return messagingDraftFrom(snapshot.messaging)
+    case 'reference': return referenceDraftFrom(snapshot.reference)
     case 'worktree': return worktreeDraftFrom(snapshot.worktree)
     case 'subagents': return subagentsDraftFrom(snapshot.subagents)
     case 'workgroups': return {}
@@ -170,6 +182,7 @@ function replaceTabDraft(drafts: ConfigDrafts, tab: ConfigTab, value: ConfigDraf
   switch (tab) {
     case 'display': return { ...drafts, display: value as DisplayDraft }
     case 'messaging': return { ...drafts, messaging: value as MessagingDraft }
+    case 'reference': return { ...drafts, reference: value as ReferenceDraft }
     case 'worktree': return { ...drafts, worktree: value as WorktreeDraft }
     case 'subagents': return { ...drafts, subagents: value as SubagentsDraft }
     case 'workgroups': return { ...drafts, workgroups: value as WorkgroupsDraft }
@@ -181,6 +194,7 @@ export function draftsFromSnapshot(snapshot: ProfilesSnapshot): ConfigDrafts {
   return {
     display: displayDraftFrom(snapshot.display),
     messaging: messagingDraftFrom(snapshot.messaging),
+    reference: referenceDraftFrom(snapshot.reference),
     worktree: worktreeDraftFrom(snapshot.worktree),
     subagents: subagentsDraftFrom(snapshot.subagents),
     workgroups: {},
@@ -199,6 +213,7 @@ export function followBaseline(
   return {
     display: isDisplayDirty(drafts.display, baseline.display) ? drafts.display : displayDraftFrom(next.display),
     messaging: isMessagingDirty(drafts.messaging, baseline.messaging) ? drafts.messaging : messagingDraftFrom(next.messaging),
+    reference: isReferenceDirty(drafts.reference, baseline.reference) ? drafts.reference : referenceDraftFrom(next.reference),
     worktree: isWorktreeDirty(drafts.worktree, baseline.worktree) ? drafts.worktree : worktreeDraftFrom(next.worktree),
     subagents: isSubagentsDirty(drafts.subagents, baseline.subagents) ? drafts.subagents : subagentsDraftFrom(next.subagents),
     workgroups: {},
@@ -245,6 +260,8 @@ export function configDraftsReducer(state: ConfigDraftState, action: ConfigDraft
       return state.drafts === null ? state : { ...state, drafts: { ...state.drafts, display: action.draft } }
     case 'edit-messaging':
       return state.drafts === null ? state : { ...state, drafts: { ...state.drafts, messaging: action.draft } }
+    case 'edit-reference':
+      return state.drafts === null ? state : { ...state, drafts: { ...state.drafts, reference: action.draft } }
     case 'edit-worktree':
       return state.drafts === null ? state : { ...state, drafts: { ...state.drafts, worktree: action.draft } }
     case 'edit-subagents':
@@ -267,6 +284,11 @@ export function messagingDraftFrom(config: MessagingConfig): MessagingDraft {
     readMode: config.readMode,
     readLimit: String(config.readLimit),
   }
+}
+
+/** `@ 补全`配置 → 草稿（旧快照缺字段时按空列表兜底）。 */
+export function referenceDraftFrom(config: ReferenceConfig | undefined): ReferenceDraft {
+  return { directories: config === undefined ? [] : [...config.directories] }
 }
 
 /** Git 工作树配置 → 草稿。 */
@@ -323,6 +345,11 @@ export function isDisplayDirty(draft: DisplayDraft, saved: DisplayConfig): boole
 /** 会话与消息草稿与已保存配置是否不同（含 readMode / readLimit）。 */
 export function isMessagingDirty(draft: MessagingDraft, saved: MessagingConfig): boolean {
   return messagingDraftDiffers(draft, saved)
+}
+
+/** `@ 补全`草稿与已保存配置是否不同（按项比较去空白后的文本）。 */
+export function isReferenceDirty(draft: ReferenceDraft, saved: ReferenceConfig): boolean {
+  return referenceDraftDiffers(draft, saved)
 }
 
 /** Git 工作树草稿与已保存配置是否不同。 */
@@ -398,6 +425,7 @@ export function isTabDirty(tab: ConfigTab, drafts: ConfigDrafts, baseline: Profi
   switch (tab) {
     case 'display': return isDisplayDirty(drafts.display, baseline.display)
     case 'messaging': return isMessagingDirty(drafts.messaging, baseline.messaging)
+    case 'reference': return isReferenceDirty(drafts.reference, baseline.reference)
     case 'worktree': return isWorktreeDirty(drafts.worktree, baseline.worktree)
     case 'subagents': return isSubagentsDirty(drafts.subagents, baseline.subagents)
     case 'workgroups': return false
@@ -525,10 +553,17 @@ export function validateSubagentsDraft(draft: SubagentsDraft): ValidationResult<
   return { ok: true, value: result.value }
 }
 
+/** 校验 `@ 补全`页签：客户端与 Host 共用 `validateReferenceInput` 的同一套规则。 */
+export function validateReferenceDraft(draft: ReferenceDraft): ValidationResult<ReferenceConfig> {
+  const result = validateReferenceInput({ directories: draft.directories })
+  if (!result.ok) return { ok: false, error: result.error }
+  return { ok: true, value: result.value }
+}
+
 /**
  * 当前页签要提交的 HTTP 动作体；非法输入返回错误、不产生动作体。
  *
- * 每个页签只产出自己的动作：`display` / `messaging` / `worktree-config` / `subagents`。
+ * 每个页签只产出自己的动作：`display` / `messaging` / `reference` / `worktree-config` / `subagents`。
  */
 export function buildSaveAction(tab: ConfigTab, drafts: ConfigDrafts): ValidationResult<Record<string, unknown>> {
   switch (tab) {
@@ -553,6 +588,11 @@ export function buildSaveAction(tab: ConfigTab, drafts: ConfigDrafts): Validatio
           readLimit: result.value.readLimit,
         },
       }
+    }
+    case 'reference': {
+      const result = validateReferenceDraft(drafts.reference)
+      if (!result.ok) return result
+      return { ok: true, value: { action: 'reference', directories: result.value.directories } }
     }
     case 'worktree': {
       const result = validateWorktreeDraft(drafts.worktree)

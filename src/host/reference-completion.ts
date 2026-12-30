@@ -1,11 +1,11 @@
 /**
- * 把工作组里工作目录之外的目录并进宿主的 `@` 补全（Host 侧）。
+ * 把工作组其余目录与配置的 `@` 匹配目录并进宿主的 `@` 补全（Host 侧）。
  *
  * 宿主的 `fileReferences` 是「一个 agent 一棵 cwd 索引」的服务：协作面
  * （`docs/subsystems/session-reference.md` 的 `ctx.fileReferences`）只有 `list`，
  * 没有「加根」的入口；同名服务也不能由第二个插件重新 provide（cordis 对已注册的
  * 服务直接抛 `service "…" has been registered at …`）。所以这里**包装**现有服务实例的
- * `list`：先跑宿主自己的结果，再并上工作组的目录的候选，任一侧失败只丢那一侧。
+ * `list`：先跑宿主自己的结果，再并上工作组目录与匹配目录的候选，任一侧失败只丢那一侧。
  *
  * 服务实例经 `ctx.get` 拿到的是 cordis 的 traceable proxy（每次访问新建一个，`ctx`
  * 与拦截元数据由它转发），所以方法必须落到 proxy 背后的真实实例上，否则下一次
@@ -16,14 +16,14 @@
  * 失败隔离不是防御性洁癖：`@` 补全是每敲一个字符跑一次的路径，工作组的目录被删、权限不足、
  * 盘符掉线都可能发生，不能让工作目录内的补全跟着一起消失。
  *
- * 索引按补全范围缓存（绑定同一工作组的多个会话共享一棵），作废只标记：旧值继续应答、
+ * 索引按补全范围缓存（cwd、工作组目录与匹配目录都算范围；绑定同一工作组的多个会话共享一棵），作废只标记：旧值继续应答、
  * 重建放后台，与宿主 `WorkspaceFileSearch` 同一取舍——把整棵重扫挡在光标前，是每个
  * `tool/result` 之后都要付一次的代价。调用方取消只放弃自己的等待，不打断扫描。
  * @module host/reference-completion
  */
 import {
   candidateKey, isAbsoluteQuery, listAbsoluteDirectory, listRootTopLevel, rankReferences,
-  REFERENCE_MAX_RESULTS, scanRoots, type ReferenceCandidate,
+  REFERENCE_MAX_RESULTS, scanRoots, type ReferenceCandidate, type ScanRoot, type ScannedCandidate,
 } from './reference-index.ts'
 import type { NoteFn } from './state-store.ts'
 
@@ -38,16 +38,21 @@ export interface ReferenceAgentLike {
   readonly session?: ReferenceSessionLike | null
 }
 
-/** 该会话的补全范围：工作目录（宿主自己负责）与组里其余目录（本模块负责）。 */
+/** 该会话的补全范围：工作目录（宿主自己负责）、组里其余目录与配置的匹配目录（本模块负责）。 */
 export interface ReferenceScope {
   readonly cwd?: string
   /** 绝对路径，顺序即配置顺序；已排除落在工作目录里的目录。 */
   readonly roots: readonly string[]
+  /**
+   * 配置的 `@` 匹配目录（`reference-config.ts` 的 `directories` 解析到 cwd 与各条工作组目录
+   * 之后的绝对路径）：可以落在工作目录里，根路径自身以 `.` 开头的段不算隐藏。
+   */
+  readonly matchRoots?: readonly string[]
 }
 
 /** 包装所需的宿主能力。 */
 export interface ReferenceCompletionOptions {
-  /** 解析某个会话的补全范围；未归属工作组时返回空 `roots`。 */
+  /** 解析某个会话的补全范围；未归属工作组时返回空 `roots`（`matchRoots` 仍按 cwd 解析）。 */
   scopeFor(session: ReferenceSessionLike): ReferenceScope
   note: NoteFn
 }
@@ -69,8 +74,8 @@ const MAX_CACHED_SCOPES = 64
 
 /** 一棵已结算的索引；作废后仍继续应答，直到后台重建完成。 */
 interface SettledIndex {
-  /** 绝对路径候选。 */
-  readonly entries: readonly ReferenceCandidate[]
+  /** 候选（带默认隐藏标记）。 */
+  readonly entries: readonly ScannedCandidate[]
   /** 扫描开始时观察到的作废代数；低于当前代数说明扫描期间被标记过。 */
   readonly startedAt: number
 }
@@ -86,7 +91,7 @@ interface ScopeIndex {
   /** 已结算条目；作废不清理它。 */
   settled: SettledIndex | undefined
   /** 进行中的共享重建；调用方取消只放弃自己的等待。 */
-  building: Promise<readonly ReferenceCandidate[]> | undefined
+  building: Promise<readonly ScannedCandidate[]> | undefined
   /** 重建的取消边界（淘汰时中止；卸载不打断在途扫描，它结算后随缓存一起被丢弃）。 */
   controller: AbortController | undefined
   /** 作废代数（宿主 `WorkspaceFileSearch` 的 `invalidations`）。 */
@@ -135,14 +140,14 @@ export function createReferenceCompletion(options: ReferenceCompletionOptions): 
    * @param scope - 本次的补全范围。
    * @returns 这次扫描的 promise，所有调用方共享。
    */
-  const rebuild = (record: ScopeIndex, scope: ReferenceScope): Promise<readonly ReferenceCandidate[]> => {
+  const rebuild = (record: ScopeIndex, scope: ReferenceScope): Promise<readonly ScannedCandidate[]> => {
     if (record.building !== undefined) return record.building
     // 代数只增不减：扫描期间被再次标记时，结算出的 `startedAt` 仍低于当前代数，
     // 下一次查询会自然再建一次，不需要在这里丢结果（宿主同一处理）。
     const startedAt = record.invalidations
     const controller = new AbortController()
     record.controller = controller
-    const building = scanRoots(scope.roots, { cwd: scope.cwd, signal: controller.signal }).then((entries) => {
+    const building = scanRoots(scanRootsOf(scope), { cwd: scope.cwd, signal: controller.signal }).then((entries) => {
       record.settled = { entries, startedAt }
       return entries
     })
@@ -163,7 +168,7 @@ export function createReferenceCompletion(options: ReferenceCompletionOptions): 
    * @param signal - 调用方取消只放弃自己的等待，不打断共享扫描。
    * @returns 已结算的绝对路径候选。
    */
-  const indexFor = (scope: ReferenceScope, signal: AbortSignal): Promise<readonly ReferenceCandidate[]> => {
+  const indexFor = (scope: ReferenceScope, signal: AbortSignal): Promise<readonly ScannedCandidate[]> => {
     // 键只看范围：同范围的查询本来就是同一棵树，有没有会话身份都一样。
     const record = recordFor(scopeKeyOf(scope))
     const settled = record.settled
@@ -185,11 +190,12 @@ export function createReferenceCompletion(options: ReferenceCompletionOptions): 
     const session = agent?.session
     if (session === undefined || session === null) return []
     const scope = options.scopeFor(session)
-    if (scope.roots.length === 0) return []
+    const roots = scanRootsOf(scope)
+    if (roots.length === 0) return []
     const normalized = query.replaceAll('\\', '/')
-    if (normalized === '') return listRootTopLevel(scope.roots, signal, scope.cwd)
+    if (normalized === '') return listRootTopLevel(roots, signal, scope.cwd)
     if (isAbsoluteQuery(normalized)) {
-      return listAbsoluteDirectory(normalized, scope.roots, signal, { cwd: scope.cwd })
+      return listAbsoluteDirectory(normalized, roots, signal, { cwd: scope.cwd })
     }
     // 相对路径的目录钻取属于会话工作目录，宿主自己会列；这里再列一次只会给出
     // 一批「看着像相对路径、其实是别处绝对路径」的行。
@@ -241,10 +247,28 @@ export function createReferenceCompletion(options: ReferenceCompletionOptions): 
 }
 
 /**
- * 补全范围的缓存键：工作目录 + 工作组的目录集合，按平台归一大小写与分隔符。
+ * 把一个补全范围摊成搜索根：普通根跳过工作目录子树（宿主那份索引已覆盖），匹配目录
+ * 不跳且以 cwd 为展示基准（落在 cwd 下的候选显示成相对路径，与宿主结果同形、可去重）。
+ * @param scope - 一次补全的范围。
+ * @returns 搜索根列表。
+ */
+function scanRootsOf(scope: ReferenceScope): ScanRoot[] {
+  const roots: ScanRoot[] = scope.roots.map(path => ({ path, skipInsideCwd: true }))
+  for (const path of scope.matchRoots ?? []) {
+    roots.push({
+      path,
+      ...(scope.cwd === undefined ? {} : { relativeTo: scope.cwd }),
+    })
+  }
+  return roots
+}
+
+/**
+ * 补全范围的缓存键：工作目录 + 工作组的目录集合 + 配置的匹配目录，按平台归一大小写与分隔符。
  *
  * 键只看范围、不看会话：绑定同一个工作组的多个会话共享同一棵索引——工作组的目录通常很大，
- * 每个会话各扫一遍纯属浪费。Windows 下同一目录的两种写法不该算两棵树。
+ * 每个会话各扫一遍纯属浪费。Windows 下同一目录的两种写法不该算两棵树；匹配目录配置一变
+ * 键随之变化，新配置自动落到新缓存项上。
  * @param scope - 一次补全的范围。
  * @returns 稳定键。
  */
@@ -253,7 +277,8 @@ function scopeKeyOf(scope: ReferenceScope): string {
     const slashed = value.replaceAll('\\', '/')
     return process.platform === 'win32' ? slashed.toLowerCase() : slashed
   }
-  return `${normalize(scope.cwd ?? '')}\u0000${scope.roots.map(normalize).join('\u0000')}`
+  const matchRoots = scope.matchRoots ?? []
+  return `${normalize(scope.cwd ?? '')}\u0000${scope.roots.map(normalize).join('\u0000')}\u0000match\u0000${matchRoots.map(normalize).join('\u0000')}`
 }
 
 /**
@@ -279,9 +304,9 @@ async function settle(run: () => unknown): Promise<{ readonly value?: unknown; r
 
 /** 等一次共享重建；调用方取消只放弃自己的等待，不打断扫描。 */
 function waitForIndex(
-  building: Promise<readonly ReferenceCandidate[]>,
+  building: Promise<readonly ScannedCandidate[]>,
   signal: AbortSignal,
-): Promise<readonly ReferenceCandidate[]> {
+): Promise<readonly ScannedCandidate[]> {
   if (signal.aborted) return Promise.reject(reasonOf(signal))
   return new Promise((resolve, reject) => {
     const onAbort = (): void => reject(reasonOf(signal))

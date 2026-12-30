@@ -222,6 +222,22 @@ test('mainDirOf 读时回落不反写；同组重复绑定不覆盖 mainDir；�
   assert.deepEqual(store.state.sessions.s1, { profileId: 'p1', mainDir: gamma })
 })
 
+test('@ 匹配目录配置严格校验：合法项归一化落盘，非法返回原因且不写状态', () => {
+  const store = makeStore({ version: 4, profiles: [], sessions: {} })
+  const runtime = createProfileRuntime(makeCtx(), store, () => {})
+  assert.equal('reference' in store.state, false)
+  assert.equal(runtime.saveReference({ directories: [' .agents/ ', 'docs\\.notes'] }).ok, true)
+  assert.deepEqual(store.state.reference, { directories: ['.agents', 'docs/.notes'] })
+
+  for (const bad of [null, { directories: 'x' }, { directories: [''] }, { directories: ['/abs'] }, { directories: ['../x'] }, { directories: ['.agents', '.agents/'] }]) {
+    const result = runtime.saveReference(bad)
+    assert.equal(result.ok, false, JSON.stringify(bad))
+  }
+  assert.deepEqual(store.state.reference, { directories: ['.agents', 'docs/.notes'] }, '非法保存不改状态')
+  assert.equal(runtime.saveReference({ directories: [] }).ok, true)
+  assert.deepEqual(store.state.reference, { directories: [] })
+})
+
 test('workspaceGroups 对外服务：有效目录随 worktree 切换更新并触发 onChange，可写根同口径', () => {
   const own = session('s1', 'D:\\work\\alpha\\.worktrees\\dev')
   const ctx = makeCtx({ workspaces: [{ path: 'D:\\work\\alpha', sessionIds: ['s1'] }] })

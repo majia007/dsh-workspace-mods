@@ -12,8 +12,9 @@
  * 2. 工作组：按会话绑定解析带别名的目录集合，在运行时上下文列出目录，补登记会话工作
  *    目录之外的可写根。默认主目录属于组，工作树默认源与主检出由会话主目录决定。
  * 3. `@` completion across those roots: the Host's file-reference service only
- *    indexes one Session cwd, so the remaining directories are folded into its
- *    `list` result through a wrapper owned by `host/reference-completion.ts`.
+ *    indexes one Session cwd, so the other workgroup directories and the
+ *    configured match directories are folded into its `list` result through a
+ *    wrapper owned by `host/reference-completion.ts`.
  * 4. Session tools: read-only `session_recall` (any Session, live or finished,
  *    any workspace), `session_list` (main Session summaries with recency, four-state
  *    status and pending input), `session_status` (full `SessionInfo` for one

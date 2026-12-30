@@ -13,6 +13,7 @@ import { fenceRequest, prepareFence } from './connection-fence.ts'
 import { DEFAULT_DISPLAY } from '../display.ts'
 import { DEFAULT_MESSAGING } from '../messaging.ts'
 import { DEFAULT_WORKTREE } from '../worktree-config.ts'
+import { DEFAULT_REFERENCE } from '../reference-config.ts'
 import { DEFAULT_SUBAGENTS_CONFIG } from '../subagent-config.ts'
 import { collectSubagentOptions } from './subagent-options.ts'
 import type { ProfileRuntime } from './runtime.ts'
@@ -87,7 +88,7 @@ function sendJson(response: HttpResponse, status: number, value: unknown): void 
 }
 
 /**
- * 快照：配置 + 会话绑定 + 会话主目录 + worktree 记录 + 显示/消息/工作树配置 + 存活会话解析结果。
+ * 快照：配置 + 会话绑定 + 会话主目录 + worktree 记录 + 显示/消息/工作树/@ 匹配目录配置 + 存活会话解析结果。
  *
  * 绑定以 `会话 id → profileId` 表给客户端（侧栏行位置只认归属）；主目录另给一份解析结果
  * （`mainDirs`，已按配置目录集合校验、缺失回落默认主目录），顶部 chip 与工作树默认源共用。
@@ -114,6 +115,7 @@ async function snapshot(
     display: state.display ?? DEFAULT_DISPLAY,
     messaging: state.messaging ?? DEFAULT_MESSAGING,
     worktree: state.worktree ?? DEFAULT_WORKTREE,
+    reference: state.reference ?? DEFAULT_REFERENCE,
     subagents: state.subagents ?? DEFAULT_SUBAGENTS_CONFIG,
     subagentOptions: await collectSubagentOptions(ctx),
     resolved: runtime.resolvedSessions(state, mainDirs),
@@ -248,6 +250,16 @@ export function createRoutes(
           // 子代理配置整段保存：客户端已校验一次，这里严格校验后再落盘；
           // 非法值不写状态（返回 400 原文），其余配置段不受影响。
           const result = runtime.saveSubagents(payload['subagents'])
+          if (!result.ok) {
+            sendJson(response, 400, { ok: false, error: result.error })
+            return
+          }
+          break
+        }
+        case 'reference': {
+          // `@` 补全匹配目录：客户端已校验一次，这里严格校验后再落盘；
+          // 非法值不写状态（返回 400 原文），其余配置段不受影响。
+          const result = runtime.saveReference({ directories: payload['directories'] })
           if (!result.ok) {
             sendJson(response, 400, { ok: false, error: result.error })
             return

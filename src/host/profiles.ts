@@ -18,6 +18,7 @@ import { posix, win32 } from 'node:path'
 import { DEFAULT_DISPLAY, normalizeDisplay, type DisplayConfig } from '../display.ts'
 import { DEFAULT_MESSAGING, normalizeMessaging, type MessagingConfig } from '../messaging.ts'
 import { DEFAULT_WORKTREE, normalizeWorktree, type WorktreeConfig } from '../worktree-config.ts'
+import { DEFAULT_REFERENCE, normalizeReference, type ReferenceConfig } from '../reference-config.ts'
 import {
   DEFAULT_SUBAGENTS_CONFIG,
   normalizeSubagentSessions,
@@ -104,6 +105,8 @@ export interface WorkspaceProfileState {
   readonly messaging: MessagingConfig
   /** Git 工作树配置（池目录 / 子仓库递归深度）；同一份文件、同一份快照。 */
   readonly worktree: WorktreeConfig
+  /** `@` 补全匹配目录配置（相对搜索根的额外匹配目录）；同一份文件、同一份快照。 */
+  readonly reference: ReferenceConfig
   /** 子代理配置（具名子代理列表、描述信息/上下文提示与默认描述信息）。 */
   readonly subagents: SubagentsConfig
   /** 子代理会话登记（sessionId → 创建时生效的快照）；有界。 */
@@ -120,6 +123,7 @@ export function defaultProfileState(): WorkspaceProfileState {
     display: DEFAULT_DISPLAY,
     messaging: DEFAULT_MESSAGING,
     worktree: DEFAULT_WORKTREE,
+    reference: DEFAULT_REFERENCE,
     subagents: DEFAULT_SUBAGENTS_CONFIG,
     subagentSessions: {},
   }
@@ -282,7 +286,7 @@ function uniqueAlias(base: string, taken: ReadonlySet<string>): string {
  * 从磁盘内容还原状态：坏字段静默丢弃，坏配置整份丢弃（不让一条坏数据毁掉面板）。
  * 读入接受 v1–v4（不按 `version` 分支，缺字段补默认、未知字段丢弃）：v1 没有
  * `rootAlias`、多一个 `default` 字段，别名按目录尾段补；v2 绑定是字符串；v3 加了配置段；
- * v4 新增子代理配置与会话登记，旧文件缺这两段时补空段、不改任何既有值。输出恒为 v4。
+ * v4 新增 `reference` 匹配目录、子代理配置与会话登记，旧文件缺这些段时补空段、不改任何既有值。输出恒为 v4。
  * @param raw - `JSON.parse` 后的值。
  * @param platform - 可注入平台。
  * @returns 归一化状态。
@@ -324,6 +328,7 @@ export function normalizeProfileState(raw: unknown, platform: NodeJS.Platform = 
     display: normalizeDisplay(record['display']),
     messaging: normalizeMessaging(record['messaging']),
     worktree: normalizeWorktree(record['worktree']),
+    reference: normalizeReference(record['reference']),
     subagents: normalizeSubagentsConfig(record['subagents']),
     subagentSessions: normalizeSubagentSessions(record['subagentSessions']),
   }
