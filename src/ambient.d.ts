@@ -590,7 +590,7 @@ declare module '@deepseek-ai/dsh-api-workspace-controller/client' {
   }
   export interface IWorkspaces {
     readonly list: WorkspaceSource
-    create(input: { path: string }): Promise<WorkspaceView>
+    create(input: { path: string; acceptInstallationDirectory?: boolean }): Promise<WorkspaceView>
     initializeDefault(signal?: AbortSignal): Promise<WorkspaceView | undefined>
     rename(workspaceId: WorkspaceId, title: string): Promise<WorkspaceView>
     delete(workspaceId: WorkspaceId): Promise<void>

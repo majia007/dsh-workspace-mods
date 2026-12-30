@@ -15,7 +15,7 @@
  * are slot entries with their own behavior, so this component threads no
  * action callbacks and hosts no action surface.
  */
-import { type CSSProperties, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import clsx from '../vendor/cx.ts'
 import { WorkspaceDialogs } from './WorkspaceDialogs.tsx'
 import {
@@ -45,6 +45,11 @@ import {
 import { ProjectRowItem, SearchResultItem, SessionNodeItem, StackedFoldersIcon } from './Rows.tsx'
 import { FLAT_SESSION_ORDER_KEY, type SessionGroupBy } from '../stores.ts'
 import { WorkspacePickFlow, type WorkspacePickFlowHandle } from '../WorkspacePicker.tsx'
+import { InstallationDirectoryDialog } from '../InstallationDirectoryDialog.tsx'
+import {
+  answerInstallationDirectoryConfirm, createWorkspaceAcceptingInstallation, pendingInstallationDirectoryConfirm,
+  subscribeInstallationDirectoryConfirm,
+} from '../installation-directory.ts'
 import { ProfilesDialog } from '../profiles/ProfilesDialog.tsx'
 import { WorktreeDialog } from '../profiles/WorktreeDialog.tsx'
 import { ensureProfilesLoaded, openProfiles, bindProfileSession, refreshProfilesQuietly, useProfilesUi } from '../profiles/ui.ts'
@@ -1858,6 +1863,12 @@ export function WorkspaceBrowser({
     return names
   }, [orderedProfiles])
   const [profileError, setProfileError] = useState<string | null>(null)
+  // 非目录流路径（工作组主目录 / 新会话继承）的安装目录确认，由本组件挂载的对话框应答。
+  const installationConfirmPath = useSyncExternalStore(
+    subscribeInstallationDirectoryConfirm,
+    pendingInstallationDirectoryConfirm,
+    () => null,
+  )
   // 创建迟迟不回 id 时别一直按「当前空白会话」推断：超时撤掉，之后只认 beforeOpen 给
   // 出的精确 id（它一到就带 id，正常路径根本走不到这里）。
   useEffect(() => {
@@ -1883,7 +1894,9 @@ export function WorkspaceBrowser({
       let workspace = storedWorkspaces.find(candidate => samePath(candidate.path, profile.root))
       if (workspace === undefined) {
         try {
-          workspace = await createWorkspace({ path: profile.root })
+          const adopted = await createWorkspaceAcceptingInstallation(input => createWorkspace(input), profile.root)
+          if (adopted === undefined) return
+          workspace = adopted
         } catch (error) {
           setProfileError(`默认主目录打不开：${(error as Error).message || String(error)}`)
           return
@@ -2308,6 +2321,18 @@ export function WorkspaceBrowser({
         <div className={css.profileError} role="alert" onClick={() => { setProfileError(null) }}>
           {profileError}
         </div>
+      )}
+
+      {installationConfirmPath !== null && (
+        <InstallationDirectoryDialog
+          t={t}
+          title={t('installationDirectory.title')}
+          chooseAgain={false}
+          flowAvailable={false}
+          onProceed={() => { answerInstallationDirectoryConfirm(true) }}
+          onChooseAgain={() => {}}
+          onDecline={() => { answerInstallationDirectoryConfirm(false) }}
+        />
       )}
 
       {/* The collapsed rail keeps the full-text search as its own 36px control.

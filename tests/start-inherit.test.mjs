@@ -3,6 +3,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { installStartInheritance } from '../src/client/profiles/start-inherit.ts'
+import {
+  answerInstallationDirectoryConfirm, awaitsInstallationDirectoryAcceptance, createWorkspaceAcceptingInstallation,
+  pendingInstallationDirectoryConfirm, subscribeInstallationDirectoryConfirm,
+} from '../src/client/installation-directory.ts'
 
 const settle = () => new Promise(resolve => { setTimeout(resolve, 0) })
 
@@ -125,4 +129,48 @@ test('在途补建被卸载或后续导航取消：迟到的成功或失败都�
       restore()
     }
   }
+})
+
+test('安装目录拒绝：确认后带 acceptInstallationDirectory 重试，取消/无对话框时不创建', async () => {
+  const refusal = () => {
+    const error = new Error('withheld')
+    error.name = 'WorkspaceCreateError'
+    error.rpcError = { code: 'workspace/installation-directory', message: 'withheld', details: { path: 'C:/installed/app' } }
+    return error
+  }
+  assert.equal(awaitsInstallationDirectoryAcceptance(refusal()), true)
+  assert.equal(awaitsInstallationDirectoryAcceptance(new Error('plain')), false)
+
+  const calls = []
+  const stop = subscribeInstallationDirectoryConfirm(() => {
+    if (pendingInstallationDirectoryConfirm() === 'C:/installed/app') answerInstallationDirectoryConfirm(true)
+  })
+  try {
+    const created = await createWorkspaceAcceptingInstallation(async (input) => {
+      calls.push(input)
+      if (input.acceptInstallationDirectory !== true) throw refusal()
+      return { workspaceId: 'w-installed' }
+    }, 'C:/installed/app')
+    assert.deepEqual(created, { workspaceId: 'w-installed' })
+    assert.deepEqual(calls, [
+      { path: 'C:/installed/app' },
+      { path: 'C:/installed/app', acceptInstallationDirectory: true },
+    ])
+  } finally {
+    stop()
+  }
+
+  const declinedCalls = []
+  const declined = await createWorkspaceAcceptingInstallation(async (input) => {
+    declinedCalls.push(input)
+    throw refusal()
+  }, 'C:/installed/app')
+  assert.equal(declined, undefined)
+  assert.deepEqual(declinedCalls, [{ path: 'C:/installed/app' }])
+
+  const transport = new Error('offline')
+  await assert.rejects(
+    createWorkspaceAcceptingInstallation(async () => { throw transport }, '/work/app'),
+    error => error === transport,
+  )
 })
