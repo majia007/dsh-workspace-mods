@@ -11,7 +11,7 @@
 1. **`src/client/rows/` 与上游 1:1 的结构约束**（不拆、不重命名，行为改动只限 [`sidebar-fork.md`](sidebar-fork.md) 的清单），新增行为改动须同步该清单。
 2. **CSS Modules 类名模式用 `dsws-[local]`**（官方是 `[hash]_[local]`）：本包类名是局部名（`sessionRow` 等），恒等映射会掉前缀；`dsws-` 前缀让类名映射可预测、选择器与 DOM 类名一一对应。
 3. **样式注入经注册表按 `CSS_SHEET_ORDER` 定序**（官方是每文件独立即注）：前缀式类名让跨文件同名类坍缩为同一全局选择器（`renameInput` 在 rows 两文件同属性冲突），冲突属性胜者由 `<style>` 顺序决定——`CSS_SHEET_ORDER` 按 `tokens → Picker → Rows → Browser → ArchiveDialog → FilterSelect → HeroWorkgroupChip → MainDirChip → WorktreeChip → ProfilesDialog → WorktreeDialog → ConfigPage` 排序（tokens 只定义字号变量、必须最先；归档弹窗与带筛选下拉随后，三枚 chip 在配置对话框之前，配置页样式表最后注入）。注册表等十二张表到齐后按清单序注入（同名标签复用，正文变化时原地更新）；新增 `*.module.css` 必须登记进清单，漏登记构建直接报错。注入顺序由 `scripts/harness.mjs` 断言。
-4. **构建形态**：client bundle 直接从 `src/client/index.ts` 构建（不走官方两段式 `lib/types` 链，sourcemap 直指 TS 源）；无 assets 路由、无 `require.async` 局部 chunk、无 bundle 纯度门；卸载后样式残留是官方同款取舍；Node 半边 `fixedExtension: false`。
+4. **构建形态**：client bundle 直接从 `src/client/index.ts` 构建（不走官方两段式 `lib/types` 链，不生成 sourcemap，且把产物注释里的 `\0dsh-css:<绝对路径>` 归一为相对包根路径）；npm 发布面只含 `lib/index.js`、`lib/client.js` 与 `lib/types/**/*.d.ts`（不含 `lib/types/**/*.js` 与 `.map`）；无 assets 路由、无 `require.async` 局部 chunk、无 bundle 纯度门；卸载后样式残留是官方同款取舍；Node 半边 `fixedExtension: false`。
 5. **本包特有**：Host 半侧自包含（无 vendor 别名、无 require-shim、无纯函数独立产物）；client bundle 含 fork 源码与 vendored 契约。
 
 ## 样式约定（本地完整副本）
