@@ -10,6 +10,19 @@ export interface WorkspaceCreateInput {
   acceptInstallationDirectory?: boolean
 }
 
+/** 用户明确拒绝在安装目录内创建工作区（调用方据此跳过回退）。 */
+export class InstallationDirectoryDeclinedError extends Error {
+  constructor() {
+    super('未确认使用安装目录，已取消创建工作区')
+    this.name = 'InstallationDirectoryDeclinedError'
+  }
+}
+
+/** 判断错误是否为用户明确拒绝安装目录确认。 */
+export function isInstallationDirectoryDeclined(reason: unknown): boolean {
+  return reason instanceof Error && reason.name === 'InstallationDirectoryDeclinedError'
+}
+
 /** 判断失败是否在要求确认安装目录。 */
 export function awaitsInstallationDirectoryAcceptance(reason: unknown): boolean {
   return reason instanceof Error && reason.name === 'WorkspaceCreateError'

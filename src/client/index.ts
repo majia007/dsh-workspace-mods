@@ -168,7 +168,7 @@ import type { IWorkspaces } from '@deepseek-ai/dsh-api-workspace-controller/clie
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { OpenWorkspace } from './contract/slots.ts'
-import { createWorkspaceAcceptingInstallation } from './installation-directory.ts'
+import { createWorkspaceAcceptingInstallation, InstallationDirectoryDeclinedError } from './installation-directory.ts'
 
 /** The single-slot region this plugin replaces the renderer of. */
 const SLOT = 'sidebar.workspaces'
@@ -368,7 +368,7 @@ export function apply(ctx: Context): void {
         .find(candidate => samePath(candidate.path, path))?.workspaceId,
       createWorkspace: async (path) => {
         const workspace = await createWorkspaceAcceptingInstallation(input => workspaces.create(input), path)
-        if (workspace === undefined) throw new Error('未确认使用安装目录，已取消创建工作区')
+        if (workspace === undefined) throw new InstallationDirectoryDeclinedError()
         return workspace.workspaceId
       },
       beginNavigation: () => (sctx.get('layout') as { beginNavigation?(): AbortSignal } | undefined)?.beginNavigation?.(),

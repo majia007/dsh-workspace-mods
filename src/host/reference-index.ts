@@ -189,19 +189,23 @@ export async function scanRoots(
         const key = pathKey(absolute)
         const existing = scanned.get(key)
         let current: ScannedCandidate
+        let isNewOrPromoted = false
         if (existing === undefined) {
           current = { path: display, kind: isDirectory ? 'directory' : 'file', hidden }
           scanned.set(key, current)
+          isNewOrPromoted = true
         } else if (existing.hidden && !hidden) {
           // 同一条路径既在普通根的隐藏子树里、又是配置的匹配目录：按可见的那份算。
           current = { ...existing, hidden: false }
           scanned.set(key, current)
+          isNewOrPromoted = true
         } else {
           current = existing
         }
         counted += 1
         if (isDirectory) queue.push({ absolute, display, hidden })
-        if (options.stopWhen?.(current) === true) {
+        // 仅在新增或由隐藏提升为可见时计入 stopWhen，避免重叠搜索根重复命中导致早停。
+        if (isNewOrPromoted && options.stopWhen?.(current) === true) {
           stopped = true
           break
         }

@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createProfileRuntime } from '../src/host/runtime.ts'
+import { createRoutes } from '../src/host/routes.ts'
 
 class FakeEnvironments {
   #dirs
@@ -275,6 +276,48 @@ test('@ 匹配目录、索引预算与搜索行为配置严格校验：合法项
     directories: [],
     maxEntries: 50000,
     unlimitedOnEmpty: true,
+    slashAsSeparator: false,
+  })
+})
+
+test('HTTP reference 路由完整透传匹配目录、预算与两个搜索行为开关', async () => {
+  const store = makeStore({ version: 4, profiles: [], sessions: {} })
+  const ctx = makeCtx()
+  const runtime = createProfileRuntime(ctx, store, () => {})
+  const routes = createRoutes(ctx, runtime, () => {}, {
+    info: async () => ({}),
+    create: async () => ({}),
+    restore: async () => ({ moved: false, attached: 0 }),
+  })
+  const payload = JSON.stringify({
+    action: 'reference',
+    directories: ['.agents'],
+    maxEntries: 80000,
+    unlimitedOnEmpty: false,
+    slashAsSeparator: false,
+  })
+  let status = 0
+  let body = ''
+  const request = {
+    method: 'POST',
+    headers: { host: '127.0.0.1:3000', 'content-type': 'application/json' },
+    on(event, listener) {
+      if (event === 'data') listener(Buffer.from(payload, 'utf8'))
+      if (event === 'end') listener()
+      return this
+    },
+    destroy() {},
+  }
+  const response = {
+    writeHead(code) { status = code; return this },
+    end(text) { body = text ?? ''; return this },
+  }
+  await routes.handleProfiles(request, response)
+  assert.equal(status, 200, body)
+  assert.deepEqual(store.state.reference, {
+    directories: ['.agents'],
+    maxEntries: 80000,
+    unlimitedOnEmpty: false,
     slashAsSeparator: false,
   })
 })

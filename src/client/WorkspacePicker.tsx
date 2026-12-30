@@ -231,7 +231,7 @@ export const WorkspacePickFlow = forwardRef<WorkspacePickFlowHandle, WorkspacePi
       return true
     }).catch((reason: unknown) => {
       setFlowOpen(false)
-      if (awaitsInstallationDirectoryAcceptance(reason)) {
+      if (!accepted && awaitsInstallationDirectoryAcceptance(reason)) {
         setInstallationPrompt({ pickedInFlow, accept: () => adoptDirectory(path, pickedInFlow, true) })
         return new Promise<boolean>((settle) => { promptAnswer.current = settle })
       }

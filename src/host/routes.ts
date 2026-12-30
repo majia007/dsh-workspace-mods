@@ -257,11 +257,13 @@ export function createRoutes(
           break
         }
         case 'reference': {
-          // `@` 补全匹配目录与每目录条目预算：客户端已校验一次，这里严格校验后再落盘；
+          // `@` 补全配置（匹配目录、每目录条目预算与搜索行为开关）：客户端已校验一次，这里严格校验后再落盘；
           // 非法值不写状态（返回 400 原文），其余配置段不受影响。
           const result = runtime.saveReference({
             directories: payload['directories'],
             maxEntries: payload['maxEntries'],
+            unlimitedOnEmpty: payload['unlimitedOnEmpty'],
+            slashAsSeparator: payload['slashAsSeparator'],
           })
           if (!result.ok) {
             sendJson(response, 400, { ok: false, error: result.error })

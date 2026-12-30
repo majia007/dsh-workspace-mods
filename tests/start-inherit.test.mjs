@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { installStartInheritance } from '../src/client/profiles/start-inherit.ts'
 import {
   answerInstallationDirectoryConfirm, awaitsInstallationDirectoryAcceptance, createWorkspaceAcceptingInstallation,
-  pendingInstallationDirectoryConfirm, subscribeInstallationDirectoryConfirm,
+  InstallationDirectoryDeclinedError, pendingInstallationDirectoryConfirm, subscribeInstallationDirectoryConfirm,
 } from '../src/client/installation-directory.ts'
 
 const settle = () => new Promise(resolve => { setTimeout(resolve, 0) })
@@ -173,4 +173,21 @@ test('安装目录拒绝：确认后带 acceptInstallationDirectory 重试，取
     createWorkspaceAcceptingInstallation(async () => { throw transport }, '/work/app'),
     error => error === transport,
   )
+
+  const events = []
+  const fallbackCalls = []
+  const notes = []
+  const service = { startSession: (...args) => { fallbackCalls.push(args) } }
+  const restore = installStartInheritance(service, makeDeps(events, notes, {
+    findWorkspaceId: () => undefined,
+    createWorkspace: async () => { throw new InstallationDirectoryDeclinedError() },
+  }))
+  try {
+    service.startSession()
+    await settle()
+    assert.deepEqual(fallbackCalls, [], '明确拒绝安装目录时不回退到原 startSession')
+    assert.deepEqual(notes, [])
+  } finally {
+    restore()
+  }
 })

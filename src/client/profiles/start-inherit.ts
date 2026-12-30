@@ -19,6 +19,7 @@
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import { claimAndBind, type ProfileBindingActions } from './claims.ts'
 import { realService } from './fork-inherit.ts'
+import { isInstallationDirectoryDeclined } from '../installation-directory.ts'
 
 /** 宿主主视图选择的持久化键（checkout `ui-workspace` navigation 的 selection store）。 */
 const MAIN_SELECTION_KEY = 'dsh.sessions.current'
@@ -150,6 +151,8 @@ async function launchStartInheritance(
     }
   } catch (error) {
     if (navigation?.aborted || !active()) return
+    // 用户明确拒绝安装目录确认时直接取消，不回退原调用以免在其它目录建出无归属会话。
+    if (isInstallationDirectoryDeclined(error)) return
     deps.note(`start inherit create workspace ${root}`, error)
     fallback(options)
     return

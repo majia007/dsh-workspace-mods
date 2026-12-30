@@ -404,3 +404,29 @@ test('空结果时忽略每目录上限继续搜索（开关开/关）', async (
     await rm(base, { recursive: true, force: true })
   }
 })
+
+test('重叠搜索根不重复触发 stopWhen 计数', async () => {
+  const { base, app } = await makeTree()
+  await mkdir(join(app, '.agents'), { recursive: true })
+  await writeFile(join(app, '.agents', 'dup.md'), 'x')
+  const hits = []
+  try {
+    await scanRoots(
+      [
+        { path: join(app, '.agents'), relativeTo: app },
+        { path: app, relativeTo: app },
+      ],
+      {
+        cwd: app,
+        signal: new AbortController().signal,
+        stopWhen(candidate) {
+          if (candidate.path === '.agents/dup.md') hits.push(candidate.path)
+          return hits.length >= 2
+        },
+      },
+    )
+    assert.deepEqual(hits, ['.agents/dup.md'])
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
