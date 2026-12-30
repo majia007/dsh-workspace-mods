@@ -15,7 +15,7 @@ import {
   upsertSubagentSession,
   validateSubagentsForSave,
 } from '../src/subagent-config.ts'
-import { AGENTS_MD_SOURCE_KINDS, filterAgentsMdMessages } from '../src/host/subagent-context.ts'
+import { AGENTS_MD_SOURCE_KINDS, filterAgentsMdMessages, installSubagentRuntime } from '../src/host/subagent-context.ts'
 
 test('子代理配置归一化：缺省用默认值，坏项/未知字段丢弃，重名保留第一条', () => {
   assert.deepEqual(normalizeSubagentsConfig(undefined), DEFAULT_SUBAGENTS_CONFIG)
@@ -267,4 +267,38 @@ test('选项归一化：旧 Host 缺字段/坏字段回落不可用，合法项�
   // 不可用时的 items 被清空
   const off = normalizeSubagentOptions({ presets: { available: false, items: [{ id: 'x' }] } })
   assert.deepEqual(off.presets.items, [])
+})
+
+test('子代理名称解析：UNAUTHORIZED 静默回退登记名，非预期错误仍记录诊断', () => {
+  const contexts = new Map()
+  const notes = []
+  let throwError = null
+  const ctx = {
+    get: name => name === 'subagents'
+      ? { namesOf: () => { throw throwError } }
+      : undefined,
+    systemPrompt: {
+      getContextOrder: () => 100,
+      context: entry => { contexts.set(entry.name, entry) },
+    },
+  }
+  const runtime = {
+    subagentSessionOf: id => id === 'child-1'
+      ? { configName: 'c', injectAgentsMd: false, identity: { mode: 'auto', source: 'config' }, name: '审查员', createdAt: '2026-01-01T00:00:00.000Z' }
+      : undefined,
+  }
+  installSubagentRuntime(ctx, runtime, (source, error) => notes.push({ source, error }))
+  const identityContext = contexts.get('workspace-mods:subagent-identity')
+  assert.ok(identityContext)
+
+  throwError = Object.assign(new Error('agent has no active runtime owner'), { code: 'UNAUTHORIZED' })
+  const textUnauthorized = identityContext.text({ agent: { session: { id: 'child-1' } } })
+  assert.match(textUnauthorized, /审查员/)
+  assert.equal(notes.length, 0, 'UNAUTHORIZED 属预期状态，不刷诊断日志')
+
+  throwError = new Error('boom')
+  const textOther = identityContext.text({ agent: { session: { id: 'child-1' } } })
+  assert.match(textOther, /审查员/)
+  assert.equal(notes.length, 1, '非预期错误仍记录诊断')
+  assert.equal(notes[0].source, 'subagent names')
 })

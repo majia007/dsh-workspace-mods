@@ -185,7 +185,9 @@ export function installSubagentRuntime(
       const names = service?.namesOf?.(agent)
       if (typeof names?.self === 'string' && names.self !== '') return names.self
     } catch (error) {
-      note('subagent names', error)
+      // 离线/独立打开历史子代理时宿主 rootOf 必抛 UNAUTHORIZED,属预期状态,静默回退到登记名。
+      const code = (error as { code?: unknown } | null)?.code
+      if (code !== 'UNAUTHORIZED') note('subagent names', error)
     }
     return typeof recordName === 'string' && recordName !== '' ? recordName : sessionId
   }
