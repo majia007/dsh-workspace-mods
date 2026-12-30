@@ -105,7 +105,7 @@ export interface WorkspaceProfileState {
   readonly messaging: MessagingConfig
   /** Git 工作树配置（池目录 / 子仓库递归深度）；同一份文件、同一份快照。 */
   readonly worktree: WorktreeConfig
-  /** `@` 补全匹配目录配置（相对搜索根的额外匹配目录）；同一份文件、同一份快照。 */
+  /** `@` 补全配置（相对搜索根的额外匹配目录与每目录条目预算）；同一份文件、同一份快照。 */
   readonly reference: ReferenceConfig
   /** 子代理配置（具名子代理列表、描述信息/上下文提示与默认描述信息）。 */
   readonly subagents: SubagentsConfig

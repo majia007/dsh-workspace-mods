@@ -222,20 +222,61 @@ test('mainDirOf 读时回落不反写；同组重复绑定不覆盖 mainDir；�
   assert.deepEqual(store.state.sessions.s1, { profileId: 'p1', mainDir: gamma })
 })
 
-test('@ 匹配目录配置严格校验：合法项归一化落盘，非法返回原因且不写状态', () => {
+test('@ 匹配目录、索引预算与搜索行为配置严格校验：合法项归一化落盘，非法返回原因且不写状态', () => {
   const store = makeStore({ version: 4, profiles: [], sessions: {} })
   const runtime = createProfileRuntime(makeCtx(), store, () => {})
+  const valid = {
+    directories: [' .agents/ ', 'docs\\.notes'],
+    maxEntries: 100000,
+    unlimitedOnEmpty: false,
+    slashAsSeparator: true,
+  }
   assert.equal('reference' in store.state, false)
-  assert.equal(runtime.saveReference({ directories: [' .agents/ ', 'docs\\.notes'] }).ok, true)
-  assert.deepEqual(store.state.reference, { directories: ['.agents', 'docs/.notes'] })
+  assert.equal(runtime.saveReference(valid).ok, true)
+  assert.deepEqual(store.state.reference, {
+    directories: ['.agents', 'docs/.notes'],
+    maxEntries: 100000,
+    unlimitedOnEmpty: false,
+    slashAsSeparator: true,
+  })
 
-  for (const bad of [null, { directories: 'x' }, { directories: [''] }, { directories: ['/abs'] }, { directories: ['../x'] }, { directories: ['.agents', '.agents/'] }]) {
+  for (const bad of [
+    null,
+    { ...valid, directories: 'x' },
+    { ...valid, directories: [''] },
+    { ...valid, directories: ['/abs'] },
+    { ...valid, directories: ['../x'] },
+    { ...valid, directories: ['.agents', '.agents/'] },
+    { directories: [], maxEntries: 50000 },
+    { directories: [], maxEntries: 50000, unlimitedOnEmpty: true },
+    { ...valid, maxEntries: 99 },
+    { ...valid, maxEntries: 1000001 },
+    { ...valid, maxEntries: 1.5 },
+    { ...valid, unlimitedOnEmpty: 'yes' },
+    { ...valid, slashAsSeparator: 'yes' },
+    { ...valid, slashAsSeparator: undefined },
+  ]) {
     const result = runtime.saveReference(bad)
     assert.equal(result.ok, false, JSON.stringify(bad))
   }
-  assert.deepEqual(store.state.reference, { directories: ['.agents', 'docs/.notes'] }, '非法保存不改状态')
-  assert.equal(runtime.saveReference({ directories: [] }).ok, true)
-  assert.deepEqual(store.state.reference, { directories: [] })
+  assert.deepEqual(store.state.reference, {
+    directories: ['.agents', 'docs/.notes'],
+    maxEntries: 100000,
+    unlimitedOnEmpty: false,
+    slashAsSeparator: true,
+  }, '非法保存不改状态')
+  assert.equal(runtime.saveReference({
+    directories: [],
+    maxEntries: 50000,
+    unlimitedOnEmpty: true,
+    slashAsSeparator: false,
+  }).ok, true)
+  assert.deepEqual(store.state.reference, {
+    directories: [],
+    maxEntries: 50000,
+    unlimitedOnEmpty: true,
+    slashAsSeparator: false,
+  })
 })
 
 test('workspaceGroups 对外服务：有效目录随 worktree 切换更新并触发 onChange，可写根同口径', () => {

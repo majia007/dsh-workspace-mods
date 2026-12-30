@@ -27,6 +27,7 @@
 import { lstat, readdir } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { insideDirectory } from './profiles.ts'
+import { REFERENCE_MAX_ENTRIES_DEFAULT } from '../reference-config.ts'
 
 /** 一条补全候选；形状与宿主 `@deepseek-ai/dsh-file-reference` 的 `FileReferenceCandidate` 相同。 */
 export interface ReferenceCandidate {
@@ -61,8 +62,8 @@ export interface ScanRoot {
 /** 一次查询最多返回的候选数（与宿主默认值同量级，避免菜单被工作组的目录灌满）。 */
 export const REFERENCE_MAX_RESULTS = 20
 
-/** 一棵索引最多收录的条目数；超出后不再往下走，只保留已收录的部分。 */
-export const REFERENCE_MAX_ENTRIES = 20_000
+/** 每个搜索根默认最多收录的条目数（配置项 `reference.maxEntries` 的默认值）。 */
+export const REFERENCE_MAX_ENTRIES = REFERENCE_MAX_ENTRIES_DEFAULT
 
 /**
  * 不遍历、不列举的目录名（与宿主 `DEFAULT_FILE_SEARCH_EXCLUDED_DIRECTORIES` 同值）。
@@ -130,23 +131,37 @@ function joinDisplay(prefix: string, name: string): string {
 
 /**
  * 递归收录一组搜索根下的文件与目录。
+ *
+ * `maxEntries` 是**每个搜索根各自**的收录预算：每个根从根目录重新计数，互不挤占；
+ * 合并进同一张 map 后总条目可以超过这个值。不同根的候选按路径去重，同一路径既隐藏
+ * 又可见时保留可见标记。遍历是广度优先（队列 + 游标），同一层级的路径先于深层出现。
  * @param roots - 搜索根（普通根与配置的匹配目录）。
- * @param options - `cwd` 用来跳过普通根里与宿主索引重叠的子树，`signal` 取消本次遍历。
+ * @param options - `cwd` 用来跳过普通根里与宿主索引重叠的子树，`signal` 取消本次遍历，`maxEntries` 为每个根的条目预算；
+ *   `stopWhen` 返回 true 时立即停止全部根的搜索（空结果兜底搜索收够匹配时用）；`onLimit` 在某个根
+ *   触及条目预算时回调（调用方据此判断索引是否被截断、空结果时是否需要兜底）。
  * @returns 候选（带默认隐藏标记）；遍历期间目录被删或不可读只丢那一支。
  */
 export async function scanRoots(
   roots: readonly ScanRoot[],
-  options: { readonly cwd?: string; readonly signal: AbortSignal; readonly maxEntries?: number },
+  options: {
+    readonly cwd?: string
+    readonly signal: AbortSignal
+    readonly maxEntries?: number
+    readonly stopWhen?: (candidate: ScannedCandidate) => boolean
+    readonly onLimit?: (root: string) => void
+  },
 ): Promise<ScannedCandidate[]> {
   const maxEntries = options.maxEntries ?? REFERENCE_MAX_ENTRIES
   const scanned = new Map<string, ScannedCandidate>()
+  let stopped = false
   for (const root of roots) {
-    if (scanned.size >= maxEntries) break
+    if (stopped) break
     const prepared = prepareRoot(root)
     const queue: Array<{ readonly absolute: string; readonly display: string; readonly hidden: boolean }> = [
       { absolute: prepared.absolute, display: prepared.displayRoot, hidden: false },
     ]
-    for (let cursor = 0; cursor < queue.length && scanned.size < maxEntries; cursor += 1) {
+    let counted = 0
+    for (let cursor = 0; cursor < queue.length && counted < maxEntries && !stopped; cursor += 1) {
       options.signal.throwIfAborted()
       const directory = queue[cursor]
       if (directory === undefined) break
@@ -161,7 +176,7 @@ export async function scanRoots(
       options.signal.throwIfAborted()
       entries.sort((left, right) => compareText(left.name, right.name))
       for (const entry of entries) {
-        if (scanned.size >= maxEntries) break
+        if (counted >= maxEntries || stopped) break
         const absolute = join(directory.absolute, entry.name)
         // 落在会话工作目录里的整棵子树由宿主自己的索引负责：同一文件出现两次只会让菜单变长
         // （匹配目录不在此列——配置过的隐藏目录本来就要由这里补进来）。
@@ -173,15 +188,26 @@ export async function scanRoots(
         const display = joinDisplay(directory.display, entry.name)
         const key = pathKey(absolute)
         const existing = scanned.get(key)
+        let current: ScannedCandidate
         if (existing === undefined) {
-          scanned.set(key, { path: display, kind: isDirectory ? 'directory' : 'file', hidden })
+          current = { path: display, kind: isDirectory ? 'directory' : 'file', hidden }
+          scanned.set(key, current)
         } else if (existing.hidden && !hidden) {
           // 同一条路径既在普通根的隐藏子树里、又是配置的匹配目录：按可见的那份算。
-          scanned.set(key, { ...existing, hidden: false })
+          current = { ...existing, hidden: false }
+          scanned.set(key, current)
+        } else {
+          current = existing
         }
+        counted += 1
         if (isDirectory) queue.push({ absolute, display, hidden })
+        if (options.stopWhen?.(current) === true) {
+          stopped = true
+          break
+        }
       }
     }
+    if (!stopped && counted >= maxEntries) options.onLimit?.(root.path)
   }
   return [...scanned.values()]
 }
@@ -358,6 +384,91 @@ export function rankReferences(
     || (query === '' ? 0 : left.candidate.path.length - right.candidate.path.length)
     || compareText(left.candidate.path, right.candidate.path))
   return ranked.slice(0, limit).map(entry => entry.candidate)
+}
+
+/** 候选是否满足查询的隐藏规则：点开头或含 `/.` 的查询才显示隐藏候选。 */
+function visibleForQuery(candidate: ScannedCandidate, query: string): boolean {
+  if (!candidate.hidden) return true
+  return query.startsWith('.') || query.includes('/.')
+}
+
+/** 单条候选是否命中当前查询（含隐藏规则）；空结果兜底搜索的早停判据。 */
+export function matchesReference(candidate: ScannedCandidate, query: string): boolean {
+  return visibleForQuery(candidate, query) && scoreCandidate(candidate, query) !== undefined
+}
+
+/** 把 `/` 分隔的路径拆成非空段；查询与候选路径共用。 */
+function pathComponentsOf(path: string): string[] {
+  return path.split('/').filter(segment => segment !== '')
+}
+
+/** 单个片段对单个路径段的得分：只在同一段内做精确/前缀/包含/子序列匹配，不跨目录拼字。 */
+function scorePathComponent(component: string, fragment: string): number | undefined {
+  const name = component.toLowerCase()
+  const needle = fragment.toLowerCase()
+  if (name === needle) return 1_000
+  if (name.startsWith(needle)) return 900
+  if (name.includes(needle)) return 700
+  const subsequence = subsequenceScore(name, needle)
+  return subsequence === undefined ? undefined : 300 + subsequence
+}
+
+/**
+ * `/` 分隔查询的得分：每个片段只能命中一个路径段（不能跨目录拼字），片段按顺序命中
+ * 路径中的若干段（中间允许跳过其它目录），取总分最高的合法命中。
+ */
+function scoreSegmentQuery(candidate: ReferenceCandidate, query: string): number | undefined {
+  const fragments = pathComponentsOf(query)
+  const components = pathComponentsOf(candidate.path)
+  if (fragments.length === 0 || components.length === 0) return undefined
+  let previous: number[] = []
+  for (let fragmentIndex = 0; fragmentIndex < fragments.length; fragmentIndex += 1) {
+    const next: number[] = new Array<number>(components.length).fill(Number.NEGATIVE_INFINITY)
+    let bestBefore = Number.NEGATIVE_INFINITY
+    const fragment = fragments[fragmentIndex] ?? ''
+    for (let componentIndex = 0; componentIndex < components.length; componentIndex += 1) {
+      if (fragmentIndex > 0 && componentIndex > 0) {
+        bestBefore = Math.max(bestBefore, previous[componentIndex - 1] ?? Number.NEGATIVE_INFINITY)
+      }
+      const score = scorePathComponent(components[componentIndex] ?? '', fragment)
+      if (score === undefined) continue
+      if (fragmentIndex === 0) next[componentIndex] = score
+      else if (bestBefore !== Number.NEGATIVE_INFINITY) next[componentIndex] = bestBefore + score
+    }
+    previous = next
+  }
+  const best = Math.max(...previous)
+  if (!Number.isFinite(best)) return undefined
+  return best + (candidate.kind === 'directory' ? 25 : 0)
+}
+
+/**
+ * 按 `/` 拆段匹配候选并排序：每个片段只在一个路径段内模糊匹配，片段之间按路径顺序
+ * 允许跳过中间目录；用于「把 / 当作路径分隔符」开关打开时的相对查询。
+ */
+export function rankPathSegments(
+  candidates: readonly ScannedCandidate[],
+  query: string,
+  limit: number,
+): ReferenceCandidate[] {
+  const ranked: Array<{ candidate: ReferenceCandidate; score: number }> = []
+  for (const candidate of candidates) {
+    if (!visibleForQuery(candidate, query)) continue
+    const score = scoreSegmentQuery(candidate, query)
+    if (score === undefined) continue
+    ranked.push({ candidate: { path: candidate.path, kind: candidate.kind }, score })
+  }
+  ranked.sort((left, right) =>
+    right.score - left.score
+    || kindRank(left.candidate.kind) - kindRank(right.candidate.kind)
+    || left.candidate.path.length - right.candidate.path.length
+    || compareText(left.candidate.path, right.candidate.path))
+  return ranked.slice(0, limit).map(entry => entry.candidate)
+}
+
+/** 单条候选是否命中 `/` 分段查询（含隐藏规则）；空结果兜底搜索的早停判据。 */
+export function matchesPathSegments(candidate: ScannedCandidate, query: string): boolean {
+  return visibleForQuery(candidate, query) && scoreSegmentQuery(candidate, query) !== undefined
 }
 
 /** 单条候选对一个片段的得分；`undefined` 表示不匹配。 */

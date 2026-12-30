@@ -6,7 +6,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createReferenceCompletion } from '../src/host/reference-completion.ts'
-import { REFERENCE_MAX_RESULTS } from '../src/host/reference-index.ts'
+import { REFERENCE_MAX_RESULTS, scanRoots } from '../src/host/reference-index.ts'
 import { createProfileRuntime } from '../src/host/runtime.ts'
 
 const slash = path => path.replaceAll('\\', '/')
@@ -49,7 +49,7 @@ function mount(scopeFor, official = async () => []) {
 test('模糊匹配、dotfile 显式触发、绝对路径钻取、排除 node_modules 与相对路径透传', async () => {
   const { base, app, api } = await makeTree()
   const official = [{ path: 'src/main.ts', kind: 'file' }]
-  const { service, restore } = mount(() => ({ cwd: app, roots: [api] }), async () => official)
+  const { service, restore } = mount(() => ({ cwd: app, roots: [api], slashAsSeparator: false }), async () => official)
   const signal = () => new AbortController().signal
   try {
     // 空查询：宿主行在前，附加目录第一层在后
@@ -107,9 +107,27 @@ test('工作目录子树去重与 runtime.completionRoots 对称范围', async (
     },
     () => {},
   )
-  assert.deepEqual(runtime.completionRoots({ id: 's1', header: { cwd: 'D:\\work\\app' } }), { cwd: 'D:\\work\\app', roots: ['D:\\work\\api'] })
-  assert.deepEqual(runtime.completionRoots({ id: 's1', header: { cwd: 'D:\\work\\api' } }), { cwd: 'D:\\work\\api', roots: ['D:\\work\\app'] })
-  assert.deepEqual(runtime.completionRoots({ id: 's2', header: { cwd: 'D:\\work\\app' } }), { cwd: 'D:\\work\\app', roots: [] })
+  assert.deepEqual(runtime.completionRoots({ id: 's1', header: { cwd: 'D:\\work\\app' } }), {
+    cwd: 'D:\\work\\app',
+    roots: ['D:\\work\\api'],
+    maxEntries: 50000,
+    unlimitedOnEmpty: true,
+    slashAsSeparator: true,
+  })
+  assert.deepEqual(runtime.completionRoots({ id: 's1', header: { cwd: 'D:\\work\\api' } }), {
+    cwd: 'D:\\work\\api',
+    roots: ['D:\\work\\app'],
+    maxEntries: 50000,
+    unlimitedOnEmpty: true,
+    slashAsSeparator: true,
+  })
+  assert.deepEqual(runtime.completionRoots({ id: 's2', header: { cwd: 'D:\\work\\app' } }), {
+    cwd: 'D:\\work\\app',
+    roots: [],
+    maxEntries: 50000,
+    unlimitedOnEmpty: true,
+    slashAsSeparator: true,
+  })
 })
 
 test('stale-while-revalidate 后台重建与同范围多会话共享索引', async () => {
@@ -251,7 +269,12 @@ test('runtime.completionRoots 把配置的匹配目录解析到 cwd 与工作组
         version: 4,
         profiles: [{ id: 'p1', name: '一号', root: 'D:\\work\\app', rootAlias: 'app', extras: [{ alias: 'api', path: 'D:\\work\\api' }] }],
         sessions: { s1: { profileId: 'p1' } },
-        reference: { directories: ['.agents', 'docs/.notes'] },
+        reference: {
+          directories: ['.agents', 'docs/.notes'],
+          maxEntries: 100000,
+          unlimitedOnEmpty: false,
+          slashAsSeparator: false,
+        },
       },
       persistSoon() {}, persistNow() {}, load() {}, syncFromDisk() {}, flush() {},
     },
@@ -266,10 +289,118 @@ test('runtime.completionRoots 把配置的匹配目录解析到 cwd 与工作组
       join(app, '.agents'), join(app, 'docs/.notes'),
       join(api, '.agents'), join(api, 'docs/.notes'),
     ],
+    maxEntries: 100000,
+    unlimitedOnEmpty: false,
+    slashAsSeparator: false,
   })
   assert.deepEqual(runtime.completionRoots({ id: 's9', header: { cwd: app } }), {
     cwd: app,
     roots: [],
     matchRoots: [join(app, '.agents'), join(app, 'docs/.notes')],
+    maxEntries: 100000,
+    unlimitedOnEmpty: false,
+    slashAsSeparator: false,
   })
+})
+
+test('每个搜索根独立应用条目预算，合并总数可超过单根预算', async () => {
+  const { base } = await makeTree()
+  const first = join(base, 'budget-first')
+  const second = join(base, 'budget-second')
+  await mkdir(first, { recursive: true })
+  await mkdir(second, { recursive: true })
+  for (const name of ['a-1.ts', 'a-2.ts', 'a-3.ts']) {
+    await writeFile(join(first, name), 'x')
+    await writeFile(join(second, name), 'x')
+  }
+  try {
+    const entries = await scanRoots(
+      [{ path: first }, { path: second }],
+      { signal: new AbortController().signal, maxEntries: 2 },
+    )
+    assert.equal(entries.filter(entry => entry.path.startsWith(slash(first))).length, 2)
+    assert.equal(entries.filter(entry => entry.path.startsWith(slash(second))).length, 2)
+    assert.equal(entries.length, 4, '总数可以超过单根预算')
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('索引预算计入补全范围缓存键并传给扫描', async () => {
+  const { base } = await makeTree()
+  const root = join(base, 'budget-root')
+  await mkdir(root, { recursive: true })
+  for (const name of ['b-0.ts', 'b-1.ts', 'b-2.ts']) await writeFile(join(root, name), 'x')
+  let maxEntries = 1
+  const { service, restore } = mount(() => ({ roots: [root], maxEntries }))
+  const signal = () => new AbortController().signal
+  try {
+    const limited = await service.list({ session: { id: 's1' } }, 'b-', signal())
+    assert.equal(limited.length, 1)
+    maxEntries = 100
+    const full = await service.list({ session: { id: 's1' } }, 'b-', signal())
+    assert.equal(full.length, 3)
+  } finally {
+    restore()
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('把 / 当作路径分隔符：片段只在单段内模糊匹配、可跳过中间目录并搜索 cwd', async () => {
+  const { base, app, api } = await makeTree()
+  await mkdir(join(app, 'dsh-test', 'nested'), { recursive: true })
+  await writeFile(join(app, 'dsh-test', 'nested', 'file.ts'), 'x')
+  await mkdir(join(api, 'aaa111', 'ccc', '22vvvv22'), { recursive: true })
+  await writeFile(join(api, 'aaa111', 'ccc', '22vvvv22', 'target.ts'), 'x')
+  await mkdir(join(api, 'abc'), { recursive: true })
+  await writeFile(join(api, 'abc', 'def.txt'), 'x')
+  const scope = { cwd: app, roots: [api], slashAsSeparator: true, unlimitedOnEmpty: false }
+  const { service, restore } = mount(() => scope)
+  const signal = () => new AbortController().signal
+  try {
+    // aaa/vvv: aaa 命中 aaa111、vvv 命中后面的 22vvvv22（中间跳过 ccc）
+    const gap = await service.list({ session: { id: 's1' } }, 'aaa/vvv', signal())
+    assert.ok(gap.some(r => r.path === slash(join(api, 'aaa111', 'ccc', '22vvvv22'))))
+    // 单段不能跨目录拼字：ad 跨了 abc/def.txt 两个目录，不应命中
+    const across = await service.list({ session: { id: 's1' } }, 'ad/', signal())
+    assert.equal(across.some(r => r.path.includes('abc')), false)
+    // cwd 也进索引：dsh/ 应命中 cwd 下 dsh-test
+    const cwd = await service.list({ session: { id: 's1' } }, 'dsh/', signal())
+    assert.ok(cwd.some(r => r.path === 'dsh-test'))
+    // 关闭开关时含 / 的相对查询仍交给宿主
+    const off = mount(() => ({ ...scope, slashAsSeparator: false }), async () => [{ path: 'src/main.ts', kind: 'file' }])
+    try {
+      assert.deepEqual(
+        await off.service.list({ session: { id: 's1' } }, 'src/', signal()),
+        [{ path: 'src/main.ts', kind: 'file' }],
+      )
+    } finally {
+      off.restore()
+    }
+  } finally {
+    restore()
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('空结果时忽略每目录上限继续搜索（开关开/关）', async () => {
+  const { base } = await makeTree()
+  const root = join(base, 'fallback-root')
+  await mkdir(root, { recursive: true })
+  await writeFile(join(root, 'a-first.ts'), 'x')
+  await writeFile(join(root, 'z-target.ts'), 'x')
+  const on = mount(() => ({ roots: [root], maxEntries: 1, unlimitedOnEmpty: true }), async () => [])
+  const off = mount(() => ({ roots: [root], maxEntries: 1, unlimitedOnEmpty: false }), async () => [])
+  const signal = () => new AbortController().signal
+  try {
+    // 受限索引只收 a-first.ts，target 在受限索引查不到，走兜底搜索命中
+    const hit = await on.service.list({ session: { id: 's1' } }, 'target', signal())
+    assert.deepEqual(hit, [{ path: slash(join(root, 'z-target.ts')), kind: 'file' }])
+    const miss = await off.service.list({ session: { id: 's1' } }, 'target', signal())
+    assert.deepEqual(miss, [])
+  } finally {
+    on.restore()
+    off.restore()
+    await rm(base, { recursive: true, force: true })
+  }
 })

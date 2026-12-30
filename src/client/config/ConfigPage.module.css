@@ -94,7 +94,8 @@
 .configPageTabActive:focus-visible,
 .configPageRemoveItem:focus-visible,
 .configPageItemToggle:focus-visible,
-.configPageSubagentTitleButton:focus-visible {
+.configPageSubagentTitleButton:focus-visible,
+.configPageSwitchRow:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, AccentColor));
   outline-offset: 1px;
 }
@@ -483,6 +484,66 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+/* 搜索行为开关：按钮 + role=switch；轨道几何抄宿主 Switch（36×20 + 16 圆点，全圆配 corner-shape）。 */
+.configPageSwitchRow {
+  appearance: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.configPageSwitchTrack {
+  flex: none;
+  box-sizing: border-box;
+  width: 36px;
+  height: 20px;
+  padding: 2px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--dsw-alias-border-l3, color-mix(in srgb, CanvasText 18%, transparent));
+  transition: background 0.15s ease;
+}
+
+.configPageSwitchTrack[data-on='1'] {
+  background: var(--dsw-alias-brand-primary, AccentColor);
+}
+
+.configPageSwitchThumb {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--dsw-alias-bg-layer-1, Canvas);
+  box-shadow: var(--dsw-elevation-soft, 0 1px 2px color-mix(in srgb, CanvasText 20%, transparent));
+  transition: transform 0.15s ease;
+}
+
+.configPageSwitchTrack[data-on='1'] .configPageSwitchThumb {
+  transform: translateX(16px);
+}
+
+.configPageSwitchBody {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.configPageSwitchLabel {
+  color: var(--dsw-alias-label-secondary, GrayText);
+  font-size: var(--dsws-fs-13, 13px);
+  line-height: calc(20px + var(--dsws-font-boost, 0px));
 }
 
 /* ---------- 页签动作行与状态行 ---------- */

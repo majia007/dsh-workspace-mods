@@ -41,7 +41,10 @@
     "depth": 3                // 子仓库递归层数：0..6，0 = 不自动检出子仓库
   },
   "reference": {
-    "directories": []        // @ 补全匹配目录（相对搜索根，如 ".agents"，最多 20 条）
+    "directories": [],       // @ 补全匹配目录（相对搜索根，如 ".agents"，最多 20 条）
+    "maxEntries": 50000,     // 每个搜索根最多收录条目数：100..1000000，各根独立计数，合并总数可超过此值
+    "unlimitedOnEmpty": true, // 受限索引零结果时忽略每目录预算继续搜索（默认开）
+    "slashAsSeparator": true  // 把相对查询里的 / 当路径分隔符拆段模糊匹配（默认开）
   },
   "subagents": {            // 具名子代理配置（描述信息/上下文提示）+ 默认描述信息（见 subagent-profiles.md）
     "identityFallback": "auto",
@@ -65,7 +68,9 @@
   小时夹到 `0..8760`、窗口夹到 `1..3600`、条数夹到 `1..1000`、`readMode` 非 `full` 一律 `body`、
   `readLimit` 夹到 `1..100`（非数字回落默认 `5 / 0`、`60 / 30`、`body / 20`）；工作树目录非法
   （绝对路径、`..`、空段）回落 `.worktrees`，深度夹到 `0..6`、坏值回落 3；`reference.directories`
-  逐条按 `normalizeReferenceDirectory` 校验（坏项丢弃、去重、最多 20 条）。`subagents` 读入用宽松
+  逐条按 `normalizeReferenceDirectory` 校验（坏项丢弃、去重、最多 20 条），`reference.maxEntries`
+  夹到 `100..1000000`、坏值回落默认 `50000`（每个搜索根的条目预算，不是整棵索引总上限）；
+  `reference.unlimitedOnEmpty` / `reference.slashAsSeparator` 非布尔值回落默认 `true`。`subagents` 读入用宽松
   归一化（坏字段丢弃）；保存时用严格校验（非法值返回 400、不落盘）。
 - Host 与客户端各调一次（同一份 normalize / validate）：客户端提交前校验一次，Host 不信客户端再
   归一或校验一次。
@@ -88,7 +93,8 @@
   - `display`：`{ action: 'display', visibleLimit, collapseHours }`；
   - `messaging`：`{ action: 'messaging', windowSeconds, maxMessages, readMode, readLimit }`；
   - `worktree-config`：`{ action: 'worktree-config', directory, depth }`；
-  - `reference`：`{ action: 'reference', directories: string[] }`，严格校验，失败 400 且不写状态；
+  - `reference`：`{ action: 'reference', directories: string[], maxEntries: number, unlimitedOnEmpty: boolean,
+    slashAsSeparator: boolean }`，严格校验（含预算 `100..1000000` 整数与两个布尔开关），失败 400 且不写状态；
   - `subagents`：`{ action: 'subagents', subagents: <严格校验后的配置> }`，校验失败 400 且不写状态。
 - 全部动作共用 connection 信任栅栏（`admit` / 回退 `requestRejection`，失败 401/403 由栅栏决定）、
   POST 要求 `application/json`（否则 415）、非法 body 400；配置动作都不改绑定、不触发工作区登记刷新。
@@ -130,8 +136,8 @@
 
 - 每页签持有自己的草稿（数字保持输入框文本，下拉保持原始值；提交时才校验/转换）。基线是最近一份
   宿主快照；脏判定按页签比较归一化后的值（子代理条目去文本首尾空白、下拉值原样、`custom` 之外忽略
-  `descriptionText` / `contextPromptText`；@ 匹配目录按项去首尾空白比较），所以「改过又还原」能判回干净。页签圆点、`保存` 与 `还原` 的禁用都看本页签脏判定。
-- `保存` 只提交**当前页签**的动作（`display` / `messaging` / `worktree-config` / `subagents`）；提交前
+  `descriptionText` / `contextPromptText`；@ 匹配目录按项去首尾空白比较，索引预算按数字文本去空白比较，搜索行为两个开关按布尔值原样比较），所以「改过又还原」能判回干净。页签圆点、`保存` 与 `还原` 的禁用都看本页签脏判定。
+- `保存` 只提交**当前页签**的动作（`display` / `messaging` / `reference` / `worktree-config` / `subagents`）；提交前
   客户端先校验（`buildSaveAction`），非法输入不发请求、错误写进本页签状态行。保存中该页签两个按钮
   都禁用（保存按钮文字「保存中…」），其余页签互不阻塞。
 - 保存成功：用返回快照更新基线——已保存页签草稿回到宿主值（保存期间该页签又被改过时保留更新的
@@ -189,12 +195,28 @@
   底部「添加目录」按钮，最多 20 条）。说明写：每条填相对路径，会在每个搜索根（会话当前工作目录与
   工作组各条目录）下查找同名子目录并并进 `@` 补全；目录名以 `.` 开头也能默认命中（不被隐藏规则过滤），
   目录内部的隐藏文件仍按原规则（片段以 `.` 开头才显示）；不配置时行为与之前一致。
+- 卡片「补全索引」：每个目录最多收录（`data-field="reference.maxEntries"`、
+  `aria-label="每个目录最多收录的索引条目数"`，单位「条」）。说明写范围 `100–1000000`、默认 `50000`；
+  每个搜索根（工作组各条目录与配置的匹配目录）各自独立应用这个预算、互不挤占，合并后的索引总条目
+  可以超过这个值；保存后下一次查询按新预算重建索引。
+- 卡片「搜索行为」：两个 `role="switch"` 按钮整行可点（`aria-checked` 同步选中态）：
+  「空结果时忽略单目录上限继续搜索」（`data-field="reference.unlimitedOnEmpty"`）：受限索引零结果时
+  忽略每目录预算继续向下搜索，直到收满一屏匹配或确认没有结果；「把 / 当作路径分隔符匹配」
+  （`data-field="reference.slashAsSeparator"`）：含 `/` 的相对查询拆成多段，每段只在一个路径段内
+  模糊匹配（不能跨目录拼字），各段按路径顺序允许跳过中间目录；例如 `aaa/vvv` 可匹配
+  `aaa111/ccc/22vvvv22`，并同时搜索当前工作目录与工作组各目录。两个开关默认都开。
 - 校验与归一化：`src/reference-config.ts` 的 `normalizeReferenceDirectory` 去首尾空白、反斜杠转 `/`、
   去尾 `/` 与开头 `./`；空项、绝对路径、含空段/`.`/`..`、超 200 字符都拒绝，重复项报错。最多 20 条。
-- 提交动作：`{ action: 'reference', directories: [...] }`；客户端先校验（`validateReferenceDraft`），
-  非法不发请求并把错误写进页签状态行；Host 再调 `validateReferenceInput` 严格校验（非法 400、不落盘）。
+  `maxEntries` 必须是 `100–1000000` 的整数（读盘归一越界夹紧、坏值回落 `50000`）；两个开关必须是布尔值
+  （读盘归一坏值回落 `true`）。
+- 提交动作：`{ action: 'reference', directories: [...], maxEntries, unlimitedOnEmpty, slashAsSeparator }`；
+  客户端先校验（`validateReferenceDraft`），非法不发请求并把错误写进页签状态行；Host 再调
+  `validateReferenceInput` 严格校验（非法 400、不落盘）。
 - 生效：Host 每次 `@` 补全查询时从 `runtime.state().reference` 现解析匹配目录（cwd + 工作组各条目录
-  下的相对路径，去重、不要求目录已存在），补全范围缓存键包含匹配目录，保存后下一次查询自动换用新索引。
+  下的相对路径，去重、不要求目录已存在）、每个搜索根的条目预算与两个搜索行为开关；补全范围缓存键包含
+  匹配目录、索引预算与开关，保存后下一次查询自动换用新索引。扫描是广度优先（BFS，队列 + 游标），
+  受限索引零结果、本轮索引确实被单目录预算截断且开关打开时，无预算兜底搜索同样按广度优先继续、
+  收满一屏匹配或穷尽即停（完整索引本来就没有匹配时不会绕过陈旧缓存重扫磁盘）。
 
 ### 4. Git 工作树（`worktree`）
 
@@ -288,7 +310,11 @@
      未显式传 `mode`/`limit` 的 `session_read` 调用里确认按新默认读取。切到「@ 补全」页签，添加 `.agents`
      并保存；回到会话输入 `@`，菜单应出现工作目录与工作组各目录下 `.agents` 里的文件（不因目录名以 `.`
      开头被隐藏），裸片段也能命中；目录内部的 `.` 开头文件仍要输入 `.` 才出现；
-     `GET /workspace-mods/api/profiles` 的 `reference` 字段为 `{ "directories": [".agents"] }`。
+     `GET /workspace-mods/api/profiles` 的 `reference` 字段为
+     `{ "directories": [".agents"], "maxEntries": 50000, "unlimitedOnEmpty": true, "slashAsSeparator": true }`。
+     把「每个目录最多收录」改成 `100000` 保存，`reference.maxEntries` 应变为 `100000`，下一次查询按新预算重建索引；
+     在输入框敲 `@aaa/vvv`（相对查询含 `/`）应出现各目录里按路径段模糊匹配的候选（如 `aaa111/ccc/22vvvv22` 下的条目）；
+     关掉「把 / 当作路径分隔符匹配」保存后再敲 `@src/`，含 `/` 的相对查询回到只交宿主钻取。
   6. 在「Git 工作树」里把池目录改成 `.wt`、深度改成 2，保存；新建一个 worktree，检出应落在
      `<源仓库>/.wt/<编码分支>`（默认池目录是 `.worktrees`），父仓库下第 3 层的子仓库不再自动检出。
   7. 重启桌面后配置仍在（`$DSH_HOME/workspace-mods.json` 的 `version: 4` 与五段配置字段）。若机器上只有
@@ -300,7 +326,8 @@
   9. 边界：输入 0 / 1000 / 小数 / 空串，保存应拒绝或夹紧（条数最小 1、小时最小 0、窗口最小 1 秒、
      消息条数最小 1、默认条数 1–100）；工作树目录填绝对路径或 `..` 应拒绝，深度超出 0–6 应拒绝；
      @ 匹配目录填绝对路径、`..`、空项或重复项应被客户端拦下（Host 也返回 400 且不落盘），填 `.agents`
-     应归一化保存；
+     应归一化保存；「每个目录最多收录」填 0 / 99 / 1000001 / 小数 / 空串应被拦下（Host 也返回 400）；
+     两个搜索行为开关前端只能切布尔值，Host 收非布尔值返回 400；
      子代理页签的空名称/重名/路由不成对/自定义描述信息或上下文提示为空应被客户端拦下或 Host 返回 400；运行中/待答/
      草稿/当前会话即使很老也不应被时间阈值藏起来。
   10. 旧入口已消失：插件页里本组合包详情页不再有「工作台配置」配置分区，组件行不再有「配置」控件。
@@ -312,7 +339,7 @@
 | `src/display.ts` | 显示配置类型、默认值、归一化（Host/Client 共用）与 `visibleSessionRows` |
 | `src/messaging.ts` | 限流与 `session_read` 默认值（`readMode` / `readLimit`）配置类型、默认值、归一化、脏检查（Host/Client 共用）与相关常量 |
 | `src/worktree-config.ts` | 工作树配置类型、默认值（`.worktrees` / 3）、目录校验与归一化（Host/Client 共用） |
-| `src/reference-config.ts` | @ 补全匹配目录配置类型、默认值（空列表）、目录归一化/严格校验与脏检查（Host/Client 共用） |
+| `src/reference-config.ts` | @ 补全匹配目录与每目录条目预算配置类型、默认值（空列表 / 50000）、目录与预算归一化/严格校验/脏检查（Host/Client 共用） |
 | `src/subagent-config.ts` | 具名子代理配置、描述信息与上下文提示、会话登记、选项结构的归一化/校验（Host/Client 共用） |
 | `src/host/send-limiter.ts` | 滑动窗口限流（纯逻辑，内存态） |
 | `src/host/profiles.ts` | `WorkspaceProfileState`（v4）的 `display` / `messaging` / `worktree` / `subagents` / `subagentSessions`、默认状态、读盘归一化、删除时保留 |

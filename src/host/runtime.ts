@@ -29,7 +29,7 @@ import { renderProfileContext } from './prompt.ts'
 import { normalizeDisplay } from '../display.ts'
 import { normalizeMessaging } from '../messaging.ts'
 import { normalizeWorktree } from '../worktree-config.ts'
-import { validateReferenceInput } from '../reference-config.ts'
+import { DEFAULT_REFERENCE, validateReferenceInput } from '../reference-config.ts'
 import {
   removeSubagentSession,
   upsertSubagentSession,
@@ -123,11 +123,15 @@ export interface ProfileRuntime {
    * 与提示、可写根同一口径：落在工作目录里的普通目录不返回（宿主那份索引本来就覆盖它），
    * 未归属工作组时 `roots` 为空；匹配目录不受此限——宿主默认会把隐藏目录从空/裸查询里
    * 滤掉，配置过的点目录要能默认命中。没有配置匹配目录时不带 `matchRoots`。
+   * `maxEntries` 是每个搜索根各自的条目预算（配置缺失时用默认值）；两个布尔值是搜索行为开关。
    */
   completionRoots(session: SessionLike): {
     readonly cwd?: string
     readonly roots: readonly string[]
     readonly matchRoots?: readonly string[]
+    readonly maxEntries: number
+    readonly unlimitedOnEmpty: boolean
+    readonly slashAsSeparator: boolean
   }
   /** 刷新一个会话的可写根（幂等）。 */
   refresh(session: SessionLike): void
@@ -518,7 +522,8 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
       const profile = resolveFor(session)
       const base = profile === undefined ? [] : effectiveDirsOf(profile, sessionIdOf(session))
       const roots = base.filter(dir => cwd === undefined || !insideDirectory(dir, cwd))
-      const configured = store.state.reference?.directories ?? []
+      const reference = store.state.reference
+      const configured = reference?.directories ?? []
       const matchRoots: string[] = []
       if (configured.length > 0) {
         const seen = new Set<string>()
@@ -536,6 +541,9 @@ export function createProfileRuntime(ctx: Context, store: ProfileStore, note: No
         ...(cwd === undefined ? {} : { cwd }),
         roots,
         ...(matchRoots.length === 0 ? {} : { matchRoots }),
+        maxEntries: reference?.maxEntries ?? DEFAULT_REFERENCE.maxEntries,
+        unlimitedOnEmpty: reference?.unlimitedOnEmpty ?? DEFAULT_REFERENCE.unlimitedOnEmpty,
+        slashAsSeparator: reference?.slashAsSeparator ?? DEFAULT_REFERENCE.slashAsSeparator,
       }
     },
     refresh,

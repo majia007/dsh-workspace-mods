@@ -1,23 +1,44 @@
 /**
- * `@` 补全的匹配位置配置：在会话工作目录与工作组各条目录之外，额外把若干相对子目录
- * 并进 `@` 补全。
+ * `@` 补全的匹配位置与索引预算配置：在会话工作目录与工作组各条目录之外，额外把若干
+ * 相对子目录并进 `@` 补全，并限制每个搜索根收录多少条目。
  *
  * 与 `worktree-config.ts` 同一套做法：Host 侧校验后写进 `$DSH_HOME/workspace-mods.json`
  * 的 `reference` 段，配置页客户端先校验并拒绝非法值、Host 再校验兜底。每条目录必须是
  * 相对路径、不能是绝对路径或含 `..`：它会被解析到每个搜索根（会话当前工作目录与工作组
  * 其余目录）下，例如 `.agents` 表示各根下的 `.agents` 目录。目录名以 `.` 开头是合法的
- * ——它就是用来把隐藏目录并进补全的。
+ * ——它就是用来把隐藏目录并进补全的。`maxEntries` 是**每个搜索根各自**的条目预算：
+ * 各根独立计数、互不挤占，合并后的索引总条目可以超过这个值。
  * @module reference-config
  */
 
-/** `@` 补全匹配位置配置。 */
+/** `@` 补全匹配位置与索引预算配置。 */
 export interface ReferenceConfig {
   /** 额外的匹配目录（相对搜索根，`/` 分隔、按配置顺序）。 */
   readonly directories: readonly string[]
+  /** 每个搜索根最多收录的条目数（各根独立应用，合并后总数可超过此值）。 */
+  readonly maxEntries: number
+  /** 按当前索引搜不到结果时，忽略每目录预算继续搜索直到找到匹配或穷尽。 */
+  readonly unlimitedOnEmpty: boolean
+  /** 把相对查询里的 `/` 当作路径分隔符：各片段只在单个路径段内模糊匹配。 */
+  readonly slashAsSeparator: boolean
 }
 
-/** 默认配置：不额外匹配任何目录（行为与只并工作组目录时一致）。 */
-export const DEFAULT_REFERENCE: ReferenceConfig = { directories: [] }
+/** 每个搜索根条目预算的默认值（与宿主单工作区索引默认 5 万条同量级）。 */
+export const REFERENCE_MAX_ENTRIES_DEFAULT = 50_000
+
+/** 每个搜索根条目预算的下限。 */
+export const REFERENCE_MAX_ENTRIES_MIN = 100
+
+/** 每个搜索根条目预算的上限：防止误填极大值把扫描与缓存撑爆。 */
+export const REFERENCE_MAX_ENTRIES_MAX = 1_000_000
+
+/** 默认配置：不额外匹配任何目录；每个搜索根默认收录 5 万条，两个搜索行为开关默认开启。 */
+export const DEFAULT_REFERENCE: ReferenceConfig = {
+  directories: [],
+  maxEntries: REFERENCE_MAX_ENTRIES_DEFAULT,
+  unlimitedOnEmpty: true,
+  slashAsSeparator: true,
+}
 
 /** 最多配置多少条匹配目录。 */
 export const REFERENCE_DIRECTORIES_MAX = 20
@@ -60,7 +81,17 @@ export function normalizeReference(raw: unknown): ReferenceConfig {
     directories.push(normalized)
     if (directories.length >= REFERENCE_DIRECTORIES_MAX) break
   }
-  return { directories }
+  const rawMaxEntries = record['maxEntries']
+  const maxEntries = typeof rawMaxEntries === 'number' && Number.isInteger(rawMaxEntries)
+    ? Math.min(REFERENCE_MAX_ENTRIES_MAX, Math.max(REFERENCE_MAX_ENTRIES_MIN, rawMaxEntries))
+    : REFERENCE_MAX_ENTRIES_DEFAULT
+  const unlimitedOnEmpty = typeof record['unlimitedOnEmpty'] === 'boolean'
+    ? record['unlimitedOnEmpty']
+    : DEFAULT_REFERENCE.unlimitedOnEmpty
+  const slashAsSeparator = typeof record['slashAsSeparator'] === 'boolean'
+    ? record['slashAsSeparator']
+    : DEFAULT_REFERENCE.slashAsSeparator
+  return { directories, maxEntries, unlimitedOnEmpty, slashAsSeparator }
 }
 
 /** 校验结果（与配置页 `ValidationResult` 同形，共享模块不依赖客户端）。 */
@@ -99,7 +130,28 @@ export function validateReferenceInput(input: unknown): ReferenceValidation {
     seen.add(normalized)
     directories.push(normalized)
   }
-  return { ok: true, value: { directories } }
+  const rawMaxEntries = record['maxEntries']
+  if (
+    typeof rawMaxEntries !== 'number' || !Number.isInteger(rawMaxEntries)
+    || rawMaxEntries < REFERENCE_MAX_ENTRIES_MIN || rawMaxEntries > REFERENCE_MAX_ENTRIES_MAX
+  ) {
+    return {
+      ok: false,
+      error: `每个目录最多收录必须是 ${REFERENCE_MAX_ENTRIES_MIN}–${REFERENCE_MAX_ENTRIES_MAX} 的整数`,
+    }
+  }
+  const unlimitedOnEmpty = record['unlimitedOnEmpty']
+  if (typeof unlimitedOnEmpty !== 'boolean') {
+    return { ok: false, error: '空结果时忽略单目录上限继续搜索必须是布尔值' }
+  }
+  const slashAsSeparator = record['slashAsSeparator']
+  if (typeof slashAsSeparator !== 'boolean') {
+    return { ok: false, error: '把 / 当作路径分隔符匹配必须是布尔值' }
+  }
+  return {
+    ok: true,
+    value: { directories, maxEntries: rawMaxEntries, unlimitedOnEmpty, slashAsSeparator },
+  }
 }
 
 /**
@@ -109,9 +161,17 @@ export function validateReferenceInput(input: unknown): ReferenceValidation {
  * @returns 是否不同。
  */
 export function referenceDraftDiffers(
-  draft: { readonly directories: readonly string[] },
+  draft: {
+    readonly directories: readonly string[]
+    readonly maxEntries: string
+    readonly unlimitedOnEmpty: boolean
+    readonly slashAsSeparator: boolean
+  },
   current: ReferenceConfig,
 ): boolean {
+  if (draft.unlimitedOnEmpty !== current.unlimitedOnEmpty) return true
+  if (draft.slashAsSeparator !== current.slashAsSeparator) return true
+  if (draft.maxEntries.trim() !== String(current.maxEntries)) return true
   if (draft.directories.length !== current.directories.length) return true
   return draft.directories.some((item, index) => item.trim() !== current.directories[index])
 }

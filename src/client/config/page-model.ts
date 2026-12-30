@@ -22,6 +22,7 @@ import {
   worktreeDraftDiffers, type WorktreeConfig,
 } from '../../worktree-config.ts'
 import {
+  DEFAULT_REFERENCE, REFERENCE_MAX_ENTRIES_DEFAULT, REFERENCE_MAX_ENTRIES_MAX, REFERENCE_MAX_ENTRIES_MIN,
   referenceDraftDiffers, validateReferenceInput, type ReferenceConfig,
 } from '../../reference-config.ts'
 import {
@@ -93,9 +94,12 @@ export interface WorktreeDraft {
   readonly depth: string
 }
 
-/** `@ 补全` 页签的草稿：每条目录保持输入框原始文本，提交时才校验/归一化。 */
+/** `@ 补全` 页签的草稿：目录与条目预算保持输入框原始文本，搜索行为开关保持布尔值。 */
 export interface ReferenceDraft {
   readonly directories: readonly string[]
+  readonly maxEntries: string
+  readonly unlimitedOnEmpty: boolean
+  readonly slashAsSeparator: boolean
 }
 
 /** 注入 AGENTS.md 的选择：空串 = 未配置（默认注入）。 */
@@ -286,9 +290,14 @@ export function messagingDraftFrom(config: MessagingConfig): MessagingDraft {
   }
 }
 
-/** `@ 补全`配置 → 草稿（旧快照缺字段时按空列表兜底）。 */
+/** `@ 补全`配置 → 草稿（旧快照缺字段时按空目录列表、默认预算与默认开关兜底）。 */
 export function referenceDraftFrom(config: ReferenceConfig | undefined): ReferenceDraft {
-  return { directories: config === undefined ? [] : [...config.directories] }
+  return {
+    directories: config === undefined ? [] : [...config.directories],
+    maxEntries: String(config?.maxEntries ?? REFERENCE_MAX_ENTRIES_DEFAULT),
+    unlimitedOnEmpty: config?.unlimitedOnEmpty ?? DEFAULT_REFERENCE.unlimitedOnEmpty,
+    slashAsSeparator: config?.slashAsSeparator ?? DEFAULT_REFERENCE.slashAsSeparator,
+  }
 }
 
 /** Git 工作树配置 → 草稿。 */
@@ -553,9 +562,18 @@ export function validateSubagentsDraft(draft: SubagentsDraft): ValidationResult<
   return { ok: true, value: result.value }
 }
 
-/** 校验 `@ 补全`页签：客户端与 Host 共用 `validateReferenceInput` 的同一套规则。 */
+/** 校验 `@ 补全`页签：先解析预算数字文本，再交给客户端与 Host 共用的 `validateReferenceInput` 规则。 */
 export function validateReferenceDraft(draft: ReferenceDraft): ValidationResult<ReferenceConfig> {
-  const result = validateReferenceInput({ directories: draft.directories })
+  const maxEntries = parseIntegerField(draft.maxEntries, REFERENCE_MAX_ENTRIES_MIN, REFERENCE_MAX_ENTRIES_MAX)
+  if (maxEntries === undefined) {
+    return { ok: false, error: `每个目录最多收录请输入 ${REFERENCE_MAX_ENTRIES_MIN}–${REFERENCE_MAX_ENTRIES_MAX} 的整数` }
+  }
+  const result = validateReferenceInput({
+    directories: draft.directories,
+    maxEntries,
+    unlimitedOnEmpty: draft.unlimitedOnEmpty,
+    slashAsSeparator: draft.slashAsSeparator,
+  })
   if (!result.ok) return { ok: false, error: result.error }
   return { ok: true, value: result.value }
 }
@@ -592,7 +610,16 @@ export function buildSaveAction(tab: ConfigTab, drafts: ConfigDrafts): Validatio
     case 'reference': {
       const result = validateReferenceDraft(drafts.reference)
       if (!result.ok) return result
-      return { ok: true, value: { action: 'reference', directories: result.value.directories } }
+      return {
+        ok: true,
+        value: {
+          action: 'reference',
+          directories: result.value.directories,
+          maxEntries: result.value.maxEntries,
+          unlimitedOnEmpty: result.value.unlimitedOnEmpty,
+          slashAsSeparator: result.value.slashAsSeparator,
+        },
+      }
     }
     case 'worktree': {
       const result = validateWorktreeDraft(drafts.worktree)

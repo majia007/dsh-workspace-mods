@@ -223,20 +223,51 @@ test('空状态是有效的 v4 状态，并带默认显示、会话间消息、@
     display: { visibleLimit: 5, collapseHours: 0 },
     messaging: { windowSeconds: 60, maxMessages: 30, readMode: 'body', readLimit: 20 },
     worktree: { directory: '.worktrees', depth: 3 },
-    reference: { directories: [] },
+    reference: { directories: [], maxEntries: 50000, unlimitedOnEmpty: true, slashAsSeparator: true },
     subagents: { identityFallback: 'auto', items: [] },
     subagentSessions: {},
   })
 })
 
-test('@ 匹配目录配置：旧文件缺段补默认，坏项丢弃、合法项去重保留', () => {
-  assert.deepEqual(normalizeProfileState({ profiles: [], sessions: {} }, WIN).reference, { directories: [] })
+test('@ 匹配目录与索引预算配置：旧文件缺段补默认，坏项丢弃、合法项去重保留，预算夹取/回落默认', () => {
+  assert.deepEqual(normalizeProfileState({ profiles: [], sessions: {} }, WIN).reference, {
+    directories: [],
+    maxEntries: 50000,
+    unlimitedOnEmpty: true,
+    slashAsSeparator: true,
+  })
   const state = normalizeProfileState({
     profiles: [],
     sessions: {},
-    reference: { directories: [' .agents/ ', '.agents', '/abs', '../x', 'docs\\.notes', 7, 'C:/x', ''] },
+    reference: {
+      directories: [' .agents/ ', '.agents', '/abs', '../x', 'docs\\.notes', 7, 'C:/x', ''],
+      maxEntries: 100000,
+      unlimitedOnEmpty: false,
+      slashAsSeparator: false,
+    },
   }, WIN)
-  assert.deepEqual(state.reference, { directories: ['.agents', 'docs/.notes'] })
+  assert.deepEqual(state.reference, {
+    directories: ['.agents', 'docs/.notes'],
+    maxEntries: 100000,
+    unlimitedOnEmpty: false,
+    slashAsSeparator: false,
+  })
+  assert.deepEqual(
+    normalizeProfileState({ profiles: [], sessions: {}, reference: { maxEntries: 'bad' } }, WIN).reference,
+    { directories: [], maxEntries: 50000, unlimitedOnEmpty: true, slashAsSeparator: true },
+  )
+  assert.deepEqual(
+    normalizeProfileState({ profiles: [], sessions: {}, reference: { maxEntries: 12 } }, WIN).reference,
+    { directories: [], maxEntries: 100, unlimitedOnEmpty: true, slashAsSeparator: true },
+  )
+  assert.deepEqual(
+    normalizeProfileState({
+      profiles: [],
+      sessions: {},
+      reference: { unlimitedOnEmpty: 'yes', slashAsSeparator: 0 },
+    }, WIN).reference,
+    { directories: [], maxEntries: 50000, unlimitedOnEmpty: true, slashAsSeparator: true },
+  )
 })
 
 test('worktree 记录：字段不完整的整条丢弃，合法记录原样保留', () => {

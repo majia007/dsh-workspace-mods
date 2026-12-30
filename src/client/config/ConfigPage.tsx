@@ -22,7 +22,9 @@ import {
 import {
   DEFAULT_WORKTREE, WORKTREE_DEPTH_MAX, WORKTREE_DEPTH_MIN,
 } from '../../worktree-config.ts'
-import { REFERENCE_DIRECTORIES_MAX } from '../../reference-config.ts'
+import {
+  REFERENCE_DIRECTORIES_MAX, REFERENCE_MAX_ENTRIES_DEFAULT, REFERENCE_MAX_ENTRIES_MAX, REFERENCE_MAX_ENTRIES_MIN,
+} from '../../reference-config.ts'
 import {
   ensureProfilesLoaded, openProfiles, reloadProfiles, runProfileMutation, useProfilesUi,
 } from '../profiles/ui.ts'
@@ -303,6 +305,77 @@ function ReferencePanel({ active, draft, dirty, saving, saveBlocked = false, mes
           最多 {REFERENCE_DIRECTORIES_MAX} 个；不配置时行为与之前一致。
         </p>
       </Card>
+      <Card
+        title="补全索引"
+        description="限制 @ 补全索引在每个搜索根里最多收录多少条文件与目录；上限越大能覆盖的目录越多，重建索引的耗时与内存也越高。"
+      >
+        <label className={css.configPageField}>
+          <span className={css.configPageFieldLabel}>每个目录最多收录</span>
+          <span className={css.configPageControl}>
+            <input
+              className={css.configPageInput}
+              type="text"
+              inputMode="numeric"
+              value={draft.maxEntries}
+              aria-label="每个目录最多收录的索引条目数"
+              data-field="reference.maxEntries"
+              onChange={event => { onChange({ ...draft, maxEntries: event.target.value }) }}
+            />
+            <span className={css.configPageUnit}>条</span>
+          </span>
+        </label>
+        <p className={css.configPageHint}>
+          范围 {REFERENCE_MAX_ENTRIES_MIN}–{REFERENCE_MAX_ENTRIES_MAX}，默认 {REFERENCE_MAX_ENTRIES_DEFAULT}。
+          每个搜索根（工作组的各条目录与配置的匹配目录）各自独立计算这个预算，互不挤占；
+          合并后的索引总条目可以超过这个值。保存后下一次查询按新预算重建索引。
+        </p>
+      </Card>
+      <Card
+        title="搜索行为"
+        description="两个开关都按保存后的配置立即作用于下一次 @ 补全查询。"
+      >
+        <button
+          type="button"
+          role="switch"
+          aria-checked={draft.unlimitedOnEmpty}
+          aria-label="空结果时忽略单目录上限继续搜索"
+          className={css.configPageSwitchRow}
+          data-field="reference.unlimitedOnEmpty"
+          onClick={() => { onChange({ ...draft, unlimitedOnEmpty: !draft.unlimitedOnEmpty }) }}
+        >
+          <span className={css.configPageSwitchTrack} data-on={draft.unlimitedOnEmpty ? '1' : '0'} aria-hidden="true">
+            <span className={css.configPageSwitchThumb} />
+          </span>
+          <span className={css.configPageSwitchBody}>
+            <span className={css.configPageSwitchLabel}>空结果时忽略单目录上限继续搜索</span>
+            <span className={css.configPageHint}>
+              按当前索引搜不到结果时，忽略每个搜索根的条目预算继续向下搜索，直到找到匹配或确认没有结果；
+              目录很多时不易漏文件，空结果查询可能更慢。
+            </span>
+          </span>
+        </button>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={draft.slashAsSeparator}
+          aria-label="把 / 当作路径分隔符匹配"
+          className={css.configPageSwitchRow}
+          data-field="reference.slashAsSeparator"
+          onClick={() => { onChange({ ...draft, slashAsSeparator: !draft.slashAsSeparator }) }}
+        >
+          <span className={css.configPageSwitchTrack} data-on={draft.slashAsSeparator ? '1' : '0'} aria-hidden="true">
+            <span className={css.configPageSwitchThumb} />
+          </span>
+          <span className={css.configPageSwitchBody}>
+            <span className={css.configPageSwitchLabel}>把 / 当作路径分隔符匹配</span>
+            <span className={css.configPageHint}>
+              把 @ 后连续非空白字符里的 / 拆成多段分别做模糊匹配：每段只能命中一个目录或文件名（不能跨目录拼字），
+              各段按路径顺序匹配、中间可跳过其它目录。例如 aaa/vvv 可匹配 aaa111/ccc/22vvvv22，
+              并在当前工作目录与工作组各目录中搜索。
+            </span>
+          </span>
+        </button>
+      </Card>
       <PanelActions dirty={dirty} saving={saving} saveBlocked={saveBlocked} message={message} onSave={onSave} onRestore={onRestore} />
     </div>
   )
@@ -566,7 +639,7 @@ export function ConfigPage({ closePanel }: { readonly closePanel?: () => void } 
         <div className={css.configPageHeadText}>
           <h1 className={css.configPageTitle}>{CONFIG_PAGE_LABEL}</h1>
           <p className={css.configPageSubtitle}>
-            配置侧栏默认显示与自动折叠、会话间消息与读取默认值、@ 补全匹配目录、Git 工作树检出池，以及具名子代理的描述信息、上下文提示与模型路由。
+            配置侧栏默认显示与自动折叠、会话间消息与读取默认值、@ 补全匹配目录、索引预算与搜索行为、Git 工作树检出池，以及具名子代理的描述信息、上下文提示与模型路由。
           </p>
         </div>
         {closePanel !== undefined && (
